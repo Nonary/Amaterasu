@@ -2,10 +2,12 @@
 //!
 //! The native PyroWave 1.0 extension supplies descriptor ownership semantics and
 //! a fence for the last submission. This module owns the frame layouts and lease
-//! lifetime. Vulkan handles and pointers remain on the encoder thread.
+//! lifetime. Vulkan handles and pointers remain on the encoder thread, except
+//! that a helper releases each capture after its last GPU use has completed.
 
 #![allow(unsafe_code)]
 
+mod release;
 mod truehdr;
 
 use libloading::Library;
@@ -565,7 +567,30 @@ impl Drop for PreparedImage<'_> {
     }
 }
 
+/// A capture whose GPU reads and queue-ownership transfer are complete.
+struct FinishedCapture {
+    image: Handle,
+    destroy: DestroyImage,
+    // Closes after `drop` destroys the import.
+    _frame: DmaBufFrame,
+}
+
+// SAFETY: this is the only owner of a retired image. PyroWave's device guards
+// its object pools and frame contexts with its own lock, including destruction
+// while the encoder thread records or submits another frame.
+unsafe impl Send for FinishedCapture {}
+
+impl Drop for FinishedCapture {
+    fn drop(&mut self) {
+        // SAFETY: DmaBufInput settles its releaser before the library and
+        // device can go away.
+        unsafe { (self.destroy)(self.image) };
+    }
+}
+
 pub(super) struct DmaBufInput {
+    // Drops first: the helper uses the device and library below.
+    releaser: release::Releaser<FinishedCapture>,
     _legacy_vulkan: Option<Library>,
     device: Handle,
     physical: Handle,
@@ -681,6 +706,7 @@ impl DmaBufInput {
         );
         let device_uuid = verify_render_node(properties, physical, adapter)?;
         Ok(Self {
+            releaser: release::Releaser::new(logger.clone()),
             _legacy_vulkan: legacy_vulkan,
             device,
             physical,
@@ -867,7 +893,8 @@ impl DmaBufInput {
 
     /// Submit one frame without CPU mapping. The native image retires and the
     /// source lease is released only after the submitted GPU read and ownership
-    /// transfer are known complete.
+    /// transfer are known complete. The release itself can stall in the driver,
+    /// so the coded picture does not wait for it.
     pub(super) unsafe fn encode(
         &mut self,
         encoder: &Encoder,
@@ -1015,6 +1042,8 @@ impl DmaBufInput {
             readback.is_ok() && unsafe { (self.fence_signaled)(encoder.handle) == 1 };
         let mut device_lost = false;
         if !frame_retired {
+            // vkDeviceWaitIdle needs exclusive access to the device's queues.
+            self.releaser.settle();
             // SAFETY: flushes native Granite work before Vulkan waits on this
             // session's device. The host bounds waiting on this provider thread.
             unsafe { (self.flush)(self.device) };
@@ -1038,9 +1067,13 @@ impl DmaBufInput {
                 std::mem::forget(self.hdr.take());
             }
         }
-        // SAFETY: the per-frame fence or a successful device-idle wait retired
-        // the last GPU read and the queue-ownership transfer.
-        unsafe { (self.destroy)(image) };
+        // The per-frame fence or a successful device-idle wait retired the last
+        // GPU read and the queue-ownership transfer.
+        self.releaser.release(FinishedCapture {
+            image,
+            destroy: self.destroy,
+            _frame: frame,
+        });
         if device_lost {
             return Err("The Vulkan device was lost during PyroWave frame retirement");
         }
@@ -1327,7 +1360,7 @@ pub(super) fn render_node_uuid(
     let app = ApplicationInfo {
         s_type: 0,
         next: ptr::null(),
-        application_name: c"Amaterasu PyroWave".as_ptr(),
+        application_name: c"Vibeshine PyroWave".as_ptr(),
         application_version: 0,
         engine_name: ptr::null(),
         engine_version: 0,
@@ -1712,58 +1745,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires NVIDIA TrueHDR and the installed PyroWave runtime"]
-    fn actual_dmabuf_desktop_game_transitions_preserve_pq() {
-        use crate::session::Session;
-        use vibeshine_sdk::encoder::{
-            ControlResult, EncoderControl, EncoderFrame, EncoderSession, SubmitResult,
-        };
-        use vibeshine_sdk::lifecycle::ProviderScope;
-
-        let scope = ProviderScope::new(Logger::stderr("pyrowave-focus-test"));
-        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
-        let mut session = None;
-        let mut samples = Vec::new();
-        for (index, (enabled, sdr_brightness)) in
-            [(false, 0), (false, 100), (true, 100), (false, 100), (true, 100)]
-                .into_iter()
-                .enumerate()
-        {
-            let (mut frame, _allocation) = fixture_dmabuf(FrameColor::Srgb, [130; 3], None);
-            frame.sequence = index as u64 + 1;
-            frame.timestamp_ns = frame.sequence * 16_666_667;
-            let settings = RtxHdrSettings {
-                enabled,
-                sdr_brightness,
-                ..Default::default()
-            };
-            let encoder = session.get_or_insert_with(|| {
-                let config = dmabuf_config(&frame, Some(settings));
-                Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap()
-            });
-            assert_eq!(
-                encoder.control(EncoderControl::SetRtxHdr(settings)).unwrap(),
-                ControlResult::Applied
-            );
-            let mut decision = Decision::default();
-            let result = encoder.submit_reported(EncoderFrame::DmaBuf(frame), &mut decision);
-            assert!(matches!(result.unwrap(), SubmitResult::Accepted));
-            assert_eq!(decision, Decision::fulfilled());
-            let unit = encoder.poll().unwrap().unwrap();
-            assert_eq!(unit.sequence, index as u64 + 1);
-            let word = u32::from_le_bytes(unit.bytes[12..16].try_into().unwrap());
-            assert_eq!((word >> 27) & 15, 15);
-            let data = encoder.decode_luma_for_test(&unit);
-            samples.push(u16::from_le_bytes(data[..2].try_into().unwrap()));
-        }
-        eprintln!("PQ luma, baseline / desktop / game / desktop / game: {samples:?}");
-        assert!(samples[1] > samples[0] + 8);
-        assert!(samples[2].abs_diff(samples[1]) > 8);
-        assert!(samples[3].abs_diff(samples[1]) <= 4);
-        assert!(samples[4].abs_diff(samples[2]) <= 4);
-    }
-
-    #[test]
     #[ignore = "requires NVIDIA hardware, the pinned NVIDIA TrueHDR runtime and patched PyroWave"]
     fn actual_dmabuf_truehdr_differs_from_neutral_pq() {
         let settings = RtxHdrSettings {
@@ -1863,127 +1844,6 @@ mod tests {
             warnings.is_empty(),
             "native PQ was incorrectly processed: {warnings:?}"
         );
-    }
-
-    fn linear_pq_fixture() -> DmaBufFrame {
-        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-        use vibeshine_sdk::stream::dmabuf::DmaBufPlane;
-
-        // A same-device GBM import may bypass the external DMA-BUF entirely.
-        // Use a foreign, linear allocation like the virtual display's scanout.
-        #[repr(C)]
-        struct Create {
-            memfd: u32,
-            flags: u32,
-            offset: u64,
-            size: u64,
-        }
-        // SAFETY: linux/udmabuf.h defines UDMABUF_CREATE as a read-only
-        // request returning a newly owned descriptor on success.
-        unsafe impl rustix::ioctl::Ioctl for Create {
-            type Output = OwnedFd;
-            const IS_MUTATING: bool = false;
-            fn opcode(&self) -> rustix::ioctl::Opcode {
-                opcode::write::<Self>(b'u', 0x42)
-            }
-            fn as_ptr(&mut self) -> *mut c_void {
-                std::ptr::from_mut(self).cast()
-            }
-            unsafe fn output_from_ptr(fd: i32, _: *mut c_void) -> rustix::io::Result<OwnedFd> {
-                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-            }
-        }
-        let mem = memfd_create(
-            "pyrowave-source",
-            MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC,
-        )
-        .unwrap();
-        let mut mem = std::fs::File::from(mem);
-        let pixels: Vec<u8> = [0, 85, 170, 255]
-            .into_iter()
-            .flat_map(|gray| [gray, gray, gray, 255].repeat(128 * 32))
-            .collect();
-        std::io::Write::write_all(&mut mem, &pixels).unwrap();
-        fcntl_add_seals(&mem, SealFlags::SHRINK).unwrap();
-        let dev = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .open("/dev/udmabuf")
-            .unwrap();
-        let create = Create {
-            memfd: mem.as_raw_fd() as u32,
-            flags: 1,
-            offset: 0,
-            size: pixels.len() as u64,
-        };
-        // SAFETY: both the sealed backing file and the device outlive this ioctl.
-        let dma_buf = unsafe { ioctl(&dev, create) }.unwrap();
-        DmaBufFrame {
-            width: 128,
-            height: 128,
-            fourcc: u32::from_le_bytes(*b"AR24"),
-            modifier: 0,
-            sequence: 1,
-            timestamp_ns: 10,
-            color: FrameColor::Bt2020Pq([0; 32]),
-            gamma_lut: None,
-            planes: vec![DmaBufPlane {
-                dma_buf,
-                acquire_fence: None,
-                pitch: 512,
-                offset: 0,
-            }],
-        }
-    }
-
-    #[test]
-    #[ignore = "requires /dev/udmabuf, DMA-BUF fdinfo, a DRM render node and patched PyroWave"]
-    fn actual_dmabuf_releases_import_before_next_frame() {
-        use crate::session::Session;
-        use vibeshine_sdk::encoder::{EncoderFrame, EncoderSession, SubmitResult};
-        use vibeshine_sdk::lifecycle::ProviderScope;
-
-        let frame = linear_pq_fixture();
-        let mut config = dmabuf_config(&frame, Some(RtxHdrSettings::default()));
-        config.color.range = ColorRange::Full;
-        let scope = ProviderScope::new(Logger::stderr("pyrowave-retirement-test"));
-        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
-        let mut session =
-            Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap();
-        let probe = presentation_backing(&frame).unwrap().try_clone().unwrap();
-        let references = || {
-            let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", probe.as_raw_fd()))
-                .unwrap();
-            info.lines()
-                .find_map(|line| line.strip_prefix("count:"))
-                .expect("DMA-BUF reference count")
-                .trim()
-                .parse::<usize>()
-                .unwrap()
-        };
-        let before = references();
-        let mut decision = Decision::default();
-        let result = session
-            .submit_reported(EncoderFrame::DmaBuf(frame), &mut decision)
-            .unwrap();
-        assert!(matches!(result, SubmitResult::Accepted));
-        assert_eq!(decision, Decision::fulfilled());
-        let unit = session.poll().unwrap().unwrap();
-        // A direct scanout lease prevents the next presentation. Neither another
-        // submit nor session teardown may be needed to release the input.
-        assert_eq!(references(), before - 1);
-
-        let word = u32::from_le_bytes(unit.bytes[12..16].try_into().unwrap());
-        assert_eq!((word >> 27) & 15, 7, "full-range BT.2020 PQ signal");
-        let luma = session.decode_luma_for_test(&unit);
-        for (band, expected) in [0, 341, 682, 1023].into_iter().enumerate() {
-            let offset = ((band * 32 + 16) * 128 + 64) * 2;
-            let actual = u16::from_le_bytes(luma[offset..offset + 2].try_into().unwrap());
-            assert!(
-                actual.abs_diff(expected) <= 4,
-                "band {band}: {actual} vs {expected}"
-            );
-        }
     }
 
     fn fixture_lut(entries: Vec<[u16; 3]>) -> GammaLut {

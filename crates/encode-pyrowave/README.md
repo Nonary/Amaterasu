@@ -60,7 +60,12 @@ fence is pending, the provider can bind the DMA-BUF to a Vulkan image.
 It waits for every plane's fence to succeed before submitting any GPU read.
 A rejected frame releases the unused import and returns its original descriptors
 to the caller. An accepted frame retains the allocation through confirmed GPU
-completion. It applies the captured CRTC gamma table to RGB values before
+completion. A helper thread then destroys the import and closes its descriptors
+without waiting for another submit, because that release can stall in the driver
+and would otherwise delay the coded picture. One finished capture can wait
+behind the one being released; beyond that, the encoder thread releases it
+before returning.
+Conversion applies the captured CRTC gamma table to RGB values before
 transfer conversion or RTX HDR processing. The Windows route accepts ready and
 timeline-fenced shared D3D11 textures and takes a synchronized snapshot of
 keyed-mutex textures. By default
