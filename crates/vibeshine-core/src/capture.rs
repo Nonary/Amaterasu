@@ -20,8 +20,8 @@ use vibeshine_sdk::{
     settings::Reader,
     stream::{CaptureHooks, CaptureProvider, ProviderResult, VideoProvider},
 };
-pub use vibeshine_virtual_screen::{FrameColor, FramePlane, VirtualFrame, VirtualScreenSource};
-use vibeshine_virtual_screen::{
+pub use vibeshine_display_engine::capture::{FrameColor, FramePlane, VirtualFrame, VirtualScreenSource};
+use vibeshine_display_engine::capture::{
     VirtualScreenCapture,
     settings::{MODULE_ID, driver_dependency, schema, selected_source},
 };

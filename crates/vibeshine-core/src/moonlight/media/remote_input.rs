@@ -105,6 +105,8 @@ pub(super) fn prepare(
         encoder,
         packetizer,
         effective_hdr: false,
+        #[cfg(windows)]
+        synthesis: None,
         video_wire_bitrate: None,
         control,
         audio_key: None,

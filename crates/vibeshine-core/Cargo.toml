@@ -33,9 +33,8 @@ if-addrs = "0.15"
 libc = "0.2"
 nix = { version = "0.32", features = ["process"] }
 rustix = { version = "1.1", features = ["net", "process", "thread", "time"] }
-vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
+vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["capture"] }
 vibeshine-audio = { path = "../../sdk/modules/host/audio" }
-vibeshine-virtual-screen = { path = "../../sdk/modules/host/virtual-screen" }
 
 [target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
 mdns-sd = { version = "0.21", default-features = false }
@@ -49,12 +48,12 @@ windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstalla
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-vibeshine-encode-pyrowave = { path = "../../sdk/modules/host/encode-pyrowave" }
+vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["pyrowave"] }
 
 [dev-dependencies]
 vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices", features = ["test-devices"] }
 vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions" }
-vibeshine-desktop-clipboard = { path = "../../sdk/modules/host/desktop-clipboard" }
+streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"] }
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 

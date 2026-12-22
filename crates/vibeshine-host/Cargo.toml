@@ -11,7 +11,7 @@ path = "src/main.rs"
 [features]
 default = ["bundled", "desktop-text", "session-menu"]
 session-menu = ["dep:vibeshine-remote-sessions"]
-desktop-text = ["dep:vibeshine-desktop-clipboard"]
+desktop-text = ["dep:streaming-redirection"]
 bundled = ["dep:vibeshine-apollo"]
 
 [dependencies]
@@ -21,7 +21,7 @@ vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions", o
 vibeshine = { path = "../.." }
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat", optional = true }
 vibeshine-core = { path = "../vibeshine-core" }
-vibeshine-desktop-clipboard = { path = "../../sdk/modules/host/desktop-clipboard", optional = true }
+streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"], optional = true }
 vibeshine-module-state = { path = "../module-state" }
 vibeshine-sdk = { workspace = true, features = ["interfaces"] }
 vibeshine-network-reporting = { path = "../network-reporting" }

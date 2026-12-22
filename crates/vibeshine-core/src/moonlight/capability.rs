@@ -33,7 +33,7 @@ struct ProbeKey {
     library: PathBuf,
     adapter: Option<String>,
     #[cfg(target_os = "linux")]
-    source: vibeshine_virtual_screen::VirtualScreenSource,
+    source: vibeshine_display_engine::capture::VirtualScreenSource,
     #[cfg(windows)]
     source: String,
     critical_fec: u8,
@@ -191,7 +191,7 @@ impl Capabilities {
                 {
                     return Err("PyroWave is disabled in the committed settings");
                 }
-                let library = vibeshine_encode_pyrowave::PyroWaveProvider::installed_library()?;
+                let library = vibeshine_encode::pyrowave::PyroWaveProvider::installed_library()?;
                 #[cfg(windows)]
                 let output = crate::capture::CaptureOutput::select(
                     settings
@@ -395,7 +395,7 @@ fn probe_profiles(
 }
 
 fn probe(key: &ProbeKey, logger: &Logger, publish: impl FnMut(Progress)) {
-    let provider = vibeshine_encode_pyrowave::PyroWaveProvider::new(key.library.clone());
+    let provider = vibeshine_encode::pyrowave::PyroWaveProvider::new(key.library.clone());
     probe_profiles(key, publish, |config, report| {
         let mut scope = ProviderScope::new(logger.clone());
         let ctx = scope.context();
@@ -418,7 +418,7 @@ mod tests {
         ProbeKey {
             library: "/trusted/pyrowave.so".into(),
             adapter: Some("/dev/dri/renderD128".into()),
-            source: vibeshine_virtual_screen::VirtualScreenSource {
+            source: vibeshine_display_engine::capture::VirtualScreenSource {
                 card: Some(2),
                 connector: 1,
             },

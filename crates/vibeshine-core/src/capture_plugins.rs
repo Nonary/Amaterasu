@@ -14,7 +14,7 @@ use vibeshine_sdk::interfaces::capture_observer::{
 };
 use vibeshine_sdk::logging::{FailureAction, Logger, Warning};
 use vibeshine_sdk::stream::{CaptureHooks, ProviderResult};
-use vibeshine_virtual_screen::{FrameColor, VirtualFrame, VirtualScreenSource};
+use vibeshine_display_engine::capture::{FrameColor, VirtualFrame, VirtualScreenSource};
 
 use crate::Error;
 

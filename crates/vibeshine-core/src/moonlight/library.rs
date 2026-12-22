@@ -435,8 +435,7 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
                 values
                     .keys()
                     .any(|key| {
-                        #[cfg(target_os = "linux")]
-                        if super::rtx_hdr::application_option(key) {
+                        if super::hdr_request::application_option(key) {
                             return false;
                         }
                         !frame_limiter::is_application_option(key)

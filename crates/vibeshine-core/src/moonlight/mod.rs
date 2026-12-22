@@ -14,6 +14,7 @@ mod crypto;
 mod enet;
 pub(crate) mod extensions;
 mod hdr;
+mod hdr_request;
 #[cfg(target_os = "linux")]
 mod hdr_edid;
 mod input;
@@ -1057,10 +1058,9 @@ impl Sessions {
             negotiation.enable_direct_pointers();
         }
         negotiation.set_hdr_requested(hdr_requested);
-        #[cfg(target_os = "linux")]
         if hdr_requested && !input_only && remote_role.is_none() {
             negotiation.rtx_hdr = app.as_ref().and_then(|app| {
-                rtx_hdr::request(app, &settings.value, &self.logger)
+                hdr_request::request(app, &settings.value, &self.logger)
             });
         }
         negotiation.set_audio_enabled(stream_settings.audio);

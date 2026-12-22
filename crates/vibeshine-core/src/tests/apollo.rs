@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use vibeshine_apollo as compat;
-use vibeshine_desktop_clipboard::{Clipboard, TextAction, TextService};
+use streaming_redirection::clipboard::{Clipboard, TextAction, TextService};
 use vibeshine_sdk::{client::ServiceGrant, state::config::ConfigRecord, stream::ProviderResult};
 
 const ARTEMIS: &str =
@@ -446,7 +446,7 @@ fn additional_device_rules_apply_to_discovery_actions_and_both_ways_to_quit() {
 #[test]
 #[ignore = "uses the real clipboard of a disposable desktop"]
 fn paired_clipboard_route_roundtrips_through_the_separate_desktop_service() {
-    use vibeshine_desktop_clipboard::{Desktop as SystemClipboard, READ, WRITE};
+    use streaming_redirection::clipboard::{Desktop as SystemClipboard, READ, WRITE};
     assert_eq!(
         std::env::var("VIBESHINE_DISPOSABLE_CLIPBOARD").as_deref(),
         Ok("1")

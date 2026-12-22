@@ -1167,6 +1167,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-redirection"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-desktop-clipboard",
+]
+
+[[package]]
 name = "streaming-updates"
 version = "0.1.0"
 dependencies = [
@@ -1421,21 +1428,19 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "streaming-redirection",
  "subtle",
  "vibeshine",
  "vibeshine-apollo",
  "vibeshine-audio",
- "vibeshine-desktop-clipboard",
  "vibeshine-display-engine",
  "vibeshine-encode",
- "vibeshine-encode-pyrowave",
  "vibeshine-input-devices",
  "vibeshine-module-state",
  "vibeshine-network-reporting",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "vibeshine-steam-library",
- "vibeshine-virtual-screen",
  "webpki-roots",
  "windows",
  "windows-sys 0.61.2",
@@ -1460,6 +1465,7 @@ dependencies = [
  "serde",
  "serde_json",
  "vibeshine-sdk",
+ "vibeshine-virtual-screen",
  "windows",
 ]
 
@@ -1473,6 +1479,7 @@ dependencies = [
  "pkg-config",
  "rustix",
  "streaming-updates",
+ "vibeshine-encode-pyrowave",
  "vibeshine-encode-truehdr",
  "vibeshine-sdk",
  "windows",
@@ -1493,6 +1500,7 @@ dependencies = [
 name = "vibeshine-encode-truehdr"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libloading",
  "vibeshine-sdk",
  "windows",
@@ -1505,11 +1513,11 @@ dependencies = [
  "ctrlc",
  "serde_json",
  "streaming-input",
+ "streaming-redirection",
  "streaming-updates",
  "vibeshine",
  "vibeshine-apollo",
  "vibeshine-core",
- "vibeshine-desktop-clipboard",
  "vibeshine-module-state",
  "vibeshine-network-reporting",
  "vibeshine-remote-sessions",

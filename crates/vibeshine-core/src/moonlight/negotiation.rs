@@ -91,7 +91,6 @@ pub(super) struct Config {
     /// The client requested HDR-capable launch; actual output color depends on
     /// the display and captured frame, not on this flag or bit depth alone.
     pub hdr_requested: bool,
-    #[cfg(target_os = "linux")]
     pub(super) rtx_hdr: Option<vibeshine_sdk::encoder::RtxHdrSettings>,
     pub video: VideoProfile,
     pub pyrowave: Option<PyroWaveNegotiation>,
@@ -319,7 +318,6 @@ pub(super) struct Negotiator {
     standard_codec_profiles: u32,
     pyrowave_profiles: u32,
     hdr_requested: bool,
-    #[cfg(target_os = "linux")]
     pub(super) rtx_hdr: Option<vibeshine_sdk::encoder::RtxHdrSettings>,
     host_link_bps: u64,
     audio_enabled: bool,
@@ -377,7 +375,6 @@ impl Negotiator {
             standard_codec_profiles: 0,
             pyrowave_profiles: 0,
             hdr_requested: false,
-            #[cfg(target_os = "linux")]
             rtx_hdr: None,
             host_link_bps: 0,
             audio_enabled: true,
@@ -908,10 +905,9 @@ impl Negotiator {
             // ultimately selects an 8-bit profile. Only 10-bit profiles can
             // use HDR capture, and may still carry SDR when it is unavailable.
             hdr_requested: self.hdr_requested && video.bit_depth == BitDepth::Ten,
-            #[cfg(target_os = "linux")]
             rtx_hdr: self.rtx_hdr.filter(|_| {
                 self.hdr_requested && video.bit_depth == BitDepth::Ten
-                    && pyrowave.is_some_and(|wire| wire.bit_depth == BitDepth::Ten)
+                    && (cfg!(windows) || pyrowave.is_some_and(|wire| wire.bit_depth == BitDepth::Ten))
             }),
             video,
             pyrowave,

@@ -750,7 +750,7 @@ pub fn register_builtin(registry: &mut EncoderRegistry) {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     registry.add_builtin(
         "vibeshine.pyrowave",
-        Arc::new(vibeshine_encode_pyrowave::PyroWaveProvider::installed()),
+        Arc::new(vibeshine_encode::pyrowave::PyroWaveProvider::installed()),
         diagnostic_logger("vibeshine.pyrowave"),
     );
 }
@@ -1176,7 +1176,7 @@ mod tests {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         check_builtin_lifecycle(
             "pyrowave",
-            Arc::new(vibeshine_encode_pyrowave::PyroWaveProvider::new(
+            Arc::new(vibeshine_encode::pyrowave::PyroWaveProvider::new(
                 std::env::temp_dir().join("absent-lifecycle-test-library"),
             )),
         );
@@ -1186,7 +1186,7 @@ mod tests {
     #[test]
     fn retained_capture_frame_wrapper_lifecycle() {
         use vibeshine_sdk::{lifecycle::contract, stream::VideoHooks};
-        use vibeshine_virtual_screen::{FrameColor, FramePlane};
+        use vibeshine_display_engine::capture::{FrameColor, FramePlane};
         contract::verify(Duration::from_millis(500), |fixture| {
             let video = VideoLayer::start_with_context(fixture.logger(), move |ctx| {
                 fixture.prepare(&ctx)?;

@@ -1,7 +1,7 @@
 //! Two clients of one desktop adapter, without a primary client protocol.
 use super::*;
 use api::{Protocol, ServiceGrant, Source};
-use vibeshine_desktop_clipboard::{Clipboard, READ, TextAction, TextService, WRITE};
+use streaming_redirection::clipboard::{Clipboard, READ, TextAction, TextService, WRITE};
 use vibeshine_sdk::stream::ProviderResult;
 
 #[derive(Default)]
@@ -373,8 +373,8 @@ fn notes_uses_the_separate_desktop_clipboard() {
     if let Some(worker) = std::env::var_os("VIBESHINE_TEST_CLIENT_TEXT") {
         return exercise(
             |p| signed::install(p, &worker, "example.notes", true),
-            vibeshine_desktop_clipboard::Desktop,
+            streaming_redirection::clipboard::Desktop,
         );
     }
-    exercise(native, vibeshine_desktop_clipboard::Desktop);
+    exercise(native, streaming_redirection::clipboard::Desktop);
 }

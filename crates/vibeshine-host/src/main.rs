@@ -83,7 +83,7 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
     if !grants.is_empty() {
         #[cfg(feature = "desktop-text")]
         {
-            use vibeshine_desktop_clipboard::{Desktop, TextService};
+            use streaming_redirection::clipboard::{Desktop, TextService};
             return pairing.with_client_service(TextService(Desktop), grants);
         }
         #[cfg(not(feature = "desktop-text"))]
@@ -102,7 +102,7 @@ fn desktop_grants(
     }
     #[cfg(all(feature = "bundled", feature = "desktop-text"))]
     if _use_default {
-        use vibeshine_desktop_clipboard::{READ, WRITE};
+        use streaming_redirection::clipboard::{READ, WRITE};
         return Ok(vec![vibeshine_sdk::client::ServiceGrant::new(
             vibeshine_apollo::MODULE_ID,
             &[READ, WRITE],
@@ -114,6 +114,10 @@ fn desktop_grants(
 fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if matches!(args.as_slice(), [command, action] if command == "modules" && action == "list") {
+        // The distribution bootstrap already listed the combined libraries.
+        if std::env::var_os("STREAMING_MODULAR_HOST").is_some() {
+            return Ok(());
+        }
         streaming_updates::describe(&streaming_input::HOST);
         if let Some(module) = vibeshine_core::encoder_module() {
             streaming_updates::describe(&module);

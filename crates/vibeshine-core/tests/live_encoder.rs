@@ -27,7 +27,7 @@ use vibeshine_sdk::encoder::{
     AccessUnit, BitDepth, Codec, ColorInfo, ColorRange, ColorSpace, DrainResult, EncoderConfig,
     FrameKind, FrameRate,
 };
-use vibeshine_virtual_screen::{FrameColor, settings::MODULE_ID};
+use vibeshine_display_engine::capture::{FrameColor, settings::MODULE_ID};
 
 const SAMPLE: Duration = Duration::from_secs(5);
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -222,7 +222,7 @@ fn virtual_screen_feeds_the_selected_encoder_and_decodes_sustained_output() {
     println!("{backend} decoded {frames} frames from Virtual-{connector} in {SAMPLE:?}");
 }
 
-fn verify_snapshot(frame: &vibeshine_virtual_screen::VirtualFrame, first: &mut Option<File>) {
+fn verify_snapshot(frame: &vibeshine_display_engine::capture::VirtualFrame, first: &mut Option<File>) {
     let [plane] = &frame.planes[..] else {
         panic!("the NVIDIA snapshot must use one native plane");
     };

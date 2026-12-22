@@ -69,7 +69,7 @@ pub fn inventory_with(declarations: &[DriverDependency]) -> Vec<Status> {
 
 pub(crate) fn inventory_with_claims(claims: Vec<DriverClaim>) -> Vec<Status> {
     #[cfg(target_os = "linux")]
-    let builtins = [vibeshine_virtual_screen::settings::driver_dependency()];
+    let builtins = [vibeshine_display_engine::capture::settings::driver_dependency()];
     #[cfg(all(windows, target_arch = "x86_64"))]
     let builtins = windows::DEPENDENCIES.map(|id| DriverDependency::new(id, Requirement::Optional));
     #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]

@@ -320,6 +320,8 @@ pub(super) struct Prepared {
     encoder: EncoderVideo,
     packetizer: VideoPacketizer,
     effective_hdr: bool,
+    #[cfg(windows)]
+    synthesis: Option<vibeshine_sdk::encoder::RtxHdrSettings>,
     video_wire_bitrate: Option<u64>,
     control: Control,
     audio_key: Option<(zeroize::Zeroizing<[u8; 16]>, u32)>,
@@ -1150,16 +1152,17 @@ fn stream(
         encoder,
         mut packetizer,
         effective_hdr,
+        #[cfg(windows)]
+        synthesis,
         video_wire_bitrate,
         control: mut peer,
         audio_key,
         settings,
     } = prepared;
     // The capture worker must keep accepting SDR frames during HDR synthesis.
-    #[cfg(target_os = "linux")]
-    let output_hdr = effective_hdr || config.rtx_hdr.is_some();
     #[cfg(windows)]
-    let output_hdr = effective_hdr;
+    { config.rtx_hdr = synthesis; }
+    let output_hdr = effective_hdr || config.rtx_hdr.is_some();
     tuning::observe(ctx, config, output_hdr);
     config.hdr_requested = effective_hdr;
     let mut audio = None;
@@ -1905,7 +1908,7 @@ fn one_route(route: &str, status: FallbackStatus) -> HostEvidence {
 
 #[cfg(target_os = "linux")]
 fn route_failure(route: &str, error: &LayerError) -> (String, HostEvidence) {
-    use vibeshine_virtual_screen::CaptureDenial;
+    use vibeshine_display_engine::capture::CaptureDenial;
     let denial = match error {
         LayerError::Provider("capture", error) => error
             .downcast_ref::<io::Error>()
@@ -2110,7 +2113,8 @@ fn picture_hdr_state(frame: &SessionFrame, config: Config) -> Option<HdrState> {
     #[cfg(target_os = "linux")]
     return super::rtx_hdr::state(frame.color, config.hdr_requested, config.rtx_hdr);
     #[cfg(windows)]
-    return frame_hdr_state(frame, config.hdr_requested);
+    return config.rtx_hdr.map(|t| HdrState::enabled(t.mastering_metadata()))
+        .or_else(|| frame_hdr_state(frame, config.hdr_requested));
 }
 
 #[cfg(windows)]
@@ -3702,7 +3706,6 @@ mod tests {
             audio_duration_ms: 5,
             capture_timing: false,
             hdr_requested: false,
-            #[cfg(target_os = "linux")]
             rtx_hdr: None,
             audio_encrypted: false,
             haptics_pcm: false,
@@ -4300,7 +4303,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_missing_display_lease_leaves_capture_eligible_for_recovery() {
-        use vibeshine_virtual_screen::CaptureDenial;
+        use vibeshine_display_engine::capture::CaptureDenial;
         for (denial, expected) in [
             (CaptureDenial::NoLease, FallbackStatus::Untested),
             (CaptureDenial::LeaseEnded, FallbackStatus::Untested),
@@ -5224,7 +5227,7 @@ mod tests {
         assert!(run(LayerError::Busy("capture"), true, &mut request).is_err());
         cancelled.store(false, Ordering::Release);
         let mut denied = host.manage_request(|_| {});
-        let denial = io::Error::from(vibeshine_virtual_screen::CaptureDenial::GrantDenied);
+        let denial = io::Error::from(vibeshine_display_engine::capture::CaptureDenial::GrantDenied);
         assert!(
             run(
                 LayerError::Provider("capture", denial.into()),

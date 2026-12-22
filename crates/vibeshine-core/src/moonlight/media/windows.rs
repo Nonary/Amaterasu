@@ -648,7 +648,7 @@ pub(in crate::moonlight) fn prepare(
             .output
             .as_ref()
             .is_some_and(|output| output.hdr_state().is_ok_and(|state| state.is_some()));
-    if config.hdr_requested && !hdr_available {
+    if config.hdr_requested && !hdr_available && config.rtx_hdr.is_none() {
         ctx.warn(
             "The selected Windows output has no verified HDR presentation for this codec",
             "The host prepares SDR video on the same monitor with the negotiated codec and bit depth",
@@ -716,18 +716,26 @@ pub(in crate::moonlight) fn prepare(
     let retained = VideoLayer::start(|| Ok(KeepFrame))?;
     let mut registry = EncoderRegistry::default();
     register_builtin(&mut registry);
-    let routes: Vec<_> = capture_routes(display.prefer_ddx, hdr_available).collect();
+    // Preserve native HDR first. Qualify enhancement on native SDR textures
+    // before the ordinary SDR fallbacks. A failed effect cannot cost a session.
+    let capture: Vec<_> = capture_routes(display.prefer_ddx, hdr_available).collect();
+    let enhancement = config.rtx_hdr.filter(|_| requested_hdr);
+    let routes: Vec<_> = capture.iter().copied().filter(|r| r.0.hdr()).map(|r| (r, None))
+        .chain(capture.iter().copied().filter(|r| !r.0.hdr() && !r.cpu())
+            .filter_map(|r| enhancement.map(|hdr| (r, Some(hdr)))))
+        .chain(capture.iter().copied().filter(|r| !r.0.hdr()).map(|r| (r, None)))
+        .collect();
     let mut inventory: Vec<_> = routes
         .iter()
-        .map(|route| FallbackCandidate {
-            name: route.0.name().into(),
+        .map(|(route, hdr)| FallbackCandidate {
+            name: if hdr.is_some() { format!("{} SDR to PQ", route.0.name()) } else { route.0.name().into() },
             status: FallbackStatus::Untested,
         })
         .collect();
     let mut earlier_encode_inconclusive = false;
     let mut last_error: Error = io::Error::from(io::ErrorKind::Interrupted).into();
     let count = routes.len();
-    for (index, route) in routes.into_iter().enumerate() {
+    for (index, (route, synthesis)) in routes.into_iter().enumerate() {
         if ctx.stopped() || Instant::now() >= deadline {
             break;
         }
@@ -736,6 +744,7 @@ pub(in crate::moonlight) fn prepare(
         // and encode route can verify the requested output. Never relabel pixels.
         let mut candidate = config;
         candidate.hdr_requested = route.0.hdr();
+        candidate.rtx_hdr = synthesis;
         if !route.0.hdr() && candidate.video.color.space == ColorSpace::Bt2020Pq {
             candidate.video.color.space = ColorSpace::Bt709;
         }
@@ -752,7 +761,7 @@ pub(in crate::moonlight) fn prepare(
                     }
                 })?;
             let first = wait_for_first_frame(ctx, &capture, candidate, deadline)?;
-            let hdr_state = frame_hdr_state(&first, candidate.hdr_requested);
+            let hdr_state = picture_hdr_state(&first, candidate);
             let mut encode_config = encoder_configuration(
                 candidate,
                 config.mode.width,
@@ -761,7 +770,11 @@ pub(in crate::moonlight) fn prepare(
                 pyrowave_policy,
             );
             encode_config.adapter = first.adapter.as_deref().map(str::to_owned);
-            if route.0.hdr() {
+            if let Some(settings) = synthesis {
+                settings.write_tuning(&mut encode_config.tuning)?;
+                encode_config.color.space = ColorSpace::Bt2020Pq;
+                encode_config.color.hdr = Some(settings.mastering_metadata());
+            } else if route.0.hdr() {
                 encode_config.color.space = ColorSpace::Bt2020Pq;
                 encode_config.color.hdr = hdr_state.and_then(|state| state.metadata);
                 if encode_config.color.hdr.is_none() {
@@ -811,7 +824,7 @@ pub(in crate::moonlight) fn prepare(
                 if config.hdr_requested || config.pyrowave.is_some() {
                     control.set_hdr(hdr_state);
                 }
-                if hdr_available && !candidate.hdr_requested {
+                if (hdr_available || enhancement.is_some()) && !candidate.hdr_requested && synthesis.is_none() {
                     ctx.warn(
                         "A compatible Windows HDR capture and encode route could not be established",
                         "The host sends SDR on the selected monitor using the negotiated ten-bit codec",
@@ -843,7 +856,9 @@ pub(in crate::moonlight) fn prepare(
                     candidate.video.codec,
                     config.mode.width,
                     config.mode.height,
-                    if candidate.hdr_requested {
+                    if synthesis.is_some() {
+                        "SDR to HDR PQ"
+                    } else if candidate.hdr_requested {
                         "HDR PQ"
                     } else {
                         "SDR"
@@ -866,6 +881,7 @@ pub(in crate::moonlight) fn prepare(
                     encoder,
                     packetizer,
                     effective_hdr: candidate.hdr_requested,
+                    synthesis,
                     video_wire_bitrate: config.pyrowave.map(|wire| wire.wire_bitrate_bps),
                     control,
                     audio_key: config

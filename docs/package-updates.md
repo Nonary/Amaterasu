@@ -1,8 +1,17 @@
 # Plugin package updates
 
 For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
-For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input-devices` and restart when sessions are idle.
+For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input` and restart when sessions are idle.
+Use a trusted native publisher with `"native": true` for the combined input release. The [migration table](https://github.com/Nonary/Streaming-SDK/tree/main/modules#migration) covers renamed IDs and replacement feeds.
 The console controls below apply to registered worker packages.
+
+## Encoding and HDR
+
+The SDK groups FFmpeg, native encoders, PyroWave, NVIDIA TrueHDR and Windows Auto HDR under `host.encode`. Windows builds include both HDR providers. A Windows host first tries native HDR. A game with explicit `rtx_hdr: true` in its application overrides can also use SDR capture with a negotiated 10-bit HDR stream. The encoder defaults to TrueHDR on NVIDIA and Auto HDR on other adapters. Set the host environment variable `STREAMING_HDR_PROVIDER=auto-hdr` to select Auto HDR on NVIDIA. This choice does not enable processing on its own.
+
+Auto HDR uses the local Windows DXGI transform only when its shader and parameter hashes match known versions. While loading or if unavailable, the converter uses neutral SDR-to-PQ. An incompatible capture or encoder can still fall back to ordinary SDR. Linux keeps its existing TrueHDR path. Independent host library delivery currently requires the modular Linux build.
+
+## Worker packages
 
 Open **Plugins → Package updates**. If there are no sources, expand **Set up updates** for an example you can adapt on the host. Once a source is connected, choose **Check for updates** to compare the installed and published versions.
 
