@@ -179,6 +179,7 @@ impl EncoderProvider for NvencProvider {
         config: &EncoderConfig,
         context: &ProviderContext,
     ) -> Result<Box<dyn EncoderSession>> {
+        vibeshine_priority::raise_current_thread();
         Session::open(candidate, config, context)
             .map(|session| {
                 #[cfg(target_os = "windows")]

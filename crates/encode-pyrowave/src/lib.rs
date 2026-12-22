@@ -87,12 +87,12 @@ impl PyroWaveProvider {
             let executable = std::env::current_exe().map_err(|_| {
                 (
                     Interrupted,
-                    "The Amaterasu executable location is unavailable",
+                    "The Vibeshine executable location is unavailable",
                 )
             })?;
             let directory = executable.parent().ok_or((
                 Interrupted,
-                "The Amaterasu executable directory is unavailable",
+                "The Vibeshine executable directory is unavailable",
             ))?;
             Self::inspect_library(directory.join("pyrowave/libpyrowave-shared.so.1.0.0"))
         }
@@ -135,6 +135,9 @@ impl PyroWaveProvider {
                 .path
                 .as_ref()
                 .map_err(|&(kind, cause)| EncoderError::new(kind, cause))?;
+            if operation == "pyrowave.open" {
+                vibeshine_priority::raise_current_thread();
+            }
             let mut session = session::Session::open(path, config, context)?;
             if operation == "pyrowave.probe"
                 && let Err(error) = session.verify()

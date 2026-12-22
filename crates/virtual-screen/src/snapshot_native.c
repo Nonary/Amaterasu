@@ -60,6 +60,22 @@ static bool has_extension(const char *extensions, const char *name) {
     return false;
 }
 
+/* A copy should not wait behind the GPU work of the game that it captures.
+ * A driver can lower or refuse this request without CAP_SYS_NICE. */
+static EGLContext create_context(EGLDisplay display, EGLConfig config, const char *extensions) {
+    const EGLint high[] = {
+        EGL_CONTEXT_CLIENT_VERSION, 2,
+        EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_HIGH_IMG, EGL_NONE,
+    };
+    const EGLint ordinary[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLContext context = EGL_NO_CONTEXT;
+    if (has_extension(extensions, "EGL_IMG_context_priority"))
+        context = eglCreateContext(display, config, EGL_NO_CONTEXT, high);
+    if (context == EGL_NO_CONTEXT)
+        context = eglCreateContext(display, config, EGL_NO_CONTEXT, ordinary);
+    return context;
+}
+
 static GLuint compile_shader(GLenum kind, const char *text) {
     GLuint shader = glCreateShader(kind);
     if (!shader) return 0;
@@ -152,8 +168,7 @@ static bool initialize(struct vibe_snapshot *snapshot) {
         snapshot->surface = eglCreatePbufferSurface(snapshot->display, config, surface);
         if (snapshot->surface == EGL_NO_SURFACE) return false;
     }
-    const EGLint context[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    snapshot->context = eglCreateContext(snapshot->display, config, EGL_NO_CONTEXT, context);
+    snapshot->context = create_context(snapshot->display, config, extensions);
     if (snapshot->context == EGL_NO_CONTEXT || !make_current(snapshot)) return false;
     const char *gl_extensions = (const char *)glGetString(GL_EXTENSIONS);
     return has_extension(gl_extensions, "GL_OES_EGL_image") &&

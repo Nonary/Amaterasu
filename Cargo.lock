@@ -1322,6 +1322,7 @@ dependencies = [
  "vibeshine-encode-pyrowave",
  "vibeshine-module-state",
  "vibeshine-network-reporting",
+ "vibeshine-priority",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "vibeshine-steam-library",
@@ -1364,6 +1365,7 @@ dependencies = [
  "rustix",
  "vibeshine",
  "vibeshine-encode-truehdr",
+ "vibeshine-priority",
  "vibeshine-sdk",
  "windows",
 ]
@@ -1376,6 +1378,7 @@ dependencies = [
  "rustix",
  "vibeshine",
  "vibeshine-encode-truehdr",
+ "vibeshine-priority",
  "vibeshine-sdk",
  "windows",
 ]
@@ -1401,6 +1404,7 @@ dependencies = [
  "vibeshine-desktop-clipboard",
  "vibeshine-module-state",
  "vibeshine-network-reporting",
+ "vibeshine-priority",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "zeroize",
@@ -1426,6 +1430,14 @@ dependencies = [
 [[package]]
 name = "vibeshine-network-reporting"
 version = "0.1.0"
+
+[[package]]
+name = "vibeshine-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
 
 [[package]]
 name = "vibeshine-remote-sessions"

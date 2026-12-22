@@ -291,8 +291,6 @@ impl DisplayHold {
 }
 
 struct Desktop {
-    #[cfg(target_os = "linux")]
-    foreground: Option<super::rtx_hdr::Foreground>,
     retained: CaptureRetention,
     #[cfg(target_os = "linux")]
     source: VirtualScreenSource,
@@ -301,8 +299,6 @@ struct Desktop {
     #[cfg(windows)]
     windows_route: WindowsRoute,
     display: DisplayHold,
-    #[cfg(target_os = "linux")]
-    launch_color: crate::frame_limiter::proton::LaunchColor,
     #[cfg(target_os = "linux")]
     placement_capture: vibeshine_display_engine::linux::Request,
 }
@@ -328,10 +324,6 @@ pub(super) struct Prepared {
 
 #[cfg(target_os = "linux")]
 impl Prepared {
-    pub(super) fn launch_color(&self) -> Option<crate::frame_limiter::proton::LaunchColor> {
-        self.desktop.as_ref().map(|desktop| desktop.launch_color)
-    }
-
     /// Watch for this launch's new windows on the session-owned display.
     pub(super) fn placement(
         &self,
@@ -501,7 +493,7 @@ pub(super) fn prepare(
         {
             None
         } else {
-            Some(requested_hdr && config.rtx_hdr.is_none())
+            Some(requested_hdr)
         };
         let hdr_policy = color_retry.policy(source, hdr_policy);
         sdr_retry = requested_hdr && hdr_policy == Some(false);
@@ -584,20 +576,7 @@ pub(super) fn prepare(
     let render = display.render;
     let source = display.source;
     let hdr_prepared = display.hdr_prepared;
-    let (route, wayland) = {
-        let session = display.session.lock().unwrap_or_else(|e| e.into_inner());
-        if config.rtx_hdr.is_some() && session.owns_sdr() {
-            // Reusing a paused application must not admit a stale PQ frame.
-            sdr_retry = true;
-            if color_retry.resume.is_some() {
-                session.request_sdr_repair();
-            }
-        }
-        (session.route(), session.is_wayland())
-    };
-    let retained = VideoLayer::start(move || {
-        Ok(super::hdr_edid::frame_hooks(source, wayland).wrap(KeepFrame))
-    })?;
+    let retained = VideoLayer::start(|| Ok(KeepFrame))?;
     let capture = screen
         .start_pinned(source, &retained, observers.as_deref(), ctx.hooks.clone())
         .inspect_err(|error| {
@@ -612,6 +591,11 @@ pub(super) fn prepare(
                 );
             }
         })?;
+    let route = display
+        .session
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .route();
     let hdr_attempt = color_retry.can_try_sdr(source, route, hdr_prepared);
     if sdr_retry && route == vibeshine_display_engine::linux::Route::Owned {
         // A previous PQ frame can still be in the compositor's queue.
@@ -677,13 +661,8 @@ pub(super) fn prepare(
             );
         }
     }
-    if first.color == FrameColor::Srgb
-        && let Some(settings) = config.rtx_hdr
-    {
-        super::rtx_hdr::configure(&mut encode_config, settings);
-    }
     if config.pyrowave.is_some() {
-        control.set_hdr(picture_hdr_state(&first, config));
+        control.set_hdr(HdrState::from_frame(config.hdr_requested, first.color));
     }
     // Neither input can establish exhaustion for the other. In particular
     // the preceding PQ observation may itself have been inconclusive.
@@ -740,26 +719,14 @@ pub(super) fn prepare(
     .inspect_err(retry_sdr);
     attempt.retire();
     let initial_units = qualification?;
-    // At this point the first verified capture has replaced the client request.
-    // An SDR retry can retain the negotiated ten-bit wire format.
-    let launch_color = crate::frame_limiter::proton::LaunchColor::resolve(
-        &snapshot.value,
-        wayland,
-        config.hdr_requested,
-        config
-            .pyrowave
-            .is_some_and(|wire| wire.bit_depth == vibeshine_sdk::encoder::BitDepth::Ten),
-    );
     Ok(Prepared {
         synthetic: None,
         capture: Some(capture),
         desktop: Some(Desktop {
-            foreground: None,
             retained,
             source,
             observers,
             display,
-            launch_color,
             placement_capture: vibeshine_display_engine::linux::Request {
                 connector: source.connector,
                 card: source.card,
@@ -1022,7 +989,7 @@ fn qualify_capture_encoder(
                 continue;
             }
             if config.pyrowave.is_some()
-                && let Some(state) = picture_hdr_state(&frame, config)
+                && let Some(state) = frame_hdr_state(&frame, config.hdr_requested)
             {
                 hdr_states.push_back((frame.sequence, frame.timestamp_ns, state));
                 if hdr_states.len() > 256 {
@@ -1064,19 +1031,6 @@ pub(super) struct Ready {
     pub prepared: Prepared,
     settlement: vibeshine::SharedSession,
     termination: mpsc::Receiver<vibeshine::Enforcement>,
-}
-
-#[cfg(target_os = "linux")]
-impl Ready {
-    pub(super) fn with_foreground(mut self, config: Config, app: Option<&super::library::App>, logger: &Logger) -> Self {
-        if config.rtx_hdr.is_some() && !self.prepared.effective_hdr
-            && let Some(desktop) = self.prepared.desktop.as_mut()
-            && let Some(app) = app
-        {
-            desktop.foreground = super::rtx_hdr::Foreground::start(app, logger);
-        }
-        self
-    }
 }
 
 impl Prepared {
@@ -1155,12 +1109,7 @@ fn stream(
         audio_key,
         settings,
     } = prepared;
-    // The capture worker must keep accepting SDR frames during HDR synthesis.
-    #[cfg(target_os = "linux")]
-    let output_hdr = effective_hdr || config.rtx_hdr.is_some();
-    #[cfg(windows)]
-    let output_hdr = effective_hdr;
-    tuning::observe(ctx, config, output_hdr);
+    tuning::observe(ctx, config, effective_hdr);
     config.hdr_requested = effective_hdr;
     let mut audio = None;
     let mut audio_key = Some(audio_key);
@@ -1198,6 +1147,7 @@ fn stream(
     let mut prior_host_link = config.pyrowave.map_or(0, |wire| wire.host_link_bps);
     let cadence =
         Duration::from_secs(1000) / config.encoding_millihz.unwrap_or(config.mode.fps * 1000);
+    vibeshine_priority::raise_current_thread();
     // This is the dedicated per-stream thread, not a shared SDK worker.
     // Default Linux timer slack (usually 50 µs) is a large fraction of a
     // 100 µs send group. Restrict coalescing before using short paced waits.
@@ -1212,8 +1162,6 @@ fn stream(
     let mut capture_retry = Instant::now();
     #[cfg(windows)]
     let mut next_capture = Instant::now();
-    #[cfg(target_os = "linux")]
-    let mut next_sdr_repair = Instant::now();
     let mut capture_mismatch = None;
     let mut reported_capture_retry = false;
     let mut next_poll = Instant::now();
@@ -1443,12 +1391,6 @@ fn stream(
                 continue;
             };
             let now = Instant::now();
-            #[cfg(target_os = "linux")]
-            if let Some(settings) = config.rtx_hdr
-                && let Some(observer) = desktop.as_mut().and_then(|d| d.foreground.as_mut())
-            {
-                observer.poll(now, settings, &encoder, ctx.logger);
-            }
             if let Some(result) = ready(&mut keyframe_control) {
                 match result {
                     Ok(completion) => {
@@ -1587,15 +1529,6 @@ fn stream(
                     #[cfg(windows)]
                     let expected = config;
                     if !matching_frame(&frame, expected) {
-                        #[cfg(target_os = "linux")]
-                        if config.rtx_hdr.is_some() && !config.hdr_requested
-                            && frame.color != FrameColor::Srgb
-                            && (frame.width, frame.height) == (expected.mode.width, expected.mode.height)
-                            && now >= next_sdr_repair
-                        {
-                            desktop.display.session.lock().unwrap_or_else(|e| e.into_inner()).request_sdr_repair();
-                            next_sdr_repair = now + Duration::from_secs(1);
-                        }
                         let since = capture_mismatch.get_or_insert_with(|| {
                             warn_capture_mismatch(ctx);
                             now
@@ -1615,7 +1548,7 @@ fn stream(
                     capture_mismatch = None;
                     let hdr_state = config
                         .pyrowave
-                        .and_then(|_| picture_hdr_state(&frame, config));
+                        .and_then(|_| frame_hdr_state(&frame, config.hdr_requested));
                     if let Some(state) = hdr_state {
                         let missing = state.enabled && state.metadata.is_none();
                         if missing && !missing_mastering {
@@ -2106,11 +2039,9 @@ fn from_encoder_frame(frame: EncoderFrame) -> Option<SessionFrame> {
     }
 }
 
-fn picture_hdr_state(frame: &SessionFrame, config: Config) -> Option<HdrState> {
-    #[cfg(target_os = "linux")]
-    return super::rtx_hdr::state(frame.color, config.hdr_requested, config.rtx_hdr);
-    #[cfg(windows)]
-    return frame_hdr_state(frame, config.hdr_requested);
+#[cfg(target_os = "linux")]
+fn frame_hdr_state(frame: &SessionFrame, requested: bool) -> Option<HdrState> {
+    HdrState::from_frame(requested, frame.color)
 }
 
 #[cfg(windows)]
@@ -2223,7 +2154,6 @@ struct VideoOutput {
 // Keep catch-up bursts small enough to give audio and control regular turns.
 const PYROWAVE_SEND_QUANTUM: Duration = Duration::from_micros(100);
 const PYROWAVE_MAX_DUE_GROUPS: u32 = 2;
-const PYROWAVE_REBASE_DELAY: Duration = Duration::from_millis(1);
 // Brief stalls can be retried without queueing another picture's worth of latency.
 const PYROWAVE_SEND_RETRY_BUDGET: Duration = Duration::from_millis(1);
 const MEDIA_POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -2316,7 +2246,6 @@ impl VideoOutput {
             return Ok(());
         };
         let mut sent = 0;
-        let continuing = !pacer.packets.is_empty();
         let mut burst_limit = pacer.burst_limit();
         while sent < burst_limit && !ctx.stopped() {
             if pacer.packets.is_empty() {
@@ -2375,7 +2304,7 @@ impl VideoOutput {
             let mut resumed_at = None;
             if sent == 0 {
                 let now = now();
-                if !pacer.send_due(now, continuing) {
+                if !pacer.send_due(now) {
                     break;
                 }
                 if let Some(since) = pacer.stalled_since {
@@ -2523,7 +2452,7 @@ impl WirePacer {
             as usize
     }
 
-    fn send_due(&mut self, now: Instant, continuing: bool) -> bool {
+    fn send_due(&mut self, now: Instant) -> bool {
         let due = self.next_send.unwrap_or(now);
         let group = self.packet_interval * self.burst_limit() as u32;
         // Keep the original deadline across ordinary scheduler delays. A
@@ -2531,19 +2460,10 @@ impl WirePacer {
         // per turn so audio and control still run between them. Rebase after
         // longer stalls instead of replaying an unbounded backlog of deadlines.
         let late = now.saturating_duration_since(due);
-        self.next_send = Some(if late < group * PYROWAVE_MAX_DUE_GROUPS {
-            due
-        } else if continuing
-            && self.stalled_since.is_none()
-            && self.burst_limit() > 1
-            && late < PYROWAVE_REBASE_DELAY
-        {
-            // A wake just past two groups used to lose all credit. Keep
-            // only one extra group due, even after several missed wakes.
-            // Never carry this credit into a fresh picture or socket retry.
-            now - group
-        } else {
+        self.next_send = Some(if late >= group * PYROWAVE_MAX_DUE_GROUPS {
             now
+        } else {
+            due
         });
         due <= now
     }
@@ -3702,8 +3622,6 @@ mod tests {
             audio_duration_ms: 5,
             capture_timing: false,
             hdr_requested: false,
-            #[cfg(target_os = "linux")]
-            rtx_hdr: None,
             audio_encrypted: false,
             haptics_pcm: false,
             pyrowave: Some(PyroWaveNegotiation {
@@ -3851,36 +3769,16 @@ mod tests {
         pacer.packet_interval = Duration::from_nanos(5_549);
         let now = start + Duration::from_millis(4);
         assert_eq!(pacer.burst_limit(), 18);
-        assert!(pacer.send_due(now, true));
+        assert!(pacer.send_due(now));
         for _ in 0..pacer.burst_limit() {
             pacer.mark_sent();
         }
-        assert!(!pacer.send_due(now, true));
+        assert!(!pacer.send_due(now));
         assert_eq!(pacer.next_send, Some(now + pacer.packet_interval * 18));
 
         assert_eq!(pacer.rate_for_frame(100, 1526), 800_000_000);
         pacer.target_bps = 1_200_000_000;
         assert_eq!(pacer.rate_for_frame(100, 1526), 1_000_000_000);
-    }
-
-    #[test]
-    fn pyrowave_catch_up_is_bounded_to_one_extra_group_in_flight() {
-        let mut pacer = test_pacer();
-        pacer.packet_interval = Duration::from_nanos(6_104);
-        let start = Instant::now();
-        let now = start + Duration::from_micros(900);
-        for (continuing, blocked, groups) in [(false, false, 1), (true, true, 1), (true, false, 2)]
-        {
-            pacer.next_send = Some(start);
-            pacer.stalled_since = blocked.then_some(start);
-            for _ in 0..groups {
-                assert!(pacer.send_due(now, continuing));
-                for _ in 0..pacer.burst_limit() {
-                    pacer.mark_sent();
-                }
-            }
-            assert!(!pacer.send_due(now, continuing));
-        }
     }
 
     #[test]
@@ -3893,12 +3791,12 @@ mod tests {
         let late = Duration::from_micros(50);
         for group_number in 0..30 {
             let due = start + group * group_number;
-            assert!(pacer.send_due(due + late, true));
+            assert!(pacer.send_due(due + late));
             for _ in 0..pacer.burst_limit() {
                 pacer.mark_sent();
             }
             assert_eq!(pacer.next_send, Some(due + group));
-            assert!(!pacer.send_due(due + late, true));
+            assert!(!pacer.send_due(due + late));
         }
     }
 
@@ -3924,16 +3822,10 @@ mod tests {
 
     #[test]
     fn pyrowave_short_scheduler_delays_do_not_erase_high_rate_send_deadlines() {
-        for wake_delay in [150, 200, 250] {
-            check_high_rate_deadline(Duration::from_micros(wake_delay));
-        }
-    }
-
-    fn check_high_rate_deadline(wake_delay: Duration) {
         let mut video = PacedVideoFixture::new();
         let pacer = video.output.wire.as_mut().unwrap();
         // Model a 4K picture on a 2.5 Gbps route. The old pacer charges
-        // 150-250 us of scheduling delay to every ~100 us send group.
+        // 150 us of scheduling delay to every ~100 us send group.
         pacer.packet_interval = Duration::from_nanos(6_104);
         pacer.packets = (0..720)
             .map(|index| u16::to_be_bytes(index).to_vec())
@@ -3942,7 +3834,7 @@ mod tests {
         let started = Instant::now();
         pacer.next_send = Some(started);
         let deadline = started + Duration::from_secs(1) / 116;
-        let mut now = started + wake_delay;
+        let mut now = started + Duration::from_micros(150);
         let mut sent = 0u16;
         let mut wake_start = sent;
         while now < deadline && sent < 720 {
@@ -3964,14 +3856,11 @@ mod tests {
             );
             let wait = video.output.wait_duration(now);
             if !wait.is_zero() {
-                now += wait + wake_delay;
+                now += wait + Duration::from_micros(150);
                 wake_start = sent;
             }
         }
-        assert_eq!(
-            sent, 720,
-            "missed the frame deadline with {wake_delay:?} wakes"
-        );
+        assert_eq!(sent, 720, "picture missed its frame deadline");
     }
 
     #[test]

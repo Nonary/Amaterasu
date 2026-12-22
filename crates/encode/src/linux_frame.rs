@@ -33,6 +33,8 @@ const EGL_PLATFORM_GBM: u32 = 0x31d7;
 const EGL_OPENGL_API: u32 = 0x30a2;
 const EGL_OPENGL_ES_API: u32 = 0x30a0;
 const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+const EGL_CONTEXT_PRIORITY_LEVEL_IMG: i32 = 0x3100;
+const EGL_CONTEXT_PRIORITY_HIGH_IMG: i32 = 0x3101;
 const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
 #[cfg(any(
     vibeshine_ffmpeg,
@@ -124,6 +126,56 @@ functions!(Egl {
     create_image: "eglCreateImageKHR"(Handle, Handle, u32, Handle, *const i32) -> Handle,
     destroy_image: "eglDestroyImageKHR"(Handle, Handle) -> u32,
 });
+
+/// An EGL handle that is not current on any thread.
+struct IdleHandle(Handle);
+
+// SAFETY: EGL allows any thread to use a display or a context that is not current.
+unsafe impl Send for IdleHandle {}
+
+impl Egl {
+    /// Create a context for `api`, which the calling thread has already bound.
+    /// With `high_priority`, ask not to wait behind the captured game's GPU work.
+    /// EGL can lower that request without saying so.
+    ///
+    /// # Safety
+    /// `display` must be initialized and support contexts without a config.
+    unsafe fn context(
+        &'static self,
+        display: Handle,
+        api: u32,
+        attributes: &[i32],
+        high_priority: bool,
+    ) -> Handle {
+        if high_priority {
+            let display = IdleHandle(display);
+            let priority = [
+                EGL_CONTEXT_PRIORITY_LEVEL_IMG,
+                EGL_CONTEXT_PRIORITY_HIGH_IMG,
+                EGL_NONE,
+            ];
+            let attributes = [attributes, &priority].concat();
+            let context = vibeshine_priority::run(move || {
+                let IdleHandle(display) = { display };
+                // SAFETY: The caller supplies the display. The bound API belongs
+                // to each thread, so select it before creating the context.
+                IdleHandle(unsafe {
+                    if (self.bind_api)(api) == 0 {
+                        null_mut()
+                    } else {
+                        (self.create_context)(display, null_mut(), null_mut(), attributes.as_ptr())
+                    }
+                })
+            });
+            if !context.0.is_null() {
+                return context.0;
+            }
+        }
+        let attributes = [attributes, &[EGL_NONE]].concat();
+        // SAFETY: The caller supplies the display and has bound the API.
+        unsafe { (self.create_context)(display, null_mut(), null_mut(), attributes.as_ptr()) }
+    }
+}
 
 struct EglLoader {
     _library: libloading::Library,
@@ -398,6 +450,7 @@ pub(crate) struct FrameReader {
     nvenc_p010: Option<nvenc::Renderer>,
     get_proc: GetProcAddress,
     modifiers: bool,
+    high_priority: bool,
     gl: Option<Gl>,
     logger: Logger,
     #[cfg(any(
@@ -457,6 +510,7 @@ impl FrameReader {
                 nvenc_p010: None,
                 get_proc: *get_proc,
                 modifiers: false,
+                high_priority: false,
                 gl: None,
                 logger: logger.clone(),
                 #[cfg(any(
@@ -485,13 +539,15 @@ impl FrameReader {
                 ));
             }
             reader.modifiers = has(b"EGL_EXT_image_dma_buf_import_modifiers");
+            reader.high_priority = has(b"EGL_IMG_context_priority");
             if (reader.egl.bind_api)(EGL_OPENGL_API) == 0 {
                 return Err(unavailable(
                     "The selected EGL device cannot bind the OpenGL readback API",
                 ));
             }
-            reader.context =
-                (reader.egl.create_context)(display, null_mut(), null_mut(), [EGL_NONE].as_ptr());
+            reader.context = reader
+                .egl
+                .context(display, EGL_OPENGL_API, &[], reader.high_priority);
             if reader.context.is_null() || !reader.make_current() {
                 return Err(unavailable(
                     "The selected EGL device could not create a DMA-BUF readback context",
@@ -677,11 +733,11 @@ impl FrameReader {
                 return Err(unsupported("EGL cannot bind the external-image GLES API"));
             }
             if self.external_context.is_null() {
-                self.external_context = (self.egl.create_context)(
+                self.external_context = self.egl.context(
                     self.display,
-                    null_mut(),
-                    null_mut(),
-                    [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE].as_ptr(),
+                    EGL_OPENGL_ES_API,
+                    &[EGL_CONTEXT_CLIENT_VERSION, 3],
+                    self.high_priority,
                 );
             }
             if self.external_context.is_null()

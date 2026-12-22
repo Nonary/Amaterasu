@@ -18,6 +18,7 @@ software-av1 = ["ffmpeg"]
 native-nvenc = ["dep:libc", "dep:libloading", "dep:rustix", "dep:vibeshine-encode-truehdr"]
 
 [dependencies]
+vibeshine-priority = { path = "../priority" }
 vibeshine-sdk = { workspace = true }
 libloading = { version = "0.8.9", optional = true }
 

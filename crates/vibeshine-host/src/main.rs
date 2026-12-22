@@ -112,6 +112,8 @@ fn desktop_grants(
 }
 
 fn main() -> Result<(), Error> {
+    // Confine an inherited capability before any other thread can copy it.
+    let elevated = vibeshine_priority::adopt()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     if matches!(args.as_slice(), [command, action] if command == "drivers" && action == "check") {
         let drivers = vibeshine_core::drivers::inventory();
@@ -156,6 +158,16 @@ fn main() -> Result<(), Error> {
     if let [command, database, peers @ ..] = args.as_slice()
         && command == "serve"
     {
+        if cfg!(target_os = "linux") {
+            eprintln!(
+                "Streaming {}",
+                if elevated {
+                    "can request high CPU priority"
+                } else {
+                    "uses normal CPU priority because CAP_SYS_NICE is unavailable"
+                }
+            );
+        }
         return serve(Path::new(database), peers);
     }
     let [database, http, https, peers @ ..] = args.as_slice() else {

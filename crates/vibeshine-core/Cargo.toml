@@ -8,6 +8,7 @@ publish = false
 vibeshine = { path = "../.." }
 vibeshine-encode = { path = "../encode" }
 vibeshine-module-state = { path = "../module-state" }
+vibeshine-priority = { path = "../priority" }
 vibeshine-sdk = { workspace = true, features = ["worker"] }
 vibeshine-network-reporting = { path = "../network-reporting" }
 vibeshine-steam-library = { path = "../steam-library" }

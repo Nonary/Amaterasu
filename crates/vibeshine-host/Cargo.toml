@@ -21,6 +21,7 @@ vibeshine-apollo = { path = "../apollo-compat", optional = true }
 vibeshine-core = { path = "../vibeshine-core" }
 vibeshine-desktop-clipboard = { path = "../desktop-clipboard", optional = true }
 vibeshine-module-state = { path = "../module-state" }
+vibeshine-priority = { path = "../priority" }
 vibeshine-sdk = { workspace = true, features = ["interfaces"] }
 vibeshine-network-reporting = { path = "../network-reporting" }
 serde_json = "1"

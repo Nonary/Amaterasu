@@ -160,6 +160,7 @@ impl EncoderProvider for FfmpegProvider {
         config: &EncoderConfig,
         context: &ProviderContext,
     ) -> EncoderResult<Box<dyn EncoderSession>> {
+        vibeshine_priority::raise_current_thread();
         self.backend(candidate)
             .and_then(|backend| Session::open(backend, config, context))
             .map(|session| Box::new(session) as Box<dyn EncoderSession>)

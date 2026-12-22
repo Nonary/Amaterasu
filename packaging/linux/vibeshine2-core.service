@@ -1,5 +1,5 @@
 [Unit]
-Description=Amaterasu core and web console
+Description=Vibeshine core and web console
 StartLimitIntervalSec=0
 
 [Service]
@@ -8,11 +8,14 @@ Environment=VIBESHINE_USER_SERVICE=vibeshine2-core.service
 Environment=VIBESHINE_DISPLAY_HANDOFF=1
 StateDirectory=vibeshine2
 StateDirectoryMode=0700
-ExecStart=/usr/local/libexec/vibeshine2/vibeshine-core serve %S/vibeshine2/core.sqlite --init-port 48989
+# vibeshine-launch passes on CAP_SYS_NICE and then sets NoNewPrivileges itself.
+# Setting NoNewPrivileges here would stop it from receiving the capability.
+ExecStart=/usr/local/libexec/vibeshine2/vibeshine-launch /usr/local/libexec/vibeshine2/vibeshine-core serve %S/vibeshine2/core.sqlite --init-port 48989
 Restart=on-failure
 RestartSec=3
 UMask=0077
-NoNewPrivileges=true
+# Steam games run in their own cgroups, which a nice value cannot outrank.
+CPUWeight=500
 
 [Install]
 WantedBy=default.target

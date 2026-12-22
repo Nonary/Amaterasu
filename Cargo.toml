@@ -1,6 +1,4 @@
 [package]
-description = "Amaterasu streaming host for Moonlight clients"
-repository = "https://github.com/Nonary/Amaterasu"
 name = "vibeshine"
 version = "0.1.0"
 edition = "2024"
@@ -16,6 +14,7 @@ members = [
     "crates/encode-pyrowave",
     "crates/encode-truehdr",
     "crates/network-reporting",
+    "crates/priority",
     "crates/remote-sessions",
     "crates/steam-library",
     "crates/vibeshine-core",

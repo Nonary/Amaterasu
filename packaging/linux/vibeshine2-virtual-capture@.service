@@ -1,5 +1,5 @@
 [Unit]
-Description=Amaterasu Virtual Screen capture connection
+Description=Vibeshine Virtual Screen capture connection
 After=vibeshine2-vkms.service vibeshine-vkms.service
 PartOf=vibeshine2-virtual-capture.socket vibeshine2-vkms-control.socket vibeshine-vkms-control.socket
 
@@ -10,7 +10,8 @@ ExecStart=/usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
-CapabilityBoundingSet=CAP_SYS_ADMIN
+# A GPU driver can require CAP_SYS_NICE for a high-priority copy.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_NICE
 NoNewPrivileges=true
 DevicePolicy=closed
 DeviceAllow=char-drm rw

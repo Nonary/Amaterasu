@@ -48,13 +48,15 @@ The supplied system unit runs the protected State SDK broker for the numeric UID
 Build the web bundle as above and use optimized binaries for a streaming host. Set `BIN_DIR` to the Cargo release output directory containing both Rust executables and `LEGACY_VIBESHINE_CHECKOUT` to a Vibeshine checkout containing the pinned PyroWave source. The build script stages the native encoder and its licenses. Core finds the encoder next to its installed executable, so the service needs no PyroWave environment setting.
 
 ```sh
-cargo build --release --locked -p vibeshine-host -p vibeshine-module-state --bins
+cargo build --release --locked -p vibeshine-host -p vibeshine-module-state -p vibeshine-priority --bins
 ./packaging/linux/build-pyrowave "$LEGACY_VIBESHINE_CHECKOUT" "$BIN_DIR/pyrowave"
 sudo install -D -m755 "$BIN_DIR/pyrowave/libpyrowave-shared.so.1.0.0" /usr/local/libexec/vibeshine2/pyrowave/libpyrowave-shared.so.1.0.0
 sudo install -d /usr/local/share/licenses/vibeshine2/pyrowave
 sudo install -m644 "$BIN_DIR/pyrowave/licenses/"* /usr/local/share/licenses/vibeshine2/pyrowave/
 sudo install -D -m755 "$BIN_DIR/vibeshine-core" /usr/local/libexec/vibeshine2/vibeshine-core
 sudo install -D -m755 "$BIN_DIR/vibeshine-module-state" /usr/local/libexec/vibeshine2/vibeshine-module-state
+sudo install -m750 -g "$(id -gn)" "$BIN_DIR/vibeshine-launch" /usr/local/libexec/vibeshine2/vibeshine-launch
+sudo setcap cap_sys_nice=p /usr/local/libexec/vibeshine2/vibeshine-launch
 sudo install -d /usr/local/share/vibeshine2/web
 sudo cp -R web/dist/. /usr/local/share/vibeshine2/web/
 sudo install -m644 packaging/linux/vibeshine2-state@.service /etc/systemd/system/
@@ -75,6 +77,16 @@ systemctl --user enable --now vibeshine2-core.service
 The core and pairing listeners do not depend on a graphical login. The Plasma Wayland session publishes its own socket in a private runtime directory; new display attempts pick it up without restarting the core. Logout retires the session endpoint, not the core. This does not grant access to another user's display or to the display-manager greeter. Enabling lingering starts this account's enabled user services at boot, including Amaterasu.
 
 Use `systemctl --user restart vibeshine2-core` to restart the installed host and `journalctl --user -u vibeshine2-core` for service diagnostics.
+
+### Streaming priority
+
+`vibeshine-launch` starts core with `CAP_SYS_NICE`, which lets it schedule its capture, encoding, audio and sending threads first. Core keeps the capability on an internal thread. Plugins, games and other programs that core starts do not receive it.
+
+The capability belongs to the installed launcher file, so run `setcap` again after replacing that file. Replacing `vibeshine-core` does not need it. Anyone who can run the launcher can start a program with this capability, so keep it executable only by the streaming account's group. If you override `ExecStart` in a drop-in, start core through the launcher there too, and leave `NoNewPrivileges` unset in the unit. The launcher sets it before it starts core. The system's dynamic linker removes `LD_*` variables and `TMPDIR` from the environment when it starts the launcher.
+
+The service journal says at startup whether high priority can be requested. Without the capability, streaming continues at normal priority.
+
+PyroWave deliberately stays on a normal-priority GPU queue. On an RTX 4090 with driver 620.85.02, high priority did not lower encode latency beside a game, realtime priority raised it, and a test that opened such queues repeatedly left the GPU needing a reset.
 
 ## Plugin logs
 
@@ -234,20 +246,8 @@ prepared Virtual Screen and for catalog entries with an active frame-generation
 mode or Lossless Scaling rate. A fixed limit takes priority over the Lossless
 Scaling rate and negotiated stream FPS.
 
-### KDE Wayland HDR and Steam games
-
-Enable **KDE Wayland HDR compatibility** in the Linux display settings for games
-that need native Wayland. The switch defaults to off. On an HDR stream from a
-Wayland desktop, Core supplies `ENABLE_HDR_WSI=1` to direct launches. For Steam
-games the Proton hook also supplies `PROTON_ENABLE_WAYLAND=1`. The hook uses the
-verified capture color for `PROTON_ENABLE_HDR` and `DXVK_HDR` regardless of that
-switch. Both default to 1 for HDR and 0 for SDR, including 10-bit SDR and HDR
-fallback. The Wayland flags are omitted on SDR and X11. Explicit values such as
-`PROTON_ENABLE_WAYLAND=0` take precedence.
-
-Install the hook for the Proton tool the game uses, or rerun the installer to
-upgrade the original frame limiter hook. Color support works with the limiter
-disabled. Start a new streamed game for the change to take effect.
+For a Steam-hosted Proton game, install the hook once for the Proton tool the
+game uses.
 
 ```sh
 python3 packaging/linux/proton/install_hook.py "/path/to/Proton"

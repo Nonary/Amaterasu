@@ -470,6 +470,7 @@ fn open_desktop_audio(
         move |context| {
             #[cfg(target_os = "linux")]
             use vibeshine_sdk::audio::AudioProvider;
+            vibeshine_priority::raise_current_thread();
             #[cfg(target_os = "linux")]
             let provider = vibeshine_audio::LinuxDesktopAudioProvider { duration_ms, sink };
             #[cfg(windows)]

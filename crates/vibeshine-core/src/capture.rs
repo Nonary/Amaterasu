@@ -166,6 +166,7 @@ impl VirtualScreenModule {
         CaptureLayer::start_with_context_mapped(
             self.diagnostics.logger(MODULE_ID),
             move |ctx| {
+                vibeshine_priority::raise_current_thread();
                 let source = match selection {
                     CaptureSelection::Saved(revision) => {
                         read_source(&settings, revision, ctx.logger())?
