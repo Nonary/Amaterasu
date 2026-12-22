@@ -19,7 +19,7 @@ The installed FFmpeg must have the requested codec and hardware wrapper
 enabled. The Linux FFmpeg NVENC GPU path also uses the `ffnvcodec` development
 headers, packaged as `libffmpeg-nvenc-dev` on Ubuntu. Native NVENC and AMF load
 the installed vendor runtime. PyroWave has its own pinned native build and
-runtime library setting. [PyroWave setup](../crates/encode-pyrowave/README.md)
+runtime library setting. [PyroWave setup](../sdk/modules/host/encode-pyrowave/README.md)
 
 The host applies the committed `encoder` preference and provider tuning when a
 session starts. An approved provider registered before the built-ins can

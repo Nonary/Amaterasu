@@ -20,12 +20,12 @@ jobs:
       - name: Verify VKMS installation and application placement
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py' -v
-          python3 crates/display-engine/tests/placement_bridge.py -v
+          python3 sdk/modules/host/display-engine/tests/placement_bridge.py -v
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
       - run: pkg-config --exists egl gbm glesv2 libdrm
       - name: Verify the scoped AMD Main10 compatibility policy
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -Wpedantic crates/encode/tests/amf_main10_policy.c -o "$RUNNER_TEMP/amf-main10-policy"
+          cc -std=c11 -Wall -Wextra -Werror -Wpedantic sdk/modules/host/encode/tests/amf_main10_policy.c -o "$RUNNER_TEMP/amf-main10-policy"
           "$RUNNER_TEMP/amf-main10-policy"
       - run: cargo fetch --locked
       - run: cargo fetch --manifest-path sdk/host/Cargo.toml --locked
@@ -85,8 +85,8 @@ jobs:
           submodules: recursive
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
       - run: pkg-config --atleast-version=60 libavutil && pkg-config --exists libva vulkan ffnvcodec
-      - run: cargo clippy --locked -p vibeshine-encode --all-targets -- -D warnings
-      - run: cargo test --locked -p vibeshine-encode
+      - run: cargo clippy --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode --all-targets -- -D warnings
+      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
 
   web-console:
     runs-on: ubuntu-latest
@@ -99,8 +99,8 @@ jobs:
         run: |
           npm ci --prefix sdk/host/tools/settings-vue
           npm test --prefix sdk/host/tools/settings-vue
-          node sdk/host/tools/settings-vue/cli.mjs crates/virtual-screen/settings/VirtualScreenSettings.vue crates/virtual-screen/settings/layout.json card connector
-          git diff --exit-code -- crates/virtual-screen/settings/layout.json
+          node sdk/host/tools/settings-vue/cli.mjs sdk/modules/host/virtual-screen/settings/VirtualScreenSettings.vue sdk/modules/host/virtual-screen/settings/layout.json card connector
+          git -C sdk diff --exit-code -- modules/host/virtual-screen/settings/layout.json
       - run: rustup default stable
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins
       - run: npm ci --prefix web && npm run build --prefix web
@@ -153,7 +153,7 @@ jobs:
           "PKG_CONFIG_LIBDIR=$($env:PKG_CONFIG_LIBDIR)" >> $env:GITHUB_ENV
           "$installed/bin" >> $env:GITHUB_PATH
           "$installed/tools/ffmpeg" >> $env:GITHUB_PATH
-      - run: cargo test --locked -p vibeshine-encode -p vibeshine-encode-pyrowave -p vibeshine-encode-truehdr
+      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode -p vibeshine-encode-pyrowave -p vibeshine-encode-truehdr
       - run: cargo check --locked -p vibeshine-core --all-targets
       - name: Verify Windows provider and wrapper lifecycle contracts
         run: |
@@ -187,7 +187,7 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - run: brew install ffmpeg pkgconf
-      - run: cargo test --locked -p vibeshine-encode
+      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
       - run: cargo check --locked -p vibeshine-core
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
@@ -209,6 +209,6 @@ jobs:
           run: |
             pkg-config --exists libdrm gbm vulkan
             pkg-config --atleast-version=60 libavutil
-            cargo test --locked -p vibeshine-encode
+            cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
             cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
             cargo test --locked -p vibeshine-core --lib

@@ -64,8 +64,8 @@ When an existing Vibeshine or Amaterasu installation already has a compatible dr
 From the Vibeshine checkout, build the broker and install its binary and the system socket units.
 
 ```sh
-cargo build --locked --release -p vibeshine-virtual-screen --bin vibeshine-virtual-screen-capture
-sudo install -D -m 0755 target/release/vibeshine-virtual-screen-capture \
+cargo build --manifest-path sdk/modules/Cargo.toml --locked --release -p vibeshine-virtual-screen --bin vibeshine-virtual-screen-capture
+sudo install -D -m 0755 sdk/modules/target/release/vibeshine-virtual-screen-capture \
     /usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture
 sudo install -m 0644 packaging/linux/vibeshine2-virtual-capture.socket \
     packaging/linux/vibeshine2-virtual-capture@.service /etc/systemd/system/
@@ -381,7 +381,7 @@ Set the expected native mode, DRM FourCC, color and minimum capture rate. This e
 ```sh
 VIBESHINE_TEST_CONNECTOR=1 VIBESHINE_TEST_SIZE=640x480 VIBESHINE_TEST_FOURCC=XR24 \
 VIBESHINE_TEST_COLOR=srgb VIBESHINE_TEST_MIN_FPS=55 \
-cargo test --locked -p vibeshine-virtual-screen --test live_capture -- --ignored --nocapture
+cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-virtual-screen --test live_capture -- --ignored --nocapture
 ```
 
 ### Qualify capture through the selected encoder
@@ -421,7 +421,7 @@ unchanged. It also checks closure of an unused destination on shutdown.
 
 ```sh
 stage=$(mktemp -d)
-cc -O2 -Wall -Wextra crates/virtual-screen/tests/snapshot_target.c \
+cc -O2 -Wall -Wextra sdk/modules/host/virtual-screen/tests/snapshot_target.c \
   $(pkg-config --cflags --libs gbm egl glesv2 libdrm) -o "$stage/snapshot-target"
 "$stage/snapshot-target" /dev/dri/renderD128
 ```
@@ -435,7 +435,7 @@ contexts and reads each copy back in the producer. No display lease is required.
 ```sh
 VIBESHINE_TEST_SNAPSHOT_TARGET="$stage/snapshot-target" \
 VIBESHINE_TEST_RENDER_NODE=/dev/dri/renderD128 \
-codex-project-build cargo test --offline --locked -p vibeshine-virtual-screen --lib \
+codex-project-build cargo test --manifest-path sdk/modules/Cargo.toml --offline --locked -p vibeshine-virtual-screen --lib \
   independent_gpu_workers_copy_two_tiled_sources -- --ignored --nocapture
 ```
 

@@ -1,6 +1,6 @@
 # Apollo Backwards Compatibility
 
-The bundled [Apollo plugin](../crates/apollo-compat/src/lib.rs) speaks the [Apollo 0.4.6 protocol](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/src/nvhttp.cpp) used by clients such as [Artemis](https://github.com/ClassicOldSong/moonlight-android). It uses the same host identity, paired certificates, Library, capture and encoding providers as Moonlight. There is no second host or extra pairing port.
+The bundled [Apollo plugin](../sdk/modules/host/apollo-compat/src/lib.rs) speaks the [Apollo 0.4.6 protocol](https://github.com/ClassicOldSong/Apollo/blob/v0.4.6/src/nvhttp.cpp) used by clients such as [Artemis](https://github.com/ClassicOldSong/moonlight-android). It uses the same host identity, paired certificates, Library, capture and encoding providers as Moonlight. There is no second host or extra pairing port.
 
 The Linux distribution can also [select an independently signed replacement](client-extensions.md#configure-a-distribution) or run ordinary Moonlight. See [integration tests](#integration-and-coverage) and [remaining upstream differences](#scope-and-remaining-differences).
 
@@ -34,7 +34,7 @@ Only enter commands you trust. The host runs local commands under its own accoun
 
 ## Applications and displays
 
-Apollo discovery includes `Permission`, `currentgameuuid`, display readiness and command names. The application list carries stable `UUID` and ordered `IDX` fields alongside the ordinary numeric IDs. The built-in tiles provide [distinct covers](../crates/apollo-compat/assets/tiles.svg). Library entries keep their own artwork. In **Library**, sort by **Configured order**, then use an application's **More actions** menu to move it up or down. **Save alphabetical order** replaces the custom order after confirmation. Other sort choices only change the console view. Use **Preserve app order on older clients** only if a client sorts by title and ignores the index. A device can opt out.
+Apollo discovery includes `Permission`, `currentgameuuid`, display readiness and command names. The application list carries stable `UUID` and ordered `IDX` fields alongside the ordinary numeric IDs. The built-in tiles provide [distinct covers](../sdk/modules/host/apollo-compat/assets/tiles.svg). Library entries keep their own artwork. In **Library**, sort by **Configured order**, then use an application's **More actions** menu to move it up or down. **Save alphabetical order** replaces the custom order after confirmation. Other sort choices only change the console view. Use **Preserve app order on older clients** only if a client sorts by title and ignores the index. A device can opt out.
 
 Use **More actions → Open in Artemis** or **Download .art shortcut** to launch a Library entry by UUID. Pair the host first. For compact host IDs, shortcuts use the exact host name saved in Artemis. Choose a unique host name and refresh exported shortcuts after renaming the host. [Artemis validates UUIDs and uses `appid=-1` for UUID shortcuts](https://github.com/ClassicOldSong/moonlight-android/blob/v20.2.6/app/src/main/java/com/limelight/ShortcutTrampoline.java#L405-L442). The host accepts this sentinel only alongside a valid Apollo app UUID. A cached numeric ID cannot redirect a UUID launch to a different known application.
 
@@ -72,9 +72,9 @@ The [host adapter](../crates/vibeshine-core/src/client.rs) registers the Setting
 
 The provider now declares the proof field, transcript, QR and shortcut formats, identity and display aliases, identifying actions and legacy ordering preference through SDK 0.4. The [isolated archive check](../scripts/check_client_sdk.py) rebuilds this plugin without any host source dependency. See the [fork review](client-forks.md) for adjacent capabilities and limitations.
 
-The [client extension guide](client-extensions.md) explains how to select the signed Apollo worker, run other providers alongside it or build a distribution without Apollo. The clipboard is a separately granted [desktop service](../crates/desktop-clipboard/src/lib.rs).
+The [client extension guide](client-extensions.md) explains how to select the signed Apollo worker, run other providers alongside it or build a distribution without Apollo. The clipboard is a separately granted [desktop service](../sdk/modules/host/desktop-clipboard/src/lib.rs).
 
-The [protocol tests](../crates/apollo-compat/src/tests.rs), [paired HTTPS and RTSP tests](../crates/vibeshine-core/src/tests/apollo.rs), [encrypted control tests](../crates/vibeshine-core/src/moonlight/media/tests/apollo.rs) and [console test](../web/e2e/apollo.spec.ts) exercise different boundaries. The [controller tests](../crates/vibeshine-core/src/moonlight/input/vhf/tests.rs) exercise the SDK input and feedback hooks against a simulated driver. They cover two clients reporting the same controller number, idle polling, failed releases and recovery from malformed replies.
+The [protocol tests](../sdk/modules/host/apollo-compat/src/tests.rs), [paired HTTPS and RTSP tests](../crates/vibeshine-core/src/tests/apollo.rs), [encrypted control tests](../crates/vibeshine-core/src/moonlight/media/tests/apollo.rs) and [console test](../web/e2e/apollo.spec.ts) exercise different boundaries. The [controller tests](../crates/vibeshine-core/src/moonlight/input/vhf/tests.rs) exercise the SDK input and feedback hooks against a simulated driver. They cover two clients reporting the same controller number, idle polling, failed releases and recovery from malformed replies.
 
 ### Scope and remaining differences
 

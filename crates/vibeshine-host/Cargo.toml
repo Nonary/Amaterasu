@@ -15,11 +15,13 @@ desktop-text = ["dep:vibeshine-desktop-clipboard"]
 bundled = ["dep:vibeshine-apollo"]
 
 [dependencies]
-vibeshine-remote-sessions = { path = "../remote-sessions", optional = true }
+streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }
+streaming-updates = { path = "../../sdk/modules/updates" }
+vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions", optional = true }
 vibeshine = { path = "../.." }
-vibeshine-apollo = { path = "../apollo-compat", optional = true }
+vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat", optional = true }
 vibeshine-core = { path = "../vibeshine-core" }
-vibeshine-desktop-clipboard = { path = "../desktop-clipboard", optional = true }
+vibeshine-desktop-clipboard = { path = "../../sdk/modules/host/desktop-clipboard", optional = true }
 vibeshine-module-state = { path = "../module-state" }
 vibeshine-sdk = { workspace = true, features = ["interfaces"] }
 vibeshine-network-reporting = { path = "../network-reporting" }

@@ -53,3 +53,5 @@ pub fn network_denial_message(code: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+pub use vibeshine_encode::update_module as encoder_module;

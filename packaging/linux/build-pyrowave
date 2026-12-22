@@ -15,7 +15,7 @@ trap 'rm -rf -- "$work"' EXIT
 git -C "$1" archive "$vendor_revision" "$vendor_tree" | tar -x -C "$work"
 source_dir=$work/$vendor_tree
 for patch in dmabuf truehdr dispatch; do
-    git -C "$source_dir" apply "$repo/crates/encode-pyrowave/native/canary-$patch.patch"
+    git -C "$source_dir" apply "$repo/sdk/modules/host/encode-pyrowave/native/canary-$patch.patch"
 done
 
 cmake -S "$source_dir" -B "$work/build" -G Ninja \

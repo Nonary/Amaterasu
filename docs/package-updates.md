@@ -28,7 +28,7 @@ The operator configures the repository, original version, local directory and pu
 
 ### Built-in plugins
 
-The distribution links the built-in plugins into the `vibeshine-core` executable. They update together. Set `VIBESHINE_BUNDLE_UPDATES` in the service environment to the path of a JSON file like this one.
+The distribution can update [keyboard mapping and the Linux FFmpeg encoder](https://github.com/Nonary/Streaming-SDK/tree/main/modules) individually through the module CLI. The bundle below replaces the host executable and its linked defaults together. Set `VIBESHINE_BUNDLE_UPDATES` in the service environment to the path of a JSON file like this one.
 
 ```json
 {

@@ -1,6 +1,6 @@
 # Vibeshine remote sessions
 
-The default distribution installs the [remote sessions plugin](../crates/remote-sessions/src/lib.rs) on Linux and x86-64 Windows. The `session-menu` feature selects this native provider. Set `VIBESHINE_SESSION_MENU=none` to omit it, or supply a Linux operator file for a signed replacement. See [session controls](client-extensions.md#add-session-controls) before changing providers. Pair a Moonlight client and refresh its app list. The host works with or without a primary client protocol.
+The default distribution installs the [remote sessions plugin](../sdk/modules/host/remote-sessions/src/lib.rs) on Linux and x86-64 Windows. The `session-menu` feature selects this native provider. Set `VIBESHINE_SESSION_MENU=none` to omit it, or supply a Linux operator file for a signed replacement. See [session controls](client-extensions.md#add-session-controls) before changing providers. Pair a Moonlight client and refresh its app list. The host works with or without a primary client protocol.
 
 | Moonlight tile | What happens |
 | --- | --- |

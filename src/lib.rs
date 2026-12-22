@@ -65,9 +65,11 @@ mod audit;
 pub mod drivers;
 pub mod encoder;
 mod network;
+#[path = "../sdk/modules/host/layers/src/plugin_cleanup.rs"]
 pub mod plugin_cleanup;
 mod plugin_network;
 mod policy;
+#[path = "../sdk/modules/host/layers/src/stream_layers/mod.rs"]
 pub mod stream_layers;
 
 use std::panic::Location;

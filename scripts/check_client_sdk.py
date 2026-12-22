@@ -106,9 +106,9 @@ def main():
                 source.touch()
         # Inherit only the SDK and lint declarations the real plugin needs.
         # Relative source paths into Core or the parent tree cannot resolve.
-        shutil.copytree(ROOT / "crates/apollo-compat", directory / "apollo",
+        shutil.copytree(ROOT / "sdk/modules/host/apollo-compat", directory / "apollo",
                         copy_function=shutil.copyfile)
-        shutil.copytree(ROOT / "crates/remote-sessions", directory / "menu",
+        shutil.copytree(ROOT / "sdk/modules/host/remote-sessions", directory / "menu",
                         copy_function=shutil.copyfile)
         # This fixture is deliberately absent from the SDK archive. It is
         # built as an ordinary third-party binary with just one dependency.

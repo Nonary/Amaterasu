@@ -5,7 +5,6 @@ mod dualsense;
 mod dualsense_usb;
 #[cfg(target_os = "linux")]
 mod gamepad;
-mod keys;
 #[cfg(target_os = "linux")]
 mod player_one;
 mod snapshot;
@@ -40,7 +39,7 @@ use vibeshine_sdk::stream::{GamepadEffect, GamepadFeedback, InputProvider, Provi
 
 #[cfg(target_os = "linux")]
 use gamepad::Gamepad;
-use keys::KEYS;
+use streaming_input::KEYS;
 #[cfg(target_os = "linux")]
 use uinput::Device;
 

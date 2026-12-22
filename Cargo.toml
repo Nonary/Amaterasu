@@ -8,22 +8,12 @@ publish = false
 
 [workspace]
 members = [
-    "crates/apollo-compat",
-    "crates/audio",
-    "crates/display-engine",
-    "crates/desktop-clipboard",
-    "crates/encode",
-    "crates/encode-pyrowave",
-    "crates/encode-truehdr",
     "crates/network-reporting",
-    "crates/remote-sessions",
-    "crates/steam-library",
     "crates/vibeshine-core",
     "crates/vibeshine-host",
     "crates/module-state",
-    "crates/virtual-screen",
 ]
-exclude = ["sdk/host", "tools/invariant-lints", "tools/invariant-lints/ui"]
+exclude = ["sdk/modules", "sdk/host", "tools/invariant-lints", "tools/invariant-lints/ui"]
 resolver = "3"
 
 [workspace.dependencies]

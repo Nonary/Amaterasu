@@ -5,12 +5,13 @@ edition = "2024"
 publish = false
 
 [dependencies]
+streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }
 vibeshine = { path = "../.." }
-vibeshine-encode = { path = "../encode" }
+vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["updates"] }
 vibeshine-module-state = { path = "../module-state" }
 vibeshine-sdk = { workspace = true, features = ["worker"] }
 vibeshine-network-reporting = { path = "../network-reporting" }
-vibeshine-steam-library = { path = "../steam-library" }
+vibeshine-steam-library = { path = "../../sdk/modules/host/steam-library" }
 aws-lc-rs = "1.18"
 data-encoding = "2"
 form_urlencoded = "1"
@@ -32,28 +33,28 @@ if-addrs = "0.15"
 libc = "0.2"
 nix = { version = "0.32", features = ["process"] }
 rustix = { version = "1.1", features = ["net", "process", "thread", "time"] }
-vibeshine-display-engine = { path = "../display-engine" }
-vibeshine-audio = { path = "../audio" }
-vibeshine-virtual-screen = { path = "../virtual-screen" }
+vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
+vibeshine-audio = { path = "../../sdk/modules/host/audio" }
+vibeshine-virtual-screen = { path = "../../sdk/modules/host/virtual-screen" }
 
 [target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
 mdns-sd = { version = "0.21", default-features = false }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 socket2 = "0.6"
-vibeshine-encode = { path = "../encode", features = ["software-av1"] }
-vibeshine-display-engine = { path = "../display-engine" }
-vibeshine-audio = { path = "../audio" }
+vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["software-av1"] }
+vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
+vibeshine-audio = { path = "../../sdk/modules/host/audio" }
 windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_System_IO", "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Performance", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-vibeshine-encode-pyrowave = { path = "../encode-pyrowave" }
+vibeshine-encode-pyrowave = { path = "../../sdk/modules/host/encode-pyrowave" }
 
 [dev-dependencies]
-vibeshine-remote-sessions = { path = "../remote-sessions" }
-vibeshine-desktop-clipboard = { path = "../desktop-clipboard" }
-vibeshine-apollo = { path = "../apollo-compat" }
+vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions" }
+vibeshine-desktop-clipboard = { path = "../../sdk/modules/host/desktop-clipboard" }
+vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
