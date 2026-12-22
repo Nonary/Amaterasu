@@ -1,0 +1,18 @@
+[package]
+name = "vibeshine_invariants"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = "=6.4.0"
+clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "21baba9c10c5d179915cae82e6247bc2337872fb" }
+vibeshine-network-reporting = { path = "../../crates/network-reporting" }
+
+[workspace]
+
+[package.metadata.rust-analyzer]
+rustc_private = true

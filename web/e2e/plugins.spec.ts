@@ -1,0 +1,589 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+import type { PluginPackage } from '../composables/usePackageUpdates';
+import { preview, type PreviewServer } from 'vite';
+import { packageLayout } from './packageLayout';
+
+let server: PreviewServer;
+let origin: string;
+
+test.beforeAll(async () => {
+  server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
+  const address = server.httpServer.address();
+  if (!address || typeof address === 'string') throw new Error('Vite did not open a TCP listener');
+  origin = `http://127.0.0.1:${address.port}`;
+});
+
+test.afterAll(async () => {
+  if (server) await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
+});
+
+test('plugin forms isolate declarations, validate edits, and resolve a stale saved revision', async ({ page }) => {
+  const literal = '<img src="/plugin-content" onerror="window.pluginRan=1">';
+  const documentation = 'javascript:window.pluginRan=1';
+  const pluginId = `publisher-${'a'.repeat(64)}.virtual-screen`;
+  const plugin = {
+    id: pluginId,
+    title: 'Virtual screen',
+    revision: 1,
+    fields: [
+      { key: 'enabled', kind: 'boolean', label: 'Enabled', default: false },
+      { key: 'screens', kind: 'integer', label: 'Screens', default: 2, min: 1, max: 8 },
+      { key: 'scale', kind: 'number', label: 'Scale', default: 1, min: 0.5, max: 3, step: 0.5 },
+      { key: 'label', kind: 'text', label: 'Screen label', default: '', maxLength: 2 },
+      { key: 'mode', kind: 'choice', label: 'Display mode', default: 'single', options: [
+        { value: 'single', label: 'Single screen' }, { value: 'extend', label: 'Extend desktop' },
+      ] },
+    ],
+    components: [{
+      kind: 'group', title: 'Display', children: [
+        { kind: 'text', text: literal },
+        ...['enabled', 'screens', 'scale', 'label', 'mode'].map((key) => ({ kind: 'field', key })),
+      ],
+    }],
+    values: { enabled: false, screens: 2, scale: 1, label: '', mode: 'single' },
+    invalidFields: [] as string[],
+  };
+  const invalidPlugin = {
+    ...plugin,
+    id: 'invalid-plugin',
+    title: 'Invalid plugin',
+    components: [{ ...plugin.components[0], innerHTML: literal }],
+  };
+  const mutations: unknown[] = [];
+  let failNextSave = true;
+  const errors: Error[] = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/updates':
+        return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins: [plugin, invalidPlugin] } });
+      case `/api/plugins/settings/${pluginId}`: {
+        const body = request.postDataJSON();
+        mutations.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
+        if (failNextSave) {
+          failNextSave = false;
+          return route.fulfill({ status: 503, json: { error: 'temporarily unavailable' } });
+        }
+        if (body.revision !== plugin.revision) return route.fulfill({ status: 409, json: { error: 'conflict' } });
+        plugin.revision += 1;
+        Object.assign(plugin.values, body.values);
+        plugin.invalidFields = [];
+        return route.fulfill({ json: plugin });
+      }
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [{
+          id: 'linux.vibeshine-drm', name: 'Vibeshine VKMS', requirement: 'required', state: 'missing',
+          detail: 'The kernel module is missing.',
+          install: { documentation, instructions: 'Run locally on the host.', command: 'sudo bash packaging/linux/install-vkms' },
+          requestedBy: [{ module: 'virtual-screen', publisher: 'a'.repeat(64), requirement: 'required' }],
+        }] } });
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+
+  await page.goto(`${origin}/plugins`);
+  await expect(page.getByRole('heading', { name: 'Plugins' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Virtual screen' })).toBeVisible();
+  await expect(page.getByText(literal, { exact: true })).toBeVisible();
+  await expect(page.locator('img[src="/plugin-content"]')).toHaveCount(0);
+  await expect(page.getByText(/definitions are invalid/)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Invalid plugin' })).toHaveCount(0);
+  const drivers = page.getByRole('region', { name: 'Drivers' });
+  await expect(drivers.getByText('Required', { exact: true })).toBeVisible();
+  await expect(drivers.getByText('Missing', { exact: true })).toBeVisible();
+  await expect(drivers.getByText('Required by virtual-screen')).toBeVisible();
+  await drivers.getByText('Driver setup instructions').click();
+  await expect(drivers.getByText('sudo bash packaging/linux/install-vkms')).toBeVisible();
+  await expect(drivers.getByText(documentation)).toBeVisible();
+  await expect(drivers.getByRole('link')).toHaveCount(0);
+
+  const save = page.getByRole('button', { name: 'Save changes' });
+  const screens = page.getByRole('spinbutton', { name: 'Screens' });
+  await expect(save).toBeDisabled();
+  await screens.fill('1.5');
+  await expect(page.getByText(/Enter a whole number/)).toBeVisible();
+  await expect(save).toBeDisabled();
+  await screens.fill('2');
+  await page.getByRole('switch', { name: 'Enabled' }).check();
+  await page.getByRole('spinbutton', { name: 'Scale' }).fill('1.25');
+  await page.getByRole('textbox', { name: 'Screen label' }).fill('🎮🖥');
+  await page.getByRole('combobox', { name: 'Display mode' }).selectOption('extend');
+  await expect(page.getByText('Unsaved changes')).toBeVisible();
+
+  await save.click();
+  await expect(page.getByText(/host could not confirm the save/)).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Screen label' })).toHaveValue('🎮🖥');
+  await save.click();
+  await expect(page.getByText('Plugin settings saved.')).toBeVisible();
+  expect(mutations.slice(0, 2)).toEqual(Array(2).fill({
+    method: 'PUT', token: 'authorized-operator',
+    body: { revision: 1, values: { enabled: true, scale: 1.25, label: '🎮🖥', mode: 'extend' } },
+  }));
+
+  await screens.fill('3');
+  plugin.revision += 1;
+  plugin.values.screens = 4;
+  await save.click();
+  await expect(page.getByText(/saved settings changed/)).toBeVisible();
+  await expect(screens).toHaveValue('3');
+  await expect(save).toBeDisabled();
+  const reload = page.getByRole('button', { name: 'Reload saved settings' });
+  await reload.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(screens).toHaveValue('3');
+
+  const navigationPrompt = page.waitForEvent('dialog');
+  const navigation = page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await (await navigationPrompt).dismiss();
+  await navigation;
+  await expect(page).toHaveURL(`${origin}/plugins`);
+  await reload.click();
+  await page.getByRole('button', { name: 'Discard edits and reload' }).click();
+  await expect(screens).toHaveValue('4');
+  await expect(save).toBeDisabled();
+
+  plugin.revision += 1;
+  plugin.values.screens = 5;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(screens).toHaveValue('5');
+  await screens.fill('6');
+  plugin.revision += 1;
+  plugin.values.screens = 7;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText(/saved settings changed/)).toBeVisible();
+  await expect(screens).toHaveValue('6');
+  await reload.click();
+  await page.getByRole('button', { name: 'Discard edits and reload' }).click();
+  await expect(screens).toHaveValue('7');
+
+  plugin.revision += 1;
+  plugin.invalidFields = ['scale'];
+  plugin.values.scale = 1;
+  const repairRevision = plugin.revision;
+  await reload.click();
+  await expect(page.getByText('Replacement value', { exact: true })).toBeVisible();
+  await save.click();
+  await expect(page.getByText('Plugin settings saved.')).toBeVisible();
+  expect(mutations.at(-1)).toMatchObject({ body: { revision: repairRevision, values: { scale: 1 } } });
+  expect(errors).toEqual([]);
+});
+
+test('the built-in Virtual Screen checks the saved capture source', async ({ page }) => {
+  const builtin = {
+    id: 'vibeshine.virtual-screen',
+    title: 'Virtual Screen capture',
+    revision: 0,
+    fields: [{ key: 'connector', kind: 'integer', label: 'Virtual connector number', default: 1, min: 1 }],
+    components: [{ kind: 'field', key: 'connector' }],
+    values: { connector: 1 },
+  };
+  const signed = {
+    ...builtin,
+    id: `publisher-${'a'.repeat(64)}.${builtin.id}`,
+    title: 'Signed settings plugin',
+  };
+  const initialRevision = builtin.revision;
+  const requests: unknown[] = [];
+  let finishFirstCheck!: () => void;
+  const firstCheck = new Promise<void>((resolve) => (finishFirstCheck = resolve));
+  let finishStaleCheck!: () => void;
+  const staleCheck = new Promise<void>((resolve) => (finishStaleCheck = resolve));
+  const diagnostic = 'No fresh presentation from the saved connector. <img src="/plugin-content">';
+  const staleDiagnostic = 'The saved Virtual Screen settings changed. Reload them before checking capture.';
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/updates':
+        return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins: [builtin, signed] } });
+      case `/api/plugins/settings/${builtin.id}`:
+        builtin.revision += 1;
+        builtin.values.connector = request.postDataJSON().values.connector;
+        return route.fulfill({ json: builtin });
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [] } });
+      case '/api/capture/check':
+        requests.push({ method: request.method(), token: request.headers()['x-csrf-token'], body: request.postDataJSON() });
+        if (requests.length === 1) {
+          await firstCheck;
+          return route.fulfill({ json: { frame: { width: 1920, height: 1080, fourcc: 0x34325258, planes: 1 } } });
+        }
+        if (requests.length === 2) return route.fulfill({ status: 503, json: { status: false, error: diagnostic } });
+        if (requests.length === 4) {
+          await staleCheck;
+          return route.fulfill({ json: { frame: { width: 1920, height: 1080, fourcc: 0x34325258, planes: 1 } } });
+        }
+        if (requests.length === 5) return route.fulfill({ status: 409, json: { status: false, error: staleDiagnostic } });
+        return route.fulfill({ status: 409, json: { status: false } });
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+
+  await page.goto(`${origin}/plugins`);
+  const form = page.getByRole('form', { name: builtin.title });
+  const check = form.getByRole('button', { name: 'Check capture' });
+  const connector = form.getByRole('spinbutton', { name: 'Virtual connector number' });
+  await expect(page.getByRole('button', { name: 'Check capture' })).toHaveCount(1);
+  await connector.fill('2');
+  await expect(check).toBeDisabled();
+  expect(requests).toEqual([]);
+  await connector.fill('1');
+
+  try {
+    await check.click();
+    await expect(form.getByRole('button', { name: 'Checking capture…' })).toBeDisabled();
+  } finally {
+    finishFirstCheck();
+  }
+  await expect(form.getByText('1920 × 1080 px, XR24, 1 plane')).toBeVisible();
+  expect(requests[0]).toEqual({ method: 'POST', token: 'authorized-operator', body: { revision: initialRevision } });
+  await check.click();
+  await expect(form.getByText(diagnostic, { exact: true })).toBeVisible();
+  await expect(form.locator('img')).toHaveCount(0);
+  await check.click();
+  await expect(form.getByText(/A capture check is already running/)).toBeVisible();
+
+  try {
+    await check.click();
+    await expect(form.getByRole('button', { name: 'Checking capture…' })).toBeDisabled();
+    await connector.fill('2');
+    await form.getByRole('button', { name: 'Save changes' }).click();
+    await expect(form.getByText('Plugin settings saved.')).toBeVisible();
+  } finally {
+    finishStaleCheck();
+  }
+  await expect(check).toBeEnabled();
+  await expect(form.getByText('1920 × 1080 px, XR24, 1 plane')).toHaveCount(0);
+  await check.click();
+  await expect(form.getByText(staleDiagnostic)).toBeVisible();
+  expect(requests[4]).toEqual({ method: 'POST', token: 'authorized-operator', body: { revision: initialRevision + 1 } });
+});
+
+const bundle: PluginPackage = {
+  id: 'vibeshine-core', installed: '3.0.0', available: null, managed: true,
+  checked: true, restartRequired: false, downloaded: false, error: null,
+};
+const checked = { mode: 'off', revision: 0, lastCheck: Math.floor(Date.now() / 1000) };
+const plugin = {
+  id: 'vibeshine.display', title: 'Display management', revision: 0,
+  fields: [{ key: 'name', kind: 'text', label: 'Display name', default: '', maxLength: 32 }],
+  components: [{ kind: 'field', key: 'name' }], values: { name: 'Monitor' },
+};
+
+async function openPackages(page: Page, updates: (route: Route) => Promise<void>, active = false, plugins = [plugin]) {
+  await page.route('**/api/**', (route) => {
+    switch (new URL(route.request().url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/updates':
+        return updates(route);
+      case '/api/metadata':
+        return route.fulfill({ json: { version: '3.0.0', platform: 'linux', release_updates: false } });
+      case '/api/session/status':
+        return route.fulfill({ json: { activeSessions: active ? 1 : 0 } });
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [] } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins } });
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+  await page.goto(origin + '/plugins');
+  return page.getByRole('region', { name: 'Package updates' });
+}
+
+test('an unconfigured host explains setup without enabling an update or hiding plugin settings', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (text: string) => { sessionStorage.setItem('example', text); },
+    } });
+  });
+  const panel = await openPackages(page, (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { mode: 'off', revision: 0, packages: [{ ...bundle, managed: false, checked: false }] } });
+  });
+  await expect(panel.getByText('No update sources configured')).toBeVisible();
+  await expect(panel.getByRole('combobox')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Check for updates' })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Display name' })).toBeVisible();
+  await packageLayout(page, 'setup');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await panel.getByRole('button', { name: 'Set up updates' }).press('Enter');
+  await expect(panel.getByText('VIBESHINE_BUNDLE_UPDATES')).toBeVisible();
+  await packageLayout(page, 'setup-mobile');
+  await panel.getByRole('button', { name: 'Copy example' }).click();
+  await expect(panel.getByText('Example copied.')).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('example')!))).toMatchObject({
+    pinned_key: 'distribution.pub.pem', updates: { version: '3.0.0' },
+  });
+  await panel.getByText('Installed packages (1)').click();
+  await expect(panel.getByText('3.0.0', { exact: true })).toBeVisible();
+  await panel.getByRole('button', { name: 'Built-in plugins' }).click();
+  await expect(panel.getByText(/Includes Display management/)).toBeVisible();
+});
+
+test('a stale policy refreshes without overwriting another edit and recovers from a lost response', async ({ page }) => {
+  const changes: unknown[] = [];
+  let mode = 'off';
+  let revision = 0;
+  let offline = true;
+  const panel = await openPackages(page, (route) => {
+    if (offline) return route.fulfill({ status: 503, json: {} });
+    if (route.request().method() === 'PUT') {
+      changes.push(route.request().postDataJSON());
+      revision += 1;
+      if (revision === 1) {
+        mode = 'check';
+        return route.fulfill({ status: 409, json: { error: 'conflict' } });
+      }
+      mode = 'download';
+      return route.abort();
+    }
+    return route.fulfill({ json: { ...checked, mode, revision, packages: [bundle] } });
+  });
+  await expect(panel.getByText('Package status unavailable')).toBeVisible();
+  offline = false;
+  await panel.getByRole('button', { name: 'Try again' }).click();
+  await expect(panel.getByText('All managed packages are up to date')).toBeVisible();
+  const modeSelect = panel.getByLabel('Automatic updates');
+  await packageLayout(page, 'current');
+  await modeSelect.selectOption('install');
+  await expect(modeSelect).toHaveValue('check');
+  await expect(panel.getByText(/Another update or settings change/)).toBeVisible();
+  await modeSelect.selectOption('download');
+  await expect(modeSelect).toHaveValue('download');
+  await expect(panel.getByText(/could not confirm/)).toBeVisible();
+  await panel.getByRole('button', { name: 'Dismiss update notice' }).click();
+  await expect(panel.getByText(/could not confirm/)).toHaveCount(0);
+  expect(changes).toEqual([{ mode: 'install', revision: 0 }, { mode: 'download', revision: 1 }]);
+});
+
+test('progress, mixed results and a targeted retry keep the installed and cached versions visible', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  const worker = { ...bundle, id: 'example.observer', available: '3.0.1', downloaded: true };
+  const installed = { ...bundle, installed: '3.1.0', restartRequired: true };
+  const mutations: unknown[] = [];
+  let phase = 'transfer';
+  const panel = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') {
+      mutations.push(route.request().postDataJSON());
+      phase = 'complete';
+    }
+    const packages = [
+      installed, { ...worker, error: phase === 'failed' ? 'repository' : null },
+      { ...bundle, id: 'third.party', checked: false, managed: false, installed: null },
+    ];
+    const job = phase === 'running' || phase === 'transfer' ? {
+      busy: 'install', processing: worker.id, progress: {
+        position: 2, total: 2,
+        ...(phase === 'transfer' ? { phase: 'download', received: 1048576, size: 4194304 } : { phase: 'verify' }),
+      },
+    } : {};
+    return route.fulfill({ json: { ...checked, ...job, packages, mode: 'install', nextCheck: checked.lastCheck + 21600 } });
+  }, true);
+  await expect(panel.getByText('Downloading example.observer…')).toBeVisible();
+  await expect(panel.getByText('Package 2 of 2')).toBeVisible();
+  await expect(panel.getByRole('progressbar')).toHaveAttribute('value', '1048576');
+  await expect(panel.getByText(/25%/)).toBeVisible();
+  await expect(panel.getByLabel('Automatic updates')).toBeDisabled();
+  await expect(panel.getByText('Downloading', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Install example.observer' })).toHaveCount(0);
+  await expect(panel.getByText(/Restart the host process/)).toHaveCount(0);
+  await packageLayout(page, 'progress');
+  phase = 'running';
+  await expect(panel.getByText('Verifying example.observer…')).toBeVisible();
+  await expect(panel.getByRole('progressbar')).toHaveAttribute('value', '1');
+  phase = 'failed';
+  await expect(panel.getByText('1 package needs attention')).toBeVisible();
+  await expect(panel.getByText('Downloaded', { exact: true })).toBeVisible();
+  await expect(panel.getByText(/still install the verified download/)).toBeVisible();
+  await expect(panel.getByText(/session is active/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Install example.observer' })).toBeEnabled();
+  await expect(panel.getByRole('listitem').first()).toContainText('example.observer');
+  await packageLayout(page, 'mixed');
+  await page.setViewportSize({ width: 375, height: 900 });
+  await packageLayout(page, 'mixed-mobile');
+  await panel.getByRole('button', { name: 'Retry check for example.observer' }).press('Enter');
+  await expect(panel.getByText('1 package needs attention')).toHaveCount(0);
+  await expect(panel.getByText('1 update ready to install')).toBeVisible();
+  await expect(panel.getByText('Installed', { exact: true })).toBeVisible();
+  await expect(panel.getByText('1 update ready to install').locator('..')).toBeFocused();
+  expect(mutations).toEqual([{ action: 'check', id: worker.id }]);
+});
+
+test('Update all starts one install for new and previously downloaded packages', async ({ page }) => {
+  const requests: unknown[] = [];
+  const offers = [
+    { ...bundle, available: '3.0.1' },
+    { ...bundle, id: 'example.observer', available: '3.1.0', downloaded: true },
+  ];
+  const panel = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') requests.push(route.request().postDataJSON());
+    const packages = requests.length ? offers.map((pkg) => ({
+      ...pkg, installed: pkg.available, downloaded: false, available: null, restartRequired: true,
+    })) : offers;
+    return route.fulfill({ json: { ...checked, packages } });
+  }, true);
+  await expect(panel.getByText('1 ready to install')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Download all' })).toBeEnabled();
+  await panel.getByRole('button', { name: 'Update all (2)' }).click();
+  await expect(panel.getByText('2 updates installed')).toBeVisible();
+  await expect(panel.getByText(/Restart the host process after it ends/)).toBeVisible();
+  expect(requests).toEqual([{ action: 'install' }]);
+});
+
+test('names come from the matching publisher and jumping to a plugin preserves unsaved changes', async ({ page }) => {
+  const id = 'example.audio';
+  const signed = { ...plugin, title: 'Studio audio', id: 'publisher-' + 'a'.repeat(64) + '.' + id };
+  const namesake = { ...plugin, title: 'Other publisher', id: 'publisher-' + 'b'.repeat(64) + '.' + id };
+  const packages = [bundle, { ...bundle, id, settingsId: signed.id, available: '3.1.0' }];
+  const panel = await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages } }),
+    false, [plugin, namesake, signed]);
+  await expect(panel.getByText(signed.title, { exact: true })).toBeVisible();
+  await expect(panel.getByText(namesake.title)).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Update Studio audio (example.audio)' })).toBeVisible();
+  const draft = page.getByRole('form', { name: plugin.title }).getByLabel('Display name');
+  await draft.fill('Unsaved monitor');
+  const jump = page.getByRole('combobox', { name: 'Jump to settings' });
+  await jump.selectOption(signed.id);
+  await expect(page.getByRole('form', { name: signed.title })).toBeFocused();
+  await expect(jump).toHaveValue('');
+  await jump.selectOption(plugin.id);
+  await expect(draft).toHaveValue('Unsaved monitor');
+});
+
+test('an unanswered install is reconciled once and never repeated during an active session', async ({ page }) => {
+  const requests: unknown[] = [];
+  const panel = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') {
+      requests.push(route.request().postDataJSON());
+      return route.abort();
+    }
+    const pkg = requests.length
+      ? { ...bundle, installed: '3.0.1', restartRequired: true }
+      : { ...bundle, available: '3.0.1', downloaded: true, checked: false, error: 'repository' };
+    return route.fulfill({ json: { ...checked, packages: [pkg] } });
+  }, true);
+  await expect(panel.getByText(/Installing updates won’t restart the host/)).toBeVisible();
+  await panel.getByRole('button', { name: 'Install Built-in plugins' }).click();
+  await expect(panel.getByText(/could not confirm/)).toBeVisible();
+  await expect(panel.getByText('1 update installed')).toBeVisible();
+  await expect(panel.getByText(/Restart the host process after it ends/)).toBeVisible();
+  await expect(panel.getByRole('button', { name: /Install/ })).toHaveCount(0);
+  await page.reload();
+  await expect(panel.getByText('3.0.1', { exact: true })).toBeVisible();
+  expect(requests).toEqual([{ action: 'install', id: bundle.id }]);
+});
+
+test('long package IDs and versions fit with compact and mobile navigation', async ({ page }) => {
+  const id = 'observer.' + 'a'.repeat(119);
+  const packages = [
+    { ...bundle, available: '3.2.1' },
+    { ...bundle, id, installed: '18446744073709551614.0.1', available: '18446744073709551615.0.0' },
+  ];
+  await page.setViewportSize({ width: 850, height: 950 });
+  const panel = await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages } }));
+  await expect(panel.getByText(id)).toBeVisible();
+  await expect(page.getByRole('link', { name: /Plugins.*2 updates available/ })).toBeVisible();
+  await packageLayout(page, 'compact');
+  for (const width of [320, 360, 375, 390, 600, 704, 768, 801, 1024]) {
+    await page.setViewportSize({ width, height: 980 });
+    await packageLayout(page, 'long-' + width);
+    const actions = panel.getByRole('button', { name: /^(Check again|Download all|Update all|Download only · Built-in plugins|Update Built-in plugins)/ });
+    const boxes = await actions.evaluateAll((buttons) => buttons.map((button) => {
+      const { top, height, width } = button.getBoundingClientRect();
+      const label = document.createRange();
+      label.selectNodeContents(button.querySelector('span')!);
+      return { top, height, width, lines: label.getClientRects().length };
+    }));
+    expect(boxes).toHaveLength(5);
+    expect(boxes[0].top).toBeCloseTo(boxes[1].top);
+    expect(boxes[0].top).toBeCloseTo(boxes[2].top);
+    expect(boxes[3].top).toBeCloseTo(boxes[4].top);
+    expect(boxes.every((b) => b.lines <= 1), `button labels at ${width}px`).toBeTruthy();
+    if (width <= 390) {
+      expect(boxes.every((b) => b.height >= 44 && b.width >= 44)).toBeTruthy();
+      await expect(actions.first().locator('svg')).toBeVisible();
+    }
+  }
+});
+
+test('Windows controller choices match VHF and retain unsupported saved settings', async ({ page }) => {
+  let model = 'auto';
+  const profiles = ['auto', 'vhf_xbox', 'vhf_xbox_one', 'vhf_ds4', 'vhf_ds5', 'vhf_switch'];
+  const writes: string[] = [];
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/config' && request.method() !== 'GET') writes.push(request.method());
+    switch (path) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/metadata':
+        return route.fulfill({ json: { platform: 'windows', windows_build_number: 26100 } });
+      case '/api/display-devices':
+        return route.fulfill({ json: [] });
+      case '/api/config':
+        return route.fulfill({ json: { revision: 1, controller: true, gamepad: model } });
+      case '/api/plugins/updates':
+        return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins: [] } });
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [
+          { id: 'windows.vibeshine-vhf-gamepad', name: 'Vibeshine VHF Gamepad', requirement: 'optional',
+            state: 'ready', detail: 'Compatible controller profiles include DualSense and Xbox Series.' },
+          { id: 'windows.sunshine-virtual-display', name: 'Sunshine Virtual Display', requirement: 'optional',
+            state: 'missing', detail: 'No driver interface.', install: { instructions: 'Check the installed display driver.' } },
+        ] } });
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+
+  await page.goto(`${origin}/settings?category=input#setting-gamepad`);
+  const gamepad = page.locator('#setting-gamepad');
+  const values = () => gamepad.locator('option').evaluateAll((items) =>
+    items.map((item) => (item as HTMLOptionElement).value));
+  await expect(gamepad).toHaveValue('auto');
+  expect(await values()).toEqual(profiles);
+  await expect(page.locator('#setting-gamepad-description')).toContainText('Plugins → Drivers');
+  await expect(page.locator('#setting-keyboard_mouse_backend option')).toHaveCount(2);
+  model = 'usbip_ds5';
+  await page.reload();
+  await expect(gamepad).toHaveValue(model);
+  expect(await values()).toEqual([...profiles, model]);
+  await expect(gamepad.locator('option:checked')).toContainText('Unsupported saved value');
+  expect(writes).toEqual([]);
+
+  await page.goto(`${origin}/plugins`);
+  const drivers = page.getByRole('region', { name: 'Drivers' });
+  await expect(drivers.getByText('Vibeshine VHF Gamepad')).toBeVisible();
+  await expect(drivers.getByText('Optional', { exact: true })).toHaveCount(2);
+  await expect(drivers.getByText('Ready', { exact: true })).toBeVisible();
+  await expect(drivers.getByText('Sunshine Virtual Display')).toBeVisible();
+  await expect(drivers.getByText('Missing', { exact: true })).toBeVisible();
+  await drivers.getByText('Driver setup instructions').click();
+  await expect(drivers.getByText('Check the installed display driver.')).toBeVisible();
+  await expect(drivers.locator('pre')).toHaveCount(0);
+});

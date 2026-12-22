@@ -1,0 +1,9 @@
+/target/
+/web/node_modules/
+/web/dist/
+/web/test-results/
+/tools/invariant-lints/target/
+/tools/invariant-lints/ui/target/
+
+# Generated Python test bytecode
+__pycache__/

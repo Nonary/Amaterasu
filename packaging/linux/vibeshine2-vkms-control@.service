@@ -1,0 +1,27 @@
+[Unit]
+Description=Amaterasu virtual display control connection
+Requires=vibeshine2-vkms.service
+After=vibeshine2-vkms.service
+
+[Service]
+Type=exec
+User=root
+ExecStart=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-peercred /usr/local/libexec/vibeshine2/vkms/vibeshine-vkms control
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+TimeoutStopSec=1
+MemoryMax=32M
+TasksMax=16
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/sys/kernel/config/vibeshine-drm /run/vibeshine/vkms-leases
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX

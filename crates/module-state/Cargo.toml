@@ -1,0 +1,69 @@
+[package]
+name = "vibeshine-module-state"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vibeshine-sdk = { workspace = true, features = ["worker"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+semver = "1"
+data-encoding = "2"
+ed25519-dalek = { version = "2", features = ["pem"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vibeshine = { path = "../.." }
+rustix = { version = "1.1", features = ["event", "fs", "process", "net"] }
+
+[dev-dependencies]
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+getrandom = { version = "0.3", features = ["std"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "isolated_workers"
+path = "tests/isolated_workers.rs"
+harness = false
+
+[[test]]
+name = "capture_observer"
+path = "tests/capture_observer.rs"
+harness = false
+
+[[example]]
+name = "recover_display_test_worker"
+path = "tests/fixtures/recover_display.rs"
+
+[[example]]
+name = "stalled_display_test_provider"
+path = "tests/fixtures/stalled_display.rs"
+
+[[example]]
+name = "streaming_test_worker"
+path = "tests/fixtures/streaming_worker.rs"
+
+[[example]]
+name = "display_test_layer"
+path = "tests/fixtures/display_layer.rs"
+
+[[example]]
+name = "layered_display_test_consumer"
+path = "tests/fixtures/layered_display.rs"
+
+[[example]]
+name = "scope_test_consumer"
+path = "tests/fixtures/scope_consumer.rs"
+
+[[test]]
+name = "signed_encoder"
+path = "tests/signed_encoder.rs"
+harness = false
+
+[[test]]
+name = "lifecycle_workers"
+harness = false

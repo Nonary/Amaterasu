@@ -1,0 +1,69 @@
+# Extend a Moonlight session
+
+Use [client request hooks](client-extensions.md#follow-a-request) to check access before authentication, dispatch, launch or cancellation. The same worker graph can also observe stream lifetimes.
+
+Start with the [controller profile](../vibeshine_sdk/examples/session_hooks.rs) and its [operator configuration](../vibeshine_sdk/examples/session_hooks.json). By default the example asks the host to use a stick deadzone of 2,400, scale rumble to 70% and scale negotiated PCM haptics to 60%. In **Plugins → Controller profile**, edit the amplitudes and deadzone or invert the right stick Y axis. The worker reads one settings revision per launch or resume. It counts connected transports in the plugin's private store. It needs no controller handle and handles no controller packets.
+
+| Extension point | What the plugin can do | Where it runs |
+| --- | --- | --- |
+| `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux provider |
+| `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
+| `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
+| `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
+| `StreamHooks::{capture, encoder, input, audio}` | Inspect, transform or replace owned frames, input events, feedback and Opus packets | The trusted provider threads |
+| [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux registry assembled by the operator or embedder |
+
+An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
+
+## Try the signed example on Linux
+
+Use the [Linux worker prerequisites](module-state.md#isolation-boundary). From the host checkout, build the ordinary binaries and the example from the pinned SDK. The following development setup creates a throwaway signing identity in its own directory and keeps the signing key outside the operator configuration. For a deployment, pin the publisher's public key independently and keep the signing key on the publisher's machine.
+
+```sh
+cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins
+cargo build --locked --manifest-path vibeshine_sdk/Cargo.toml --features worker --example session_hooks
+broker="$PWD/target/debug/vibeshine-module-state"
+demo=$(mktemp -d)
+mkdir "$demo/operator"
+cp vibeshine_sdk/examples/session_hooks.json "$demo/operator/session.json"
+cp vibeshine_sdk/target/debug/examples/session_hooks "$demo/operator/worker"
+openssl genpkey -algorithm ED25519 -out "$demo/development.key"
+openssl pkey -in "$demo/development.key" -pubout -out "$demo/operator/plugin.pem"
+"$broker" signing-input example.controller "$demo/operator/worker" > "$demo/message"
+openssl pkeyutl -sign -rawin -inkey "$demo/development.key" -in "$demo/message" -out "$demo/operator/plugin.sig"
+"$broker" run-interfaces "$demo/check.sqlite" "$demo/operator/session.json"
+```
+
+The last command verifies the package and starts the configured providers. This example has no one-shot consumer. The command exits after startup and does not simulate a stream. To exercise the callbacks without a live desktop, run `cargo test --locked -p vibeshine-core --test session_worker`. The test signs the compiled example in a temporary directory, checks caller rejection and the proposed plan, reads the SQLite counter independently and verifies a new settings revision on the same process.
+
+For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
+
+The host reads up to 1 MiB of JSON and constructs the graph once at startup. The workers and topics persist across launches for the lifetime of that graph. The live configuration rejects one-shot `consumers`. Invalid signatures or invalid graph configuration disable this optional group and generate a warning. Missing driver dependencies use the existing provider and required-layer rules. The host continues to serve other requests.
+
+## Read state without subscribing
+
+On Linux a client protocol, extension or dialect graph already has a session monitor. A signed provider with an explicit `vibeshine.session/1 current` grant can call `session::CURRENT.call(host, &())` using the [worker connection](../vibeshine_sdk/examples/session_hooks.rs). The host records PLAY, pause and release even when the graph declares no session callbacks. Reading the snapshot does not require private storage or a dummy listener.
+
+This snapshot follows the primary session, with one active attempt and one retained slot. Concurrent viewers, input connections and separate monitors still get their own lifecycle events. Starting or releasing them leaves the primary revision alone. A selected protocol needing its paired caller's connected streams can declare [a granted read](client-fork-gaps.md#reconcile-a-callers-live-streams). It cannot enumerate participants, identify the requesting peer, select a specific game or authorize a transition. A grant to the worker does not confer permission on a paired device. Use a separate device policy and caller-relative facts for a peer response.
+
+## What a listener receives
+
+The operator lists ordinary provider methods under `session.prepare.v1` and `session.event.v1` in the `hooks` array. Either hook can be omitted. The host grants `builtin:moonlight` these hook calls and exactly their configured participants. `session::worker::publish` verifies that caller before executing either callback. The worker's own outbound grants are separate. The example needs `vibeshine.session/1 current` for its read-only check and `access.private_state` for the counter.
+
+The [SDK contract](../vibeshine_sdk/src/session.rs) describes every field. `StreamInfo` reports the requested mode, app ID, codec, color, bitrate, audio and controller capabilities. It omits peer identity, addresses, keys and application commands. Negotiated capabilities do not establish that a physical device or a fallback provider is available.
+
+1. After a valid primary PLAY claims a slot, the host publishes `Preparing` to the snapshot. Each listener gets its plan request before its `Preparing` notification. All plans share a 100 ms wait. A nearly expired PLAY skips planning. Configure a shorter broker timeout for `session.prepare.v1` to leave headroom for dispatch.
+2. The host merges confirmed plans in registration order. The first valid suggestion wins for each field. Set unused fields to `None`. Rumble and PCM amplitudes accept 0–100 percent. Stick deadzones accept 0–32,767. Inversion is independent for each Y axis. Controller settings stay disabled when the host has disabled the device. An encoder preference can reorder automatic standard-codec candidates. It cannot require a backend or override saved selection, adapter checks, PyroWave or verified fallback.
+3. `Activated` follows the successful PLAY write. `Connected` follows the first usable media and authenticated control connection. A failed PLAY or interrupted resume produces `Aborted`. The host keeps the previous paused game through an unsuccessful reattachment.
+4. `Paused` retains the application or desktop. A resume keeps `session_id` and uses a fresh `generation`. On a successful reattachment, the new generation takes responsibility for final release. `Ended` signals release, including quitting a paused session. IDs are process-local.
+5. Application notifications identify the original launch generation even after a resume. They report startup, launch acknowledgement or failure, unavailable status, confirmed successful or unsuccessful exit, and retirement. An unavailable status never proves exit. Retirement signals the start of cleanup. It can arrive after a session has ended.
+
+A listener owns a 32-entry queue. Its callbacks execute serially outside session locks. Each configured signed graph is one listener. Different listeners can progress independently. A missed deadline drops the late plan. An event may be skipped on overload, and an in-flight call may still have side effects. Avoid automatic retries. Read `CURRENT` to reconcile state and use the snapshot revision to detect changes. A snapshot may already describe a later phase. Application effects should be idempotent by session, and connection effects by generation.
+
+## Embed trusted code
+
+Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](../vibeshine_sdk/README.md#customize-a-moonlight-session). On Linux, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
+
+A native factory receives the negotiated `StreamInfo` and scoped `ProviderContext`. It installs synchronous hooks on the provider thread. The application factory runs after the host reserves the target and retains the original scope across pauses. Device factories run again when their providers reopen. An initialization panic discards that factory's incomplete group. Register cleanup immediately when acquiring a resource. For capture and encode, honor frame ownership, acquire fences and the negotiated output format. For input and feedback, preserve controller identity. For audio, keep the Opus duration and capture clock. Never wait for network or disk on a media callback. Use [scoped helpers](../vibeshine_sdk/README.md#provider-helpers-and-cleanup) for bounded background work.
+
+See the [session tests](../crates/vibeshine-core/src/moonlight/extensions/tests.rs) for a complete registration, pause and resume sequence, stalled callbacks, partial installation, controller effects and application rollback. The [encrypted PLAY test](../crates/vibeshine-core/src/tests.rs) verifies that an unconfirmed plan cannot replace the host's capture assessment or the response sent to the peer.

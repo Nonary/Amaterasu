@@ -1,0 +1,3 @@
+# Ordinary Clippy checks stay strict. Value-sensitive critical-reason and
+# conditional feature-warning checks are implemented by Dylint.
+disallowed-methods = []

@@ -1,0 +1,19 @@
+[Unit]
+Description=Amaterasu virtual display pool
+After=systemd-modules-load.service
+Before=systemd-user-sessions.service display-manager.service
+Wants=vibeshine2-vkms-control.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/local/libexec/vibeshine2/vkms/check-package
+ExecStart=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms start
+ExecStop=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms stop
+ExecStop=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-quiesce
+TimeoutStartSec=30
+TimeoutStopSec=30
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

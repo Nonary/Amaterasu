@@ -1,0 +1,338 @@
+#!/bin/bash
+# Install the pinned libvirtualdisplay driver package for a standalone Linux host.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+revision=40ae76f0bd2ee773379ee6c6bab2a29fa51b7933
+archive_sha=be6c9570175bb178c9280ea298aa7781baf8784946c8e4dd7b6ad2a662916508
+patch_sha=9a11ec7588225faacab1f232908153ac32d57beffba2a06e400d57a08fc9fe5a
+frame_gamma_patch_sha=e79fbf6fea4e8ef1b2916743c9b686f28a494a38285f992e0a8149b50cef2215
+version=1.5.0.vibeshine2.40ae76f0.next-frame2
+managed_lease_patch_sha=7c8525decc219adaf4c810727bc3250acc05d67d1bfb0a0d028bae0b99614aba
+capture_epoch_patch_sha=42935b3a9e1b519cedac1e6ad767ee2c66bf04a831a23c2d420f0e6786bdd65d
+previous_version=1.5.0.vibeshine2.40ae76f0.next-frame1
+module=vibeshine_drm
+source_name="vibeshine-drm-$version"
+previous_source_name="vibeshine-drm-$previous_version"
+helpers=/usr/local/libexec/vibeshine2/vkms
+
+die() {
+    printf 'install-vkms: %s\n' "$*" >&2
+    exit 1
+}
+
+# Only the verified archive and pinned patches supply DKMS sources.
+stage() {
+    local work=$1
+    local package_dir=$2
+    local upgrade=${3:-0}
+    local upstream="$work/upstream/linux"
+    local staged="$work/$source_name"
+    local patch_file
+
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --fail --silent --show-error --location \
+        "https://codeload.github.com/Nonary/libvirtualdisplay/tar.gz/$revision" \
+        -o "$work/source.tar.gz"
+    (cd "$work" && printf '%s  source.tar.gz\n' "$archive_sha" | sha256sum --check --status) ||
+        die "libvirtualdisplay source archive failed its pinned SHA-256 check"
+    mkdir -- "$work/upstream" "$staged"
+    tar --extract --gzip --no-same-owner --no-same-permissions \
+        --strip-components=1 --file="$work/source.tar.gz" --directory="$work/upstream"
+    cp -a -- "$upstream/vibeshine-drm/." "$staged/"
+    for patch_file in vkms-next-frame.patch vkms-frame-gamma.patch; do
+        install -m 0644 -- "$package_dir/$patch_file" "$work/$patch_file"
+    done
+    (cd "$work" && printf '%s  %s\n' "$patch_sha" vkms-next-frame.patch \
+        "$frame_gamma_patch_sha" vkms-frame-gamma.patch | sha256sum --check --status) ||
+        die "a VKMS patch failed its pinned SHA-256 check"
+    patch --directory="$staged" --strip=1 --batch --forward --fuzz=0 \
+        --input="$work/vkms-next-frame.patch" || die "vkms-next-frame.patch did not apply to the pinned sources"
+    # Recreate the exact previous standalone source before applying the new patch.
+    # This lets an upgrade verify provenance without deleting or trusting an old tree.
+    cp -a -- "$staged" "$work/$previous_source_name"
+    patch --directory="$staged" --strip=1 --batch --forward --fuzz=0 \
+        --input="$work/vkms-frame-gamma.patch" || die "vkms-frame-gamma.patch did not apply to the pinned sources"
+    install -m 0644 -- "$work/upstream/LICENSE" "$staged/LICENSE"
+    install -m 0644 -- "$work/upstream/LICENSE" "$work/$previous_source_name/LICENSE"
+    sed "s/@PROJECT_VERSION_NUMERIC@/$version/g" \
+        "$staged/dkms.conf.in" >"$staged/dkms.conf"
+    printf '#define VIBESHINE_DRM_VERSION "%s"\n' "$version" >"$staged/vibeshine_drm_version.h"
+    printf '%s\n' "$revision" >"$staged/.vibeshine2-source-commit"
+    sed "s/@PROJECT_VERSION_NUMERIC@/$previous_version/g" \
+        "$work/$previous_source_name/dkms.conf.in" >"$work/$previous_source_name/dkms.conf"
+    printf '#define VIBESHINE_DRM_VERSION "%s"\n' "$previous_version" >"$work/$previous_source_name/vibeshine_drm_version.h"
+    printf '%s\n' "$revision" >"$work/$previous_source_name/.vibeshine2-source-commit"
+    install -m 0644 -- "$package_dir/vkms-managed-lease.patch" "$work/vkms-managed-lease.patch"
+    (cd "$work" && printf '%s  vkms-managed-lease.patch\n' "$managed_lease_patch_sha" | sha256sum --check --status) ||
+        die "the managed connector patch failed its pinned SHA-256 check"
+    patch --directory="$upstream/packaging" --strip=1 --batch --forward --fuzz=0 \
+        --input="$work/vkms-managed-lease.patch" || die "the managed connector patch did not apply"
+    install -m 0644 -- "$package_dir/vkms-capture-epoch.patch" "$work/vkms-capture-epoch.patch"
+    (cd "$work" && printf '%s  vkms-capture-epoch.patch\n' "$capture_epoch_patch_sha" | sha256sum --check --status) ||
+        die "the capture epoch patch failed its pinned SHA-256 check"
+    patch --directory="$upstream" --strip=1 --batch --forward --fuzz=0 \
+        --input="$work/vkms-capture-epoch.patch" || die "the capture epoch patch did not apply"
+    c++ -std=c++20 -O2 -Wall -Wextra -Werror \
+        "$upstream/vkms_peercred.cpp" -o "$work/vibeshine-vkms-peercred"
+    # Only an opt-in, source-verified upgrade may continue serving old kernels.
+    local allowed_versions="\"$version\""
+    if [[ "$upgrade" == 1 ]]; then
+        allowed_versions="\"$version\"|\"$previous_version\""
+    fi
+    cat >"$work/check-package" <<EOF
+#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [[ "\$(systemctl show -p LoadState --value vibeshine-vkms.service)" != not-found ||
+    "\$(systemctl show -p LoadState --value vibeshine-vkms-control.socket)" != not-found ]]; then
+    printf '%s\\n' 'Another service owns the managed Vibeshine VKMS display pool.' >&2
+    exit 1
+fi
+installed_version=\$(modinfo -F version $module)
+case "\$installed_version" in
+    $allowed_versions) ;;
+    *)
+    printf '%s\\n' 'The installed or loaded driver differs from the standalone Vibeshine VKMS package.' >&2
+    exit 1
+    ;;
+esac
+if [[ -d /sys/module/$module && "\$(cat /sys/module/$module/version 2>/dev/null)" != "\$installed_version" ]]; then
+    printf '%s\\n' 'The installed or loaded driver differs from the standalone Vibeshine VKMS package.' >&2
+    exit 1
+fi
+lease_root=/run/vibeshine/vkms-leases
+if [[ -L /run/vibeshine || -L "\$lease_root" ]]; then
+    printf '%s\\n' 'The managed display lease directory is a symbolic link.' >&2
+    exit 1
+fi
+install -d -m 0700 -o root -g root -- "\$lease_root"
+EOF
+}
+
+refuse_foreign_installation() {
+    local source_root=$1
+    local upgrade=${2:-0}
+    local sys_root=${3:-/sys}
+    local src_root=${4:-/usr/src}
+    local dkms_root=${5:-/var/lib/dkms}
+    local modules_root=${6:-/lib/modules}
+    local old_source="$src_root/$previous_source_name"
+    local entry installed_modules
+    local loaded="$sys_root/module/$module"
+
+    if [[ "$upgrade" == 1 && -d "$loaded" ]]; then
+        die "the module is loaded; end capture and display sessions and unload it before upgrading"
+    fi
+    if [[ -d "$loaded" && "$(cat "$loaded/version" 2>/dev/null || true)" != "$version" ]]; then
+        die "a different Vibeshine DRM module is running; use the existing driver's distribution and setup"
+    fi
+    if [[ "$upgrade" == 1 ]]; then
+        [[ -d "$old_source" && ! -L "$old_source" &&
+            "$(cat "$old_source/.vibeshine2-source-commit" 2>/dev/null || true)" == "$revision" ]] ||
+            die "the previous standalone source is missing or has an unexpected identity"
+    fi
+    for entry in "$src_root"/vibeshine-drm-* "$dkms_root"/vibeshine-drm/*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        case "$entry" in
+            "$source_root"|"$dkms_root/vibeshine-drm/$version") ;;
+            "$dkms_root/vibeshine-drm/kernel-"*) ;;
+            "$old_source"|"$dkms_root/vibeshine-drm/$previous_version")
+                [[ "$upgrade" == 1 && ! -L "$entry" ]] ||
+                    die "existing Vibeshine DRM installation at $entry; use its distribution and setup" ;;
+            *) die "existing Vibeshine DRM installation at $entry; use its distribution and setup" ;;
+        esac
+    done
+    if [[ -e "$source_root" || -L "$source_root" ]]; then
+        [[ -d "$source_root" && ! -L "$source_root" &&
+            "$(cat "$source_root/.vibeshine2-source-commit" 2>/dev/null || true)" == "$revision" ]] ||
+            die "the DKMS source directory is already occupied"
+    fi
+    installed_modules=$(find -H "$modules_root" \( -name build -o -name source \) -prune -o \
+        \( -name "$module.ko" -o -name "$module.ko.*" \) -print)
+    while IFS= read -r entry; do
+        [[ -n "$entry" ]] || continue
+        local installed_version
+        installed_version=$(modinfo -F version "$entry")
+        [[ "$installed_version" == "$version" ||
+            ( "$upgrade" == 1 && "$installed_version" == "$previous_version" ) ]] ||
+            die "a different Vibeshine DRM module is installed at $entry"
+    done <<<"$installed_modules"
+    [[ "$(systemctl show -p LoadState --value vibeshine-vkms.service)" == not-found &&
+        "$(systemctl show -p LoadState --value vibeshine-vkms-control.socket)" == not-found ]] ||
+        die "a system package already owns the Vibeshine display pool"
+}
+
+verify_previous_source() {
+    local actual=$1 expected=$2 unsafe
+    [[ -d "$actual" && ! -L "$actual" ]] ||
+        die "previous standalone DKMS source is missing or is a symbolic link"
+    unsafe=$(find -P "$actual" \( ! -uid "$EUID" -o \( ! -type l -a -perm /022 \) \) -print -quit) ||
+        die "could not inspect previous standalone DKMS source ownership"
+    [[ -z "$unsafe" ]] ||
+        die "previous standalone DKMS sources have unsafe ownership or permissions"
+    diff -qr --no-dereference -- "$expected" "$actual" ||
+        die "previous standalone DKMS sources differ from the pinned package; no upgrade was performed"
+}
+
+require_standalone_upgrade_idle() {
+    local unit state instances
+    for unit in vibeshine2-vkms.service vibeshine2-vkms-control.socket vibeshine2-virtual-capture.socket; do
+        state=$(systemctl show -p ActiveState --value "$unit") ||
+            die "could not check whether $unit is idle"
+        case "$state" in
+            inactive|failed) ;;
+            *) die "$unit is not idle; stop the standalone pool and capture services before upgrading" ;;
+        esac
+    done
+    instances=$(systemctl list-units --type=service --state=active,activating,deactivating --plain --no-legend \
+        'vibeshine2-virtual-capture@*.service' 'vibeshine2-vkms-control@*.service') ||
+        die "could not check whether standalone service instances are idle"
+    [[ -z "$instances" ]] || die "standalone service instances are still running; end capture and control sessions before upgrading"
+}
+
+restore_previous_module() {
+    local kernel=$1 work=$2
+    local src_root=${3:-/usr/src} dkms_root=${4:-/var/lib/dkms}
+    local sys_root=${5:-/sys} modules_root=${6:-/lib/modules}
+    local installed active link arch unsafe
+    local old_source="$src_root/$previous_source_name" new_source="$src_root/$source_name"
+    installed=$(modinfo -F version "$module" 2>/dev/null || true)
+    # DKMS returns an error when asked to install an already-installed version.
+    [[ "$installed" != "$previous_version" ]] || return 0
+    [[ -z "$installed" || "$installed" == "$version" ]] || return 1
+
+    # Rollback is allowed to touch only these two verified standalone versions.
+    require_standalone_upgrade_idle
+    refuse_foreign_installation "$new_source" 1 "$sys_root" "$src_root" "$dkms_root" "$modules_root"
+    verify_previous_source "$old_source" "$work/$previous_source_name"
+    verify_previous_source "$new_source" "$work/$source_name"
+    for link in "$dkms_root" "$dkms_root/vibeshine-drm"; do
+        [[ -d "$link" && ! -L "$link" ]] || return 1
+        unsafe=$(find -P "$link" -maxdepth 0 \( ! -uid "$EUID" -o -perm /022 \) -print -quit) || return 1
+        [[ -z "$unsafe" ]] || return 1
+    done
+    for link in "$previous_version" "$version"; do
+        [[ -d "$dkms_root/vibeshine-drm/$link" && ! -L "$dkms_root/vibeshine-drm/$link" &&
+            -L "$dkms_root/vibeshine-drm/$link/source" &&
+            "$(readlink -f "$dkms_root/vibeshine-drm/$link/source")" == "$src_root/vibeshine-drm-$link" ]] || return 1
+        unsafe=$(find -P "$dkms_root/vibeshine-drm/$link" \
+            \( ! -uid "$EUID" -o \( ! -type l -a -perm /022 \) \) -print -quit) || return 1
+        [[ -z "$unsafe" ]] || return 1
+    done
+    arch=$(uname -m)
+    link="$dkms_root/vibeshine-drm/kernel-$kernel-$arch"
+    active=$(readlink "$link" 2>/dev/null || true)
+    [[ -z "$active" || "$active" == "$version/$kernel/$arch" ]] || return 1
+    if [[ "$installed" == "$version" ]]; then
+        # --force is restricted to a DKMS-owned new version and verified old
+        # source. DKMS checks versions before uninstalling the active module.
+        [[ "$active" == "$version/$kernel/$arch" ]] || return 1
+        dkms install --module vibeshine-drm --module-version "$previous_version" --kernelver "$kernel" --force || return 1
+    else
+        dkms install --module vibeshine-drm --module-version "$previous_version" --kernelver "$kernel" || return 1
+    fi
+    [[ "$(modinfo -F version "$module" 2>/dev/null || true)" == "$previous_version" ]]
+}
+
+install_built_module() {
+    local kernel=$1 old_installed=$2 work=$3
+    if dkms install --module vibeshine-drm --module-version "$version" --kernelver "$kernel" &&
+        [[ "$(modinfo -F version "$module" 2>/dev/null || true)" == "$version" ]]; then
+        return 0
+    fi
+    if [[ "$old_installed" == 1 ]]; then
+        if ! restore_previous_module "$kernel" "$work" "${4:-/usr/src}" "${5:-/var/lib/dkms}" "${6:-/sys}" "${7:-/lib/modules}"; then
+            printf 'install-vkms: could not restore the previous DKMS version; see docs/linux-vkms.md\n' >&2
+        fi
+    fi
+    die "DKMS could not install and verify the new module"
+}
+
+main() {
+    if [[ ${1:-} == --help ]]; then
+        printf 'Usage: sudo bash packaging/linux/install-vkms [--upgrade-standalone]\n'
+        printf 'Installs the pinned kernel module and systemd units; see docs/linux-vkms.md for activation.\n'
+        return 0
+    fi
+    local upgrade=0
+    if [[ $# == 1 && $1 == --upgrade-standalone ]]; then
+        upgrade=1
+    else
+        [[ $# == 0 ]] || die "unknown argument; see --help"
+    fi
+    [[ $EUID == 0 ]] || die "run as the local administrator; see --help"
+
+    local tool kernel source_root package_dir
+    for tool in curl c++ dkms flock modinfo patch systemctl; do
+        command -v "$tool" >/dev/null || die "missing required tool: $tool"
+    done
+    kernel=$(uname -r)
+    [[ "$kernel" =~ ^([0-9]+)\.([0-9]+) ]] || die "cannot determine the running kernel version"
+    ((10#${BASH_REMATCH[1]} > 6 || (10#${BASH_REMATCH[1]} == 6 && 10#${BASH_REMATCH[2]} >= 16))) ||
+        die "the driver requires Linux 6.16 or later"
+    [[ -f "/lib/modules/$kernel/build/Makefile" ]] || die "install headers for the running kernel $kernel"
+    source_root="/usr/src/$source_name"
+    package_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+
+    exec 9>/run/lock/vibeshine2-vkms-install.lock
+    flock -n 9 || die "another Vibeshine VKMS installation is running"
+    refuse_foreign_installation "$source_root" "$upgrade"
+    if [[ "$upgrade" == 1 ]]; then
+        require_standalone_upgrade_idle
+    fi
+
+    WORK_DIR=$(mktemp -d /var/tmp/vibeshine2-vkms.XXXXXXXX)
+    PENDING_SOURCE=
+    trap 'rm -rf -- "$WORK_DIR" "$PENDING_SOURCE"' EXIT
+    stage "$WORK_DIR" "$package_dir" "$upgrade"
+    if [[ "$upgrade" == 1 ]]; then
+        verify_previous_source "/usr/src/$previous_source_name" "$WORK_DIR/$previous_source_name"
+        # Recheck after downloading and staging, before touching DKMS.
+        refuse_foreign_installation "$source_root" "$upgrade"
+    fi
+
+    if [[ ! -d "$source_root" ]]; then
+        PENDING_SOURCE=$(mktemp -d /usr/src/.vibeshine2-vkms.XXXXXXXX)
+        cp -a -- "$WORK_DIR/$source_name/." "$PENDING_SOURCE/"
+        chmod 0755 "$PENDING_SOURCE"
+        mv --no-clobber --no-target-directory -- "$PENDING_SOURCE" "$source_root"
+        if [[ -d "$PENDING_SOURCE" ]]; then
+            die "the DKMS source directory appeared during installation"
+        fi
+        PENDING_SOURCE=
+    else
+        diff -qr -- "$WORK_DIR/$source_name" "$source_root" ||
+            die "installed DKMS sources differ from the pinned package"
+    fi
+
+    if [[ "$(modinfo -F version "$module" 2>/dev/null || true)" != "$version" ]]; then
+        # Build before DKMS replaces the old version on this kernel. Preserve
+        # the old tree and attempt to restore it if installation fails.
+        dkms build --module vibeshine-drm --module-version "$version" --kernelver "$kernel"
+        local old_installed=0
+        if [[ "$upgrade" == 1 && "$(modinfo -F version "$module" 2>/dev/null || true)" == "$previous_version" ]]; then
+            old_installed=1
+        fi
+        if [[ "$upgrade" == 1 ]]; then
+            require_standalone_upgrade_idle
+            refuse_foreign_installation "$source_root" "$upgrade"
+            verify_previous_source "/usr/src/$previous_source_name" "$WORK_DIR/$previous_source_name"
+        fi
+        install_built_module "$kernel" "$old_installed" "$WORK_DIR"
+    fi
+    install -d -m 0755 -- "$helpers"
+    install -m 0755 -- "$WORK_DIR/upstream/linux/packaging/vibeshine-vkms" \
+        "$WORK_DIR/upstream/linux/packaging/vibeshine-vkms-quiesce" \
+        "$WORK_DIR/vibeshine-vkms-peercred" "$WORK_DIR/check-package" "$helpers/"
+    install -m 0644 -- "$package_dir/vibeshine2-vkms.service" \
+        "$package_dir/vibeshine2-vkms-control.socket" \
+        "$package_dir/vibeshine2-vkms-control@.service" /etc/systemd/system/
+    systemctl daemon-reload
+    printf 'Vibeshine VKMS %s installed for %s. See docs/linux-vkms.md to start the pool and grant socket access.\n' \
+        "$version" "$kernel"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

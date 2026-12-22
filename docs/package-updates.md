@@ -1,0 +1,94 @@
+# Plugin package updates
+
+Open **Plugins → Package updates**. If there are no sources, expand **Set up updates** for an example you can adapt on the host. Once a source is connected, choose **Check for updates** to compare the installed and published versions.
+
+- **Download only** saves one verified package for later. **Download all** prepares all available updates without installing them or changing the automatic schedule. Choose **Install** or **Install all** when ready.
+- **Update** downloads and installs one package. **Update all** installs every available package, reusing verified downloads. If everything is downloaded, choose **Install all**.
+- Failed packages appear first. Use **Retry check** or **Retry download** on the affected row. The host continues updating other packages independently.
+- Expand **Built-in plugins** to see which settings belong to the host bundle. Use **Jump to settings** to move directly to a plugin without losing drafts.
+
+The number next to **Plugins** counts available packages, including verified downloads awaiting installation. Once that count reaches zero, a warning or restart icon indicates any remaining action. The mobile navigation button shows a dot when there is news on another page.
+
+**Automatic updates** saves a host-wide choice in the State SDK. The host runs it even with the browser closed.
+
+| Mode | Scheduled action |
+| --- | --- |
+| Off (default) | Manual actions only |
+| Notify only | Check and show available versions in the console |
+| Download only | Check and cache verified updates |
+| Download and install | Check, download and install verified updates |
+
+The first scheduled check is due two minutes after startup or a policy change. The host checks on its next one-minute service tick. Later checks are due six hours after a check finishes. Manual downloads and installs use the offer already checked. A failed scheduled check never installs a previously cached file. A verified download can still be installed manually while offline.
+
+Installation changes which artifact a subsequent launch selects. It never forces a restart or replaces a running worker. New capture instances can pick up an installed observer. Restart the **host process** when convenient to load the complete selection. Restarting only the console listeners leaves the process and its providers in place.
+
+## Configure sources on the host
+
+The operator configures the repository, original version, local directory and publisher key. The browser cannot supply or change these. Use a private, writable directory under the service account's control, separate from the repository. The original files and configuration stay in place. Key and storage paths resolve relative to the configuration file. A repository is an absolute local directory or a public HTTPS origin with an optional path prefix. Serve static files on port 443 with a content length and no redirects or transfer encoding.
+
+### Built-in plugins
+
+The distribution links the built-in plugins into the `vibeshine-core` executable. They update together. Set `VIBESHINE_BUNDLE_UPDATES` in the service environment to the path of a JSON file like this one.
+
+```json
+{
+  "pinned_key": "distribution.pub.pem",
+  "updates": {
+    "version": "3.0.0",
+    "repository": "https://updates.example.org/v3",
+    "directory": "installed-packages"
+  }
+}
+```
+
+Use the version of the **original** service executable. Pin the distribution's trusted Ed25519 public key independently. This key authorizes native code with the full privileges of the host. Reserve it for the distribution. The signed bundle contains the host executable with its linked plugins. Keep compatible web assets, shared libraries, platform drivers and privileged services separately provisioned.
+
+Keep launching the original service command. On startup it verifies the selected executable again and starts it with the original arguments. If verification or process launch fails, the original binary continues. A failure after the new process takes control requires operator recovery. To return to the original distribution, unset `VIBESHINE_BUNDLE_UPDATES` and restart the service.
+
+### Signed workers
+
+On Linux, add `updates` to the existing [worker package](module-state.md#sign-and-run-a-native-worker) object. Keep its publisher pin, executable, signature, grants and interface declarations. A provider or layer places this object under `package`. A capture observer uses it directly inside `hooks`.
+
+```json
+{
+  "id": "example.observer",
+  "pinned_key": "observer.pub.pem",
+  "signature": "observer.sig",
+  "executable": "observer.worker",
+  "updates": {
+    "version": "1.9.0",
+    "repository": "/srv/vibeshine/releases",
+    "directory": "installed-packages"
+  }
+}
+```
+
+The console discovers providers and layers in `VIBESHINE_CLIENT_PROTOCOL`, `VIBESHINE_CLIENT_EXTENSIONS`, and `VIBESHINE_SESSION_HOOKS`, plus observers in `VIBESHINE_CAPTURE_HOOKS`. Restart the host after editing those files. Identical registrations share one update. Conflicting deployments of the same ID need distinct IDs to be managed independently. A package without an update source remains available to the original loader. A worker without a settings form can still receive updates.
+
+The worker's existing pinned key verifies both the release and the ordinary worker signature. Loading retains sandboxing, interface checks, configured driver requirements, grants and private state. An unreadable or invalid selected release falls back to verifying the original configured package. Remove the optional `updates` object to explicitly select the original again.
+
+## Publish a release
+
+Run the [publisher](../scripts/publish_plugin_update.py) on the publisher machine with Python 3 and OpenSSL 3. Use distinct stable major.minor.patch versions. The target is the Rust host OS and architecture, for example `linux-x86_64` or `windows-x86_64`. Sign a worker after packaging any driver manifest.
+
+```sh
+python3 scripts/publish_plugin_update.py releases example.observer linux-x86_64 1.10.0 observer.worker observer.key
+python3 scripts/publish_plugin_update.py releases vibeshine-core linux-x86_64 3.0.1 target/release/vibeshine-core distribution.key
+```
+
+Publish only the contents of `releases/`. Keep signing keys outside that directory. Each module and target has a `latest.json` and a SHA-256-named `.bin` file. Publish the binary first. The release signature covers the v1 domain, module, platform, version, digest and worker signature. Packages must be newer than both the original version and the installed selection. Workers are limited to 128 MiB and the distribution to 256 MiB. The host checks the saved bytes before atomically selecting a new version. Publish compatible packages together and test them before distribution. The manager installs independently and does not perform an interface smoke test or a coordinated migration across packages.
+
+## Administrator API
+
+Use the authenticated browser session and [CSRF header](web-console.md#api). The optional `settingsId` identifies the exact publisher and worker in the settings catalog. Use the package `id` for update requests. The host never returns local paths or publisher keys.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/plugins/updates` | Read package status and automatic policy |
+| `PUT /api/plugins/updates` | Save `{"revision":0,"mode":"download"}` using the displayed revision. Modes are `off`, `check`, `download`, and `install`. |
+| `POST /api/plugins/updates` | Start `{"action":"check"}`, `{"action":"download"}`, or `{"action":"install"}`. Include `"id":"example.observer"` to select one package. |
+| `GET /api/metadata` | Read the available count in `pluginUpdates` and the flags `pluginUpdateIssue` and `pluginRestartRequired`. |
+
+A successful start acknowledges queueing. Poll status until `busy` is null and inspect the individual results. While the job runs, `processing` names the package and `progress` reports its one-based `position`, the job's `total` package count and the current `phase`. During an HTTPS download, `received` and `size` count bytes for that file once the host accepts its content length. A complete transfer still requires verification.
+
+A competing operation, stale policy revision or empty install request returns HTTP 409. The console reloads status after an unconfirmed change. It never resends that change automatically.

@@ -1,0 +1,51 @@
+[package]
+description = "Amaterasu streaming host for Moonlight clients"
+repository = "https://github.com/Nonary/Amaterasu"
+name = "vibeshine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = [
+    "crates/apollo-compat",
+    "crates/audio",
+    "crates/display-engine",
+    "crates/desktop-clipboard",
+    "crates/encode",
+    "crates/encode-pyrowave",
+    "crates/encode-truehdr",
+    "crates/network-reporting",
+    "crates/remote-sessions",
+    "crates/steam-library",
+    "crates/vibeshine-core",
+    "crates/vibeshine-host",
+    "crates/module-state",
+    "crates/virtual-screen",
+]
+exclude = ["vibeshine_sdk", "tools/invariant-lints", "tools/invariant-lints/ui"]
+resolver = "3"
+
+[workspace.dependencies]
+vibeshine-sdk = { version = "=0.7.0", path = "vibeshine_sdk" }
+
+[workspace.metadata.dylint]
+libraries = [{ path = "tools/invariant-lints" }]
+
+[dependencies]
+vibeshine-network-reporting = { path = "crates/network-reporting" }
+vibeshine-sdk = { workspace = true }
+
+[dev-dependencies]
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+
+[lints]
+workspace = true

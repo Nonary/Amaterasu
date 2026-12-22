@@ -1,0 +1,208 @@
+name: Network decision core
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path vibeshine_sdk/Cargo.toml --all -- --check
+      - name: Verify VKMS installation and application placement
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          python3 crates/display-engine/tests/placement_bridge.py -v
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
+      - run: pkg-config --exists egl gbm glesv2 libdrm
+      - name: Verify the scoped AMD Main10 compatibility policy
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Wpedantic crates/encode/tests/amf_main10_policy.c -o "$RUNNER_TEMP/amf-main10-policy"
+          "$RUNNER_TEMP/amf-main10-policy"
+      - run: cargo fetch --locked
+      - run: cargo fetch --manifest-path vibeshine_sdk/Cargo.toml --locked
+      - name: Clippy for the host and standalone SDK
+        run: python3 scripts/check_lints.py --clippy-only
+      - name: Install pinned lifecycle lint tooling
+        run: |
+          rustup toolchain install nightly-2026-08-20 --profile minimal --component rustc-dev --component llvm-tools-preview
+          cargo install --locked --version 6.4.0 cargo-dylint dylint-link
+      - name: Verify lifecycle lints and their regression fixtures
+        run: python3 scripts/check_lints.py --dylint-only --self-test
+      - run: cargo test --workspace --offline --locked
+      - name: Verify SDK variants without workspace feature unification
+        run: |
+          for features in '' json interfaces worker lifecycle-tests; do
+            cargo test --manifest-path vibeshine_sdk/Cargo.toml -p vibeshine-sdk --no-default-features --features "$features" --offline --locked
+          done
+      - run: cargo test --manifest-path vibeshine_sdk/Cargo.toml --workspace --all-features --offline --locked
+      - run: cargo build --manifest-path vibeshine_sdk/Cargo.toml --workspace --offline --locked
+      - name: Check independent client plugins with the public SDK
+        run: |
+          for features in '' bundled desktop-text session-menu bundled,desktop-text bundled,session-menu desktop-text,session-menu bundled,desktop-text,session-menu; do
+            cargo check --locked --offline -p vibeshine-host --no-default-features --features "$features"
+          done
+          cargo tree --offline --locked -p vibeshine-core -e normal --prefix none > "$RUNNER_TEMP/core-deps"
+          if grep -E '^vibeshine-(apollo|desktop-clipboard|remote-sessions) ' "$RUNNER_TEMP/core-deps"; then
+            echo 'Core must keep client and resource implementations in the distribution.'
+            exit 1
+          fi
+          python3 scripts/check_client_sdk.py
+      - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins --examples
+      - name: Decode the built-in encoder check output
+        run: |
+          encode_check_dir=$(mktemp -d)
+          for codec in h264 hevc; do
+            output="$encode_check_dir/frame.$codec"
+            target/debug/vibeshine-core encode-check "$encode_check_dir/state.sqlite" --synthetic --codec "$codec" --output "$output"
+            format=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_range,color_space -of csv=p=0 "$output")
+            test "$format" = "$codec,320,180,tv,bt709"
+            ffmpeg -v error -xerror -i "$output" -frames:v 1 -pix_fmt rgb24 -f rawvideo "$output.rgb"
+            test "$(wc -c < "$output.rgb")" -eq 172800
+          done
+      - name: Route signed plugin calls from regular and elevated hosts
+        run: |
+          python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state vibeshine_sdk/target/debug/example-display-{provider,consumer}
+          sudo python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state vibeshine_sdk/target/debug/example-display-{provider,consumer}
+      - name: Exercise the signed C worker's software fallback and completion
+        run: python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
+      - run: sudo sh crates/module-state/tests/protected-linux.sh target/debug/vibeshine-module-state target/debug/vibeshine-core
+
+  linux-encoder-vulkan:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
+      - run: pkg-config --atleast-version=60 libavutil && pkg-config --exists libva vulkan ffnvcodec
+      - run: cargo clippy --locked -p vibeshine-encode --all-targets -- -D warnings
+      - run: cargo test --locked -p vibeshine-encode
+
+  web-console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile and verify the Virtual Screen settings layout
+        run: |
+          npm ci --prefix vibeshine_sdk/tools/settings-vue
+          npm test --prefix vibeshine_sdk/tools/settings-vue
+          node vibeshine_sdk/tools/settings-vue/cli.mjs crates/virtual-screen/settings/VirtualScreenSettings.vue crates/virtual-screen/settings/layout.json card connector
+          git diff --exit-code -- crates/virtual-screen/settings/layout.json
+      - run: rustup default stable
+      - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins
+      - run: npm ci --prefix web && npm run build --prefix web
+      - run: python3 scripts/check_client_sdk.py --console-only web/dist
+      - working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Check client permissions, settings and invitation QR in Chromium
+        run: |
+          sudo apt-get update && sudo apt-get install -y zbar-tools
+          VIBESHINE_TEST_ZBAR="$(command -v zbarimg)" cargo test --locked -p vibeshine-core --lib -- tests::apollo::console_in_browser tests::client_protocol::primary::replacement_console_in_browser --ignored --test-threads=1
+      - name: Verify signed updates on desktop and mobile
+        run: cargo test --locked -p vibeshine-core --lib tests::package_updates::package_updates_in_browser -- --ignored
+      - name: Exercise first use, live config and restart on the real host
+        working-directory: web
+        run: |
+          sudo install -m 0755 ../target/debug/vibeshine-module-state /usr/local/sbin/vibeshine-test-broker
+          sudo /usr/local/sbin/vibeshine-test-broker protect-core "$(id -u)" &
+          for attempt in {1..100}; do
+            test -S /run/vibeshine-protected/core.sock && break
+            sleep 0.1
+          done
+          VIBESHINE_TEST_CORE="$GITHUB_WORKSPACE/target/debug/vibeshine-core" npm run test:e2e
+
+  windows-protected-state:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p vibeshine-module-state --lib windows_vault_reopens_and_rejects_a_readable_database -- --ignored
+      - name: Provision the Windows FFmpeg encoder and decoder libraries
+        shell: pwsh
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $installed = Join-Path $vcpkg 'installed/x64-windows'
+          & "$vcpkg/vcpkg.exe" install 'ffmpeg[ffmpeg,ffprobe,gpl,x264,x265,amf,qsv,nvcodec]:x64-windows' 'pkgconf:x64-windows'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkgconf = "$installed/tools/pkgconf/pkgconf.exe"
+          $env:Path = "$installed/bin;$env:Path"
+          $env:PKG_CONFIG_LIBDIR = "$installed/lib/pkgconfig"
+          & $pkgconf --exists libavcodec libavutil libswscale
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $encoders = & "$installed/tools/ffmpeg/ffmpeg.exe" -hide_banner -encoders
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($encoder in 'libx264', 'libx265', 'h264_qsv', 'h264_amf', 'h264_mf') {
+            if (-not ($encoders -match "\b$encoder\b")) { throw "Windows FFmpeg lacks $encoder" }
+          }
+          "PKG_CONFIG=$pkgconf" >> $env:GITHUB_ENV
+          "PKG_CONFIG_LIBDIR=$($env:PKG_CONFIG_LIBDIR)" >> $env:GITHUB_ENV
+          "$installed/bin" >> $env:GITHUB_PATH
+          "$installed/tools/ffmpeg" >> $env:GITHUB_PATH
+      - run: cargo test --locked -p vibeshine-encode -p vibeshine-encode-pyrowave -p vibeshine-encode-truehdr
+      - run: cargo check --locked -p vibeshine-core --all-targets
+      - name: Verify Windows provider and wrapper lifecycle contracts
+        run: |
+          cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
+          cargo test --locked -p vibeshine-core --lib
+      - name: Decode the Windows host encoder check output
+        shell: pwsh
+        run: |
+          cargo build --locked -p vibeshine-host --bin vibeshine-core
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $checkDir = Join-Path $env:RUNNER_TEMP 'vibeshine-encoder-check'
+          New-Item -Force -ItemType Directory $checkDir | Out-Null
+          foreach ($codec in 'h264', 'hevc') {
+            $output = Join-Path $checkDir "frame.$codec"
+            & '.\target\debug\vibeshine-core.exe' encode-check "$checkDir/state.sqlite" --synthetic --codec $codec --output $output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $format = & ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,color_range,color_space -of csv=p=0 $output
+            if ($LASTEXITCODE -ne 0 -or $format -ne "$codec,320,180,tv,bt709") {
+              throw "Unexpected $codec encoder output format: $format"
+            }
+            & ffmpeg -v error -xerror -i $output -frames:v 1 -pix_fmt rgb24 -f rawvideo "$output.rgb"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ((Get-Item "$output.rgb").Length -ne 172800) { throw "Unexpected decoded $codec frame size" }
+          }
+
+  macos-encoder:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install ffmpeg pkgconf
+      - run: cargo test --locked -p vibeshine-encode
+      - run: cargo check --locked -p vibeshine-core
+      - name: Verify macOS provider and wrapper lifecycle contracts
+        run: |
+          cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
+          cargo test --locked -p vibeshine-core --lib
+
+  freebsd-encoder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@d1e65811565151536c0c894fff74f06351ed26e6 # v1.4.5
+        with:
+          prepare: >-
+            pkg install -y lang/rust devel/pkgconf multimedia/ffmpeg graphics/libdrm
+            graphics/mesa-libs graphics/vulkan-headers graphics/vulkan-loader
+          run: |
+            pkg-config --exists libdrm gbm vulkan
+            pkg-config --atleast-version=60 libavutil
+            cargo test --locked -p vibeshine-encode
+            cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
+            cargo test --locked -p vibeshine-core --lib

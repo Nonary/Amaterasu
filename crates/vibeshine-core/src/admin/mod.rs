@@ -1,0 +1,544 @@
+//! Local HTTPS management service. Its exact bind and peer grant are independent
+//! of the Moonlight listeners. The browser and JSON API share one origin.
+mod auth;
+mod display_layout;
+mod library;
+#[cfg(target_os = "linux")]
+pub(crate) use library::lutris_install_directory;
+mod logs;
+mod services;
+mod telemetry;
+#[cfg(test)]
+mod tests;
+mod updates;
+pub use updates::PackageUpdates;
+mod wire;
+use self::{
+    auth::{Auth, cookie_id},
+    wire::{Fault, Request, Response},
+};
+use crate::{
+    Error, Pairing,
+    web::{RequestReadError, Workers},
+};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+use vibeshine_sdk::{
+    logging::{FailureAction, Logger, Warning},
+    network::{Purpose, TcpConnection, TcpServiceNetwork},
+    outcome::Decision,
+    settings::{Error as SettingsError, Values},
+    state::ProtectedStateStore,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsUpdate {
+    revision: u64,
+    values: Values,
+}
+
+impl From<SettingsError> for Fault {
+    fn from(error: SettingsError) -> Self {
+        match error {
+            SettingsError::InvalidSchema | SettingsError::InvalidValue => Self::Invalid,
+            SettingsError::UnknownPlugin => Self::NotFound,
+            SettingsError::AlreadyRegistered | SettingsError::Conflict => Self::Conflict,
+            SettingsError::LimitExceeded => Self::SettingsLimit,
+            SettingsError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+pub struct AdminService {
+    addr: SocketAddr,
+    _workers: Workers,
+    console: Arc<Console>,
+}
+
+impl AdminService {
+    pub fn start(
+        pairing: Arc<Pairing>,
+        protected: Arc<dyn ProtectedStateStore>,
+        network: &dyn TcpServiceNetwork,
+        bind: SocketAddr,
+        assets: &Path,
+        running_port: u16,
+    ) -> Result<Self, Error> {
+        Self::start_managed(
+            pairing,
+            protected,
+            network,
+            bind,
+            assets,
+            running_port,
+            AdminRuntime::default(),
+        )
+    }
+
+    pub fn start_managed(
+        pairing: Arc<Pairing>,
+        protected: Arc<dyn ProtectedStateStore>,
+        network: &dyn TcpServiceNetwork,
+        bind: SocketAddr,
+        assets: &Path,
+        running_port: u16,
+        runtime: AdminRuntime,
+    ) -> Result<Self, Error> {
+        if !bind.ip().is_loopback() {
+            return Err("management bind must be a loopback address".into());
+        }
+        let assets = assets.canonicalize()?;
+        if !assets.join("index.html").is_file() {
+            return Err("web assets missing; run npm ci and npm run build in web/".into());
+        }
+        let tls = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![pairing.host.cert.clone()],
+            pairing.host.key.clone_key().into(),
+        )?;
+        let listener = network.listen_tcp(bind, &Purpose::new("Local HTTPS host management")?)?;
+        let addr = listener.local_addr();
+        let console = Arc::new(Console {
+            library: library::Library::new(
+                pairing.host.records.clone(),
+                pairing.host.database.clone(),
+            )
+            .with_controls(pairing.protocol.buttons.clone()),
+            steam_sync: Mutex::new(()),
+            telemetry: telemetry::Telemetry::default(),
+            runtime,
+            auth: Auth::open(protected, &pairing.host.id)?,
+            pairing,
+            assets,
+            addr,
+            running_port,
+            tls: Arc::new(tls),
+        });
+        let handler = console.clone();
+        let mut workers = Workers::new(
+            Arc::new(AtomicBool::new(false)),
+            vibeshine_module_state::diagnostic_logger("vibeshine-core"),
+        );
+        workers.start("admin", listener.into_polling()?, move |_, wire, logger| {
+            handler.serve(wire, logger)
+        })?;
+        Ok(Self {
+            addr,
+            _workers: workers,
+            console,
+        })
+    }
+
+    /// Reconcile enabled integrations on startup and as local libraries change.
+    pub fn sync_game_libraries(&self) -> Result<(), Error> {
+        let settings = self.console.pairing.config.snapshot()?.value;
+        let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core");
+        for provider in ["steam", "lutris"] {
+            let enabled = |key: &str| {
+                settings
+                    .option(&format!("{provider}_{key}"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            };
+            if enabled("enabled") && enabled("auto_sync") {
+                let path = format!("/api/{provider}/force_sync");
+                if let Err(error) = self.console.game_integration_mode(&path, true) {
+                    let _ = logger.record_warning(
+                        Warning::new(
+                            &format!("Could not sync the {provider} game library"),
+                            error.status_message().1,
+                            "This automatic sync did not complete. Other integrations can continue.",
+                        )
+                        .for_operation("web.library.autosync", FailureAction::FailOperation),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+#[derive(Default)]
+pub struct AdminRuntime {
+    /// The selected listener may differ from the configured restart preference.
+    pub moonlight_http_port: Option<u16>,
+    pub audit: Option<Arc<vibeshine::MemoryAuditRecorder>>,
+    pub updates: Option<PackageUpdates>,
+    pub restart: Option<std::sync::mpsc::SyncSender<()>>,
+    pub logs: Option<Arc<crate::logging::LogStore>>,
+}
+
+struct Console {
+    library: library::Library,
+    steam_sync: Mutex<()>,
+    telemetry: telemetry::Telemetry,
+    runtime: AdminRuntime,
+    pairing: Arc<Pairing>,
+    auth: Auth,
+    assets: PathBuf,
+    addr: SocketAddr,
+    running_port: u16,
+    tls: Arc<ServerConfig>,
+}
+
+impl Console {
+    fn serve(&self, stream: Box<dyn TcpConnection>, logger: &Logger) -> Result<Decision, Error> {
+        let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
+        let response = match Request::read(&mut wire) {
+            Ok(None) => return Ok(Decision::fulfilled()),
+            Ok(Some(request)) => self.route(&request).unwrap_or_else(Fault::response),
+            Err(RequestReadError::InvalidFraming) => Fault::Invalid.response(),
+            Err(RequestReadError::Transport(error)) => return Err(error.into()),
+        };
+        let decision = match response.failure.as_deref() {
+            Some(reason) => Decision::explained(
+                logger,
+                Warning::new(
+                    "Management request failed",
+                    reason,
+                    "The management operation fails. Other requests can continue.",
+                )
+                .for_operation("web.admin", FailureAction::FailOperation),
+            ),
+            None => Decision::fulfilled(),
+        };
+        response.send(&mut wire)?;
+        wire.conn.send_close_notify();
+        wire.flush()?;
+        Ok(decision)
+    }
+
+    fn route(&self, req: &Request) -> Result<Response, Fault> {
+        let host = req.header("host");
+        if host != self.addr.to_string() && host != format!("localhost:{}", self.addr.port()) {
+            return Err(Fault::Forbidden);
+        }
+        let path = req.path.as_str();
+        let method = req.method.as_str();
+        if !path.starts_with("/api/") {
+            return if method == "GET" {
+                self.asset(path)
+            } else {
+                Err(Fault::NotFound)
+            };
+        }
+        let id = cookie_id(req.header("cookie"));
+        let (configured, session, csrf) = self.auth.context(id)?;
+        let bearer = req.header("authorization").strip_prefix("Bearer ");
+        if let Some(raw) = bearer {
+            self.auth.authorize_token(raw, path, method)?;
+        }
+        let authenticated = session || bearer.is_some();
+        if method != "GET" {
+            if let Some(origin) = req.headers.get("origin")
+                && origin != &format!("https://{host}")
+            {
+                return Err(Fault::Forbidden);
+            }
+            if bearer.is_none() {
+                Auth::verify_csrf(&csrf, req.header("x-csrf-token"))?;
+            }
+        }
+        let mut cookie = None;
+        let body = match (method, path) {
+            ("GET", "/api/csrf-token") => json!({"csrf_token": csrf}),
+            ("GET", "/api/auth/status") => {
+                json!({"authenticated": authenticated, "credentials_configured": configured, "login_required": !authenticated})
+            }
+            ("POST", "/api/password") => {
+                let b = req.json()?;
+                self.auth.password(session, &b)?;
+                json!({"status": true})
+            }
+            ("POST", "/api/auth/login") => {
+                let b = req.json()?;
+                let remember = b["remember_me"].as_bool().unwrap_or(false);
+                let settings = self.pairing.config.snapshot()?.value;
+                let ttl = settings
+                    .option(if remember {
+                        "remember_me_refresh_token_ttl_seconds"
+                    } else {
+                        "session_token_ttl_seconds"
+                    })
+                    .and_then(Value::as_u64)
+                    .ok_or(Fault::Unavailable)?;
+                cookie = Some(self.auth.login(
+                    string(&b, "username")?,
+                    string(&b, "password")?,
+                    remember,
+                    id,
+                    ttl,
+                    req.header("user-agent"),
+                )?);
+                json!({"status": true})
+            }
+            ("GET", "/api/configLocale") => {
+                json!({"locale": self.pairing.config.snapshot()?.value.option("locale")})
+            }
+            _ if !authenticated => return Err(Fault::Unauthorized),
+            ("POST", "/api/auth/logout") => {
+                cookie = Some(self.auth.logout(id)?);
+                json!({"status":true})
+            }
+            ("GET", "/api/auth/sessions") => self.auth.sessions(id)?,
+            ("DELETE", p) if p.starts_with("/api/auth/sessions/") => {
+                self.auth
+                    .revoke_session(&p["/api/auth/sessions/".len()..])?;
+                json!({"status":true})
+            }
+            ("GET", "/api/token/routes") => Auth::routes(),
+            ("GET", "/api/tokens") => self.auth.tokens()?,
+            ("POST", "/api/token") => self.auth.mint(&req.json()?)?,
+            ("DELETE", p) if p.starts_with("/api/token/") => {
+                self.auth.revoke_token(&p["/api/token/".len()..])?;
+                json!({"status":true})
+            }
+            ("GET", "/api/metadata") => {
+                let notices = self
+                    .runtime
+                    .updates
+                    .as_ref()
+                    .map(PackageUpdates::notices)
+                    .unwrap_or_default();
+                json!({
+                    "client":self.pairing.protocol.console(),
+                    "version":env!("CARGO_PKG_VERSION"), "platform":std::env::consts::OS,
+                    "architecture":std::env::consts::ARCH, "hostname":self.pairing.config.snapshot()?.value.sunshine_name,
+                    "pairedDevices": self.pairing.host.records.list("devices/")?.len(),
+                    "pluginUpdates":notices.available, "pluginUpdateIssue":notices.failed,
+                    "pluginRestartRequired":notices.restart,
+                    "status":true, "release_updates":false, "gpus":telemetry::gpus()
+                })
+            }
+            ("POST", "/api/otp") => {
+                let body = req.json()?;
+                let passphrase = string(&body, "passphrase")?;
+                let name = body["deviceName"].as_str().filter(|s| !s.is_empty());
+                if !(4..=256).contains(&passphrase.len())
+                    || name.is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control))
+                {
+                    return Err(Fault::Invalid);
+                }
+                let pin = self
+                    .pairing
+                    .protocol
+                    .invite(passphrase, name.map(str::to_owned))
+                    .map_err(|_| Fault::Unavailable)?;
+                json!({"status":true, "otp":pin.as_str(), "ip":self.pairing.invitation_address(), "port":self.runtime.moonlight_http_port.unwrap_or(self.running_port), "name":self.pairing.config.snapshot()?.value.sunshine_name,
+                    "message":"Use this one-time PIN within three minutes."})
+            }
+            ("GET", "/api/clients/list") => {
+                let mut clients = self.clients()?;
+                if bearer.is_some() {
+                    // Device-list grants never expose local command lines.
+                    for client in &mut clients {
+                        if let Some(profile) = client.as_object_mut() {
+                            profile.remove("do");
+                            profile.remove("undo");
+                        }
+                    }
+                }
+                json!({"status":true, "named_certs": clients, "client": self.pairing.protocol.console()})
+            }
+            ("POST", "/api/clients/unpair" | "/api/clients/disconnect") => {
+                let b = req.json()?;
+                let fingerprint = string(&b, "uuid")?;
+                if fingerprint.len() != 64 || !fingerprint.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(Fault::Invalid);
+                }
+                let cert = self
+                    .pairing
+                    .host
+                    .records
+                    .get(&format!("devices/{fingerprint}"))?
+                    .ok_or(Fault::NotFound)?;
+                if path == "/api/clients/disconnect" {
+                    json!({"status":self.pairing.disconnect(&cert)})
+                } else {
+                    self.pairing.forget(&cert)?;
+                    json!({"status":true})
+                }
+            }
+            ("GET", "/api/pairing/pending") => {
+                json!({"requests":self.pairing.pending().iter().map(|r| json!({"ticket":r.ticket,"peer":r.peer})).collect::<Vec<_>>()})
+            }
+            ("POST", "/api/pin") => {
+                let b = req.json()?;
+                if !self.pairing.submit_named_pin(
+                    b["ticket"].as_u64().ok_or(Fault::Invalid)?,
+                    string(&b, "pin")?,
+                    b["name"].as_str(),
+                ) {
+                    return Err(Fault::Conflict);
+                }
+                json!({"status":true})
+            }
+            ("GET", "/api/config") => {
+                let snapshot = self.pairing.config.snapshot()?;
+                let restart = snapshot.value.port != self.running_port;
+                let mut result = snapshot.value.wire();
+                result["revision"] = json!(snapshot.revision);
+                result["restartRequired"] = json!(restart);
+                result
+            }
+            ("POST" | "PATCH", "/api/config") => {
+                let revision = req
+                    .headers
+                    .get("if-match")
+                    .map(|v| {
+                        v.strip_prefix('"')
+                            .and_then(|v| v.strip_suffix('"'))
+                            .and_then(|v| v.parse().ok())
+                            .ok_or(Fault::Invalid)
+                    })
+                    .transpose()?;
+                let (saved, live_changed, deferred) =
+                    self.pairing
+                        .config
+                        .save(&req.json()?, method == "POST", revision)?;
+                if let Some(logs) = &self.runtime.logs {
+                    logs.set_minimum_level(saved.revision, saved.value.minimum_log_level());
+                }
+                json!({"status":true, "revision":saved.revision, "appliedNow":live_changed, "deferred":deferred, "restartRequired":saved.value.port != self.running_port})
+            }
+            ("GET", "/api/plugins/updates") => match &self.runtime.updates {
+                Some(updates) => updates.status()?,
+                None => json!({"packages": [], "mode":"off", "revision":0}),
+            },
+            ("PUT", "/api/plugins/updates") => self
+                .runtime
+                .updates
+                .as_ref()
+                .ok_or(Fault::Unavailable)?
+                .save(req.json()?)?,
+            ("POST", "/api/plugins/updates") => self
+                .runtime
+                .updates
+                .as_ref()
+                .ok_or(Fault::Unavailable)?
+                .request(req.json()?)?,
+            ("GET", "/api/plugins/settings") => {
+                let entries = self.pairing.plugin_settings.catalog()?;
+                json!({"plugins": entries, "client":self.pairing.protocol.console()})
+            }
+            ("PUT", p) if p.starts_with("/api/plugins/settings/") => {
+                let id = &p["/api/plugins/settings/".len()..];
+                let update: SettingsUpdate =
+                    serde_json::from_value(req.json()?).map_err(|_| Fault::Invalid)?;
+                if !self.pairing.protocol.validate_edits(id, &update.values) {
+                    return Err(Fault::Invalid);
+                }
+                let disable_pairing = self.pairing.protocol.stops_pairing(id, &update.values);
+                let saved =
+                    self.pairing
+                        .plugin_settings
+                        .save(id, update.revision, update.values)?;
+                if disable_pairing {
+                    self.pairing.stop_pairing();
+                }
+                serde_json::to_value(saved).map_err(|_| Fault::Unavailable)?
+            }
+            _ => return self.service(req),
+        };
+        let mut response = Response::json(body);
+        response.cookie = cookie;
+        Ok(response)
+    }
+
+    fn clients(&self) -> Result<Vec<Value>, Fault> {
+        let mut clients = Vec::new();
+        for key in self.pairing.host.records.list("devices/")? {
+            if let Some(cert) = self.pairing.host.records.get(&key)? {
+                use x509_cert::{Certificate, der::Decode};
+                let parsed = Certificate::from_der(&cert).map_err(|_| Fault::Unavailable)?;
+                let uuid = &key["devices/".len()..];
+                let bytes = self
+                    .pairing
+                    .host
+                    .records
+                    .get(&format!("client-settings/{uuid}"))?;
+                let mut profile = bytes
+                    .as_deref()
+                    .map(serde_json::from_slice::<Value>)
+                    .transpose()
+                    .map_err(|_| Fault::Unavailable)?
+                    .unwrap_or(json!({}));
+                if profile.get("name").is_none() {
+                    profile["name"] = json!(parsed.tbs_certificate.subject.to_string())
+                }
+                profile["uuid"] = json!(uuid);
+                profile["connected"] = json!(self.pairing.connected(&cert));
+                clients.push(profile);
+            }
+        }
+        Ok(clients)
+    }
+
+    fn asset(&self, path: &str) -> Result<Response, Fault> {
+        let relative = path.strip_prefix('/').ok_or(Fault::NotFound)?;
+        let name = if relative.is_empty()
+            || (!relative.contains('.')
+                && !relative.starts_with("assets/")
+                && !relative.starts_with("images/"))
+        {
+            "index.html"
+        } else {
+            relative
+        };
+        if !name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+        }) {
+            return Err(Fault::NotFound);
+        }
+        let file = self
+            .assets
+            .join(name)
+            .canonicalize()
+            .map_err(|_| Fault::NotFound)?;
+        if !file.starts_with(&self.assets) {
+            return Err(Fault::NotFound);
+        }
+        let mime = match file.extension().and_then(|s| s.to_str()) {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("png") => "image/png",
+            Some("webp") => "image/webp",
+            Some("woff2") => "font/woff2",
+            Some("ico") => "image/x-icon",
+            Some("svg") => "image/svg+xml",
+            Some("webmanifest") => "application/manifest+json",
+            Some("json") => "application/json",
+            _ => return Err(Fault::NotFound),
+        };
+        Ok(Response::bytes(
+            mime,
+            fs::read(file).map_err(|_| Fault::NotFound)?,
+        ))
+    }
+}
+
+fn string<'a>(body: &'a Value, key: &str) -> Result<&'a str, Fault> {
+    body[key].as_str().ok_or(Fault::Invalid)
+}

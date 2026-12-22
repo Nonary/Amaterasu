@@ -1,0 +1,351 @@
+/* Adapted from Amaterasu frontend/public. See public/amaterasu/Kaushan-Script-OFL.txt. */
+@font-face {
+  font-family: 'Kaushan Script';
+  src: url('/amaterasu/kaushan-script.woff2') format('woff2');
+  font-display: swap;
+  font-style: normal;
+  font-weight: 400;
+}
+
+:root {
+  --font-brush: 'Kaushan Script', 'Segoe Print', cursive;
+  --masthead-image: url('/amaterasu/scroll-masthead.webp');
+  --crest-image: url('/amaterasu/sun-crest.svg');
+  --paper-image: url('/amaterasu/washi-paper.webp');
+  --landscape-image: url('/amaterasu/sidebar-landscape.webp');
+  --ornament-image: url('/amaterasu/scroll-blossoms.svg');
+  --sprig-image: url('/amaterasu/cherry-sprig.webp');
+}
+
+:root,
+[data-theme='dark'] {
+  --paper-glaze: rgb(35 32 29 / 0.965);
+  --masthead-mask: linear-gradient(to right, transparent 21%, #000 43%);
+  --landscape-filter: brightness(0.87) saturate(0.87);
+  --paper-surface: color-mix(in srgb, var(--panel) 91%, transparent);
+}
+
+[data-theme='light'] {
+  --paper-glaze: rgb(240 232 220 / 0.76);
+  --masthead-mask: none;
+  --landscape-filter: none;
+  --paper-surface: color-mix(in srgb, var(--panel) 57%, transparent);
+}
+
+/* Shared ink, paper and pigment colors for the console and web extensions. */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  color: var(--fg);
+  background: var(--bg);
+  --bg: #1b1916;
+  --panel: #25221d;
+  --line: #4e4437;
+  --fg: #f6ebd8;
+  --secondary: #d4c4ab;
+  --muted: #b8a88f;
+  --subtle: #312b23;
+  --raised: #41372b;
+  --strong: #87745a;
+  --accent: #a43725;
+  --accent-hover: #b0422f;
+  --accent-text: #f0a18a;
+  --on-accent: #fff8ea;
+  --ink-button: #58463a;
+  --ink-button-hover: #685445;
+  --on-ink-button: #fff8ea;
+  --selected-accent: #ffc3a6;
+  --selected-bg: #462a22;
+  --good: #b4c69c;
+  --danger: #f3a591;
+  --focus: #f0c46d;
+  --warning-strong: #efc479;
+  --info-text: #c1dce0;
+  --gold: #c6a363;
+  --ink: #1b1916;
+  --font-display: Georgia, 'Times New Roman', serif;
+  --surface-radius: 6px;
+  --control-radius: 4px;
+  --surface-shadow: 0 2px 0 rgb(0 0 0 / 0.22), 0 8px 18px rgb(0 0 0 / 0.13);
+  --dialog-backdrop: rgb(13 10 7 / 0.76);
+}
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #efe6d8;
+  --panel: #f7f1e7;
+  --line: #d0c4b1;
+  --fg: #211c18;
+  --secondary: #41382e;
+  --muted: #64594c;
+  --subtle: #e8dece;
+  --raised: #ddd1be;
+  --strong: #897961;
+  --accent: #a42a21;
+  --accent-hover: #85221c;
+  --accent-text: #91251e;
+  --on-accent: #fff9ed;
+  --ink-button: #231f1c;
+  --ink-button-hover: #3c3430;
+  --on-ink-button: #fff9ed;
+  --selected-accent: #82261e;
+  --selected-bg: #f2daca;
+  --good: #285b3c;
+  --danger: #922d24;
+  --focus: #8a291a;
+  --warning-strong: #6b4816;
+  --info-text: #324f55;
+  --gold: #8e621e;
+  --ink: #25201c;
+  --surface-shadow: none;
+  --dialog-backdrop: rgb(60 42 28 / 0.56);
+}
+
+/* Keep the core components on the same palette as Amaterasu's shell. */
+:root {
+  --vs-color-bg-canvas: var(--bg);
+  --vs-color-bg-surface: var(--panel);
+  --vs-color-bg-subtle: var(--subtle);
+  --vs-color-bg-raised: var(--raised);
+  --vs-color-border-strong: var(--strong);
+  --vs-color-border-subtle: var(--line);
+  --vs-color-text-primary: var(--fg);
+  --vs-color-text-secondary: var(--secondary);
+  --vs-color-text-muted: var(--muted);
+  --vs-color-text-on-accent: var(--on-accent);
+  --vs-color-accent-default: var(--accent-text);
+  --vs-color-accent-hover: var(--selected-accent);
+  --vs-color-data-accent: var(--gold);
+  --vs-color-status-success: var(--good);
+  --vs-color-status-danger: var(--danger);
+  --vs-color-status-info: var(--info-text);
+  --vs-color-status-warning: var(--warning-strong);
+  --vs-color-overlay-backdrop: var(--dialog-backdrop);
+  --vs-overlay-backdrop: var(--dialog-backdrop);
+  --vs-color-focus: var(--focus);
+  --vs-focus-ring: var(--focus);
+  --vs-button-danger-fg: var(--bg);
+  --vs-button-primary-bg: var(--accent);
+  --vs-button-primary-bg-hover: var(--accent-hover);
+  --vs-button-primary-fg: var(--on-accent);
+  --vs-input-border: var(--strong);
+  --vs-radius-control: var(--control-radius);
+  --vs-radius-card: var(--surface-radius);
+  --vs-radius-dialog: var(--surface-radius);
+  --vs-game-card-radius: var(--surface-radius);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.brand-symbol {
+  flex: none;
+}
+h1,
+h2,
+h3,
+.brand {
+  font-family: var(--font-display);
+}
+.brand-symbol {
+  border: 0;
+  background: var(--crest-image) center / contain no-repeat;
+}
+.brand-symbol::after {
+  content: none;
+}
+
+.boot-screen,
+.login-layout {
+  color: var(--fg);
+  background:
+    linear-gradient(var(--paper-glaze), var(--paper-glaze)),
+    var(--paper-image) 0 0 / 415px auto repeat,
+    var(--bg);
+}
+
+.console-columns {
+  position: relative;
+  isolation: isolate;
+}
+
+.console-columns::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 auto;
+  z-index: -1;
+  width: clamp(150px, 21vw, 380px);
+  height: clamp(48px, 6.7vw, 120px);
+  background: var(--ornament-image) right bottom / contain no-repeat;
+  filter: var(--landscape-filter);
+  pointer-events: none;
+}
+
+.content .vs-page-header h1 {
+  font-size: clamp(1.75rem, 3vw, 2.65rem);
+  letter-spacing: -0.035em;
+}
+
+.content .panel {
+  background-color: var(--paper-surface);
+}
+
+.login-layout {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+}
+.login-intro {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(min(100vw, 1720px) * 182 / 2172);
+  padding: 16px max(clamp(18px, 4.5vw, 80px), calc((100% - 1720px) / 2 + 40px));
+  color: var(--fg);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.login-intro::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  max-width: 1720px;
+  margin-inline: auto;
+  background: var(--masthead-image) center / cover no-repeat;
+  mask-image: var(--masthead-mask);
+  filter: var(--landscape-filter);
+  pointer-events: none;
+}
+.login-intro .brand {
+  gap: 0.25em;
+  font: 700 clamp(1.75rem, 3.6vw, 3.65rem) / 1.1 var(--font-display);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.login-intro .brand-symbol {
+  width: 0.85em;
+  height: 0.85em;
+}
+.login-intro .login-intro-copy {
+  display: block;
+  margin: 3px 0 0;
+}
+.login-intro-copy h1 {
+  margin: 0;
+  font: 600 0.81rem/1.25 var(--font-display);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.login-side {
+  position: relative;
+  isolation: isolate;
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: clamp(26px, 5vw, 75px) 16px;
+  background: transparent;
+}
+.login-side::before,
+.login-side::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: auto auto 0 0;
+  filter: var(--landscape-filter);
+  pointer-events: none;
+}
+.login-side::before {
+  width: min(31vw, 488px);
+  aspect-ratio: 4 / 3;
+  background: var(--landscape-image) left bottom / contain no-repeat;
+  mask-image:
+    linear-gradient(to right, black 70%, transparent),
+    linear-gradient(to top, black 70%, transparent);
+  mask-composite: intersect;
+}
+.login-side::after {
+  inset: auto 0 0 auto;
+  width: min(28vw, 440px);
+  aspect-ratio: 1.6;
+  background: var(--sprig-image) left bottom / contain no-repeat;
+  transform: scaleX(-1);
+}
+.login-card {
+  max-width: 448px;
+  padding: clamp(21px, 3.5vw, 39px);
+  border: 1px solid var(--line);
+  border-radius: var(--surface-radius);
+  background: var(--panel);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.login-card h2 {
+  margin: 0 0 8px;
+  font: 400 clamp(1.75rem, 3.6vw, 2.35rem) / 1.35 var(--font-brush);
+  letter-spacing: -0.015em;
+}
+.login-card > .muted {
+  margin-bottom: 20px;
+}
+
+@media (max-width: 800px) {
+  .login-intro {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-content: center;
+    min-height: 76px;
+    padding: 12px 16px;
+  }
+  .login-intro > * {
+    grid-column: 1;
+  }
+  .login-intro::after {
+    grid-column: 2;
+    inset: 0 -16px 0 6px;
+    mask-image: linear-gradient(to right, transparent, black min(16px, 8%));
+    background-size: auto 100%;
+    background-position: 87% center;
+  }
+  .login-intro-copy h1 {
+    font-size: 0.7rem;
+  }
+}
+
+@media (max-width: 640px) {
+  .console-columns::after {
+    width: 105px;
+  }
+  .login-side {
+    align-content: start;
+    padding-bottom: 90px;
+  }
+}
+
+@media (max-width: 360px) {
+  .login-intro .brand {
+    font-size: 1.35rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .login-layout,
+  .login-intro,
+  .login-side {
+    background: Canvas;
+  }
+  .console-columns::after,
+  .login-intro::after,
+  .login-side::before,
+  .login-side::after {
+    display: none;
+  }
+}

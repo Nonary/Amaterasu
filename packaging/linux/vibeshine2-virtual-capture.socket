@@ -1,0 +1,16 @@
+[Unit]
+Description=Amaterasu Virtual Screen capture socket
+# Keep pool and control-grant dependencies on the accepted connection service.
+
+[Socket]
+ListenSequentialPacket=/run/vibeshine-virtual-screen/capture.sock
+Accept=yes
+DirectoryMode=0755
+# An administrator must assign the one trusted unprivileged core UID.
+SocketUser=root
+SocketMode=0600
+RemoveOnStop=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

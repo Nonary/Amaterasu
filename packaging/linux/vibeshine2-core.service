@@ -1,0 +1,18 @@
+[Unit]
+Description=Amaterasu core and web console
+StartLimitIntervalSec=0
+
+[Service]
+Environment=VIBESHINE_WEB_DIR=/usr/local/share/vibeshine2/web
+Environment=VIBESHINE_USER_SERVICE=vibeshine2-core.service
+Environment=VIBESHINE_DISPLAY_HANDOFF=1
+StateDirectory=vibeshine2
+StateDirectoryMode=0700
+ExecStart=/usr/local/libexec/vibeshine2/vibeshine-core serve %S/vibeshine2/core.sqlite --init-port 48989
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

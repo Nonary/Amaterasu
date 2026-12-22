@@ -1,0 +1,203 @@
+--- a/vibeshine-vkms
++++ b/vibeshine-vkms
+@@ -699,16 +699,14 @@
+ release_connector_lease() {
+   local connector_name=$1
+   local lease_path="$LEASE_ROOT/${connector_name}.owner"
++  local managed_path="$LEASE_ROOT/${connector_name}.managed" path
+ 
+-  [[ -e "$lease_path" || -L "$lease_path" ]] || return 0
+-  if [[ ! -f "$lease_path" || -L "$lease_path" ]]; then
+-    error "refusing unsafe connector lease path: ${lease_path}"
+-    return 1
+-  fi
+-  if ! rm -f -- "$lease_path"; then
+-    error "could not release connector lease: ${lease_path}"
+-    return 1
+-  fi
++  # Callers hold the connector lock or are clearing an inactive pool.
++  for path in "$lease_path" "$managed_path"; do
++    if [[ -e "$path" || -L "$path" ]]; then
++      [[ -f "$path" && ! -L "$path" ]] && rm -f -- "$path" || return 1
++    fi
++  done
+ }
+ 
+ clear_connector_leases() {
+@@ -725,13 +723,68 @@
+   done
+ }
+ 
++write_managed_lease() {
++  local path=$1 uid=$2 token=$3 temporary
++  temporary=$(mktemp -- "${path}.XXXXXX") || return 1
++  if ! printf '%s %s\n' "$uid" "$token" >"$temporary" ||
++     ! mv -fT -- "$temporary" "$path"; then
++    rm -f -- "$temporary"
++    return 1
++  fi
++}
++
++# Keep claim and cleanup on the same accepted connection. An EOF during
++# acquisition still retires exactly this token. A later connection cannot
++# mistake an unanswered claim for an unused connector.
++hold_connector() (
++  local connector=$1 uid=$2 status=$3 name=$4 token reply
++  if ! IFS= read -r token </proc/sys/kernel/random/uuid; then
++    printf 'ERROR connector lease unavailable\n'
++    return 1
++  fi
++  token=${token//-/}
++  if [[ ! "$token" =~ ^[0-9a-f]{32}$ ]]; then
++    printf 'ERROR connector lease unavailable\n'
++    return 1
++  fi
++  retire() {
++    local attempt
++    for attempt in 1 2 3; do
++      if reply=$(mutate_connector release "$connector" "$uid" "$status" "$name" "$token"); then
++        printf '%s\n' "$reply"
++        return
++      fi
++    done
++    printf '%s\n' "$reply"
++  }
++  trap '' PIPE
++  trap 'exit 143' TERM
++  trap retire EXIT
++  if reply=$(mutate_connector claim "$connector" "$uid" "$status" "$name" "$token"); then
++    if [[ "$reply" != "OK claimed $name" ]]; then
++      trap - EXIT
++      printf '%s\n' "$reply"
++      return
++    fi
++  else
++    printf '%s\n' "$reply"
++    return 1
++  fi
++  printf '%s\n' "$reply" || return 1
++  # No further commands are accepted on this connection. A release byte or
++  # loss of the client socket both run the same instance-owned finalizer.
++  IFS= read -r -n 1 _ || true
++)
++
+ mutate_connector() (
+   local action=$1
+   local connector_name=$2
+   local caller_uid=$3
+   local status_path=$4
+   local response_name=${5:-$connector_name}
++  local token=${6:-}
+   local lock_path owner_uid="" current_status lock_fd
++  local managed_path="$LEASE_ROOT/${connector_name}.managed" managed=""
+ 
+   umask 077
+   if ! ensure_lease_root; then
+@@ -769,8 +822,57 @@
+     owner_uid=""
+   fi
+ 
++  if [[ -e "$managed_path" || -L "$managed_path" ]]; then
++    if [[ ! -f "$managed_path" || -L "$managed_path" ]] ||
++       ! IFS= read -r managed <"$managed_path" ||
++       [[ ! "$managed" =~ ^(0|[1-9][0-9]*)\ [0-9a-f]{32}$ ]]; then
++      printf 'ERROR connector lease unavailable\n'
++      return 1
++    fi
++  fi
++
+   case "$action" in
++    claim)
++      if [[ -n "$managed" ]]; then
++        printf 'BUSY %s\n' "$response_name"
++        return 0
++      fi
++      if [[ "$current_status" == "$CONNECTOR_STATUS_CONNECTED" ]]; then
++        printf 'EXTERNAL %s\n' "$response_name"
++        return 0
++      fi
++      if ! release_connector_lease "$connector_name" ||
++         ! write_managed_lease "$managed_path" "$caller_uid" "$token" ||
++         ! write_connector_lease "$connector_name" "$caller_uid" ||
++         ! printf '%s\n' "$CONNECTOR_STATUS_CONNECTED" >"$status_path" ||
++         [[ $(<"$status_path") != "$CONNECTOR_STATUS_CONNECTED" ]]; then
++        # Keep the ownership record through an uncertain mutation. A release
++        # carrying this exact token will settle the partial acquisition.
++        printf 'ERROR connector update failed\n'
++        return 1
++      fi
++      printf 'OK claimed %s\n' "$response_name"
++      ;;
++    release)
++      if [[ "$managed" != "$caller_uid $token" ]]; then
++        printf 'OK retired %s\n' "$response_name"
++        return 0
++      fi
++      if [[ -n "$owner_uid" && "$owner_uid" != "$caller_uid" ]] ||
++         { [[ "$current_status" == "$CONNECTOR_STATUS_CONNECTED" ]] &&
++           { ! printf '%s\n' "$CONNECTOR_STATUS_DISCONNECTED" >"$status_path" ||
++             [[ $(<"$status_path") != "$CONNECTOR_STATUS_DISCONNECTED" ]]; }; } ||
++         ! release_connector_lease "$connector_name"; then
++        printf 'ERROR connector lease cleanup failed\n'
++        return 1
++      fi
++      printf 'OK retired %s\n' "$response_name"
++      ;;
+     connect)
++      if [[ -n "$managed" ]]; then
++        printf 'ERROR connector has a managed lease\n'
++        return 1
++      fi
+       if [[ "$current_status" == "$CONNECTOR_STATUS_CONNECTED" ]]; then
+         if [[ -z "$owner_uid" ]]; then
+           if [[ "$caller_uid" != 0 ]] || ! write_connector_lease "$connector_name" 0; then
+@@ -804,6 +906,10 @@
+       printf 'OK connected %s\n' "$response_name"
+       ;;
+     disconnect)
++      if [[ -n "$managed" ]]; then
++        printf 'ERROR connector has a managed lease\n'
++        return 1
++      fi
+       if [[ -n "$owner_uid" && "$caller_uid" != 0 && "$caller_uid" != "$owner_uid" ]]; then
+         printf 'ERROR connector owned by another uid\n'
+         return 1
+@@ -868,12 +974,12 @@
+   fi
+ 
+   case "$action" in
+-    connect)
+-      mutate_connector connect "$connector_name" "$caller_uid" "$status_path" "$public_name"
++    connect|disconnect)
++      mutate_connector "$action" "$connector_name" "$caller_uid" "$status_path" "$public_name"
+       return
+       ;;
+-    disconnect)
+-      mutate_connector disconnect "$connector_name" "$caller_uid" "$status_path" "$public_name"
++    claim)
++      hold_connector "$connector_name" "$caller_uid" "$status_path" "$public_name"
+       return
+       ;;
+     status)
+@@ -945,6 +1051,10 @@
+     printf 'ERROR connector lease unavailable\n'
+     return 1
+   fi
++  if [[ -e "$LEASE_ROOT/${connector_name}.managed" || -L "$LEASE_ROOT/${connector_name}.managed" ]]; then
++    printf 'ERROR connector has a managed lease\n'
++    return 1
++  fi
+   if ! read_connector_lease "$connector_name" owner_uid ||
+      [[ -z "$owner_uid" || "$owner_uid" != "$caller_uid" ]]; then
+     printf 'ERROR connector not owned by caller\n'
+@@ -988,6 +1098,10 @@
+       "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}" "$caller_uid"
+     return
+   fi
++  if [[ "$request" =~ ^claim\ (Virtual-[1-9][0-9]{0,9})$ ]]; then
++    control_connector claim "${BASH_REMATCH[1]}" "$caller_uid"
++    return
++  fi
+   if [[ "$request" =~ ^(connect|disconnect|status)\ (Virtual-[1-9][0-9]{0,9})$ ]]; then
+     control_connector "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$caller_uid"
+   else

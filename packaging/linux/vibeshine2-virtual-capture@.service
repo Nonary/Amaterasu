@@ -1,0 +1,39 @@
+[Unit]
+Description=Amaterasu Virtual Screen capture connection
+After=vibeshine2-vkms.service vibeshine-vkms.service
+PartOf=vibeshine2-virtual-capture.socket vibeshine2-vkms-control.socket vibeshine-vkms-control.socket
+
+[Service]
+Type=exec
+User=root
+ExecStart=/usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=true
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+DeviceAllow=char-nvidia rw
+ProtectSystem=strict
+ReadWritePaths=/run/vibeshine-virtual-screen
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+PrivateNetwork=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+TimeoutStopSec=1s
+# SIGTERM closes intake. Keep any active source lease until the GPU read retires.
+SendSIGKILL=no
+UMask=0077

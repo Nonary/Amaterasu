@@ -1,0 +1,19 @@
+[package]
+name = "vibeshine-invariant-fixtures"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[example]]
+name = "pass"
+test = true
+
+[dependencies]
+vibeshine = { path = "../../.." }
+vibeshine-sdk = { path = "../../../vibeshine_sdk" }
+vibeshine-network-reporting = { path = "../../../crates/network-reporting" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }

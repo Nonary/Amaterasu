@@ -1,0 +1,353 @@
+//! Durable settings owned by core. Every consumer reads the committed SDK record
+//! at its operation boundary. An existing PIN exchange retains its own timeout.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+use vibeshine_sdk::state::{
+    StateError, StateResult, StateStore,
+    config::{ConfigRecord, ConfigSnapshot},
+};
+
+pub(crate) const DEFAULT_PORT: u16 = 47989;
+pub(crate) const DEFAULT_NAME: &str = "Amaterasu";
+const KEY: &str = "config/v1";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    #[serde(deserialize_with = "deserialize_name")]
+    pub sunshine_name: String,
+    pub pairing_timeout_seconds: u64,
+    pub port: u16,
+    #[serde(flatten)]
+    pub options: BTreeMap<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sunshine_name: DEFAULT_NAME.into(),
+            pairing_timeout_seconds: 120,
+            port: DEFAULT_PORT,
+            options: BTreeMap::new(),
+        }
+    }
+}
+
+fn deserialize_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    String::deserialize(deserializer).map(|name| {
+        if matches!(name.as_str(), "Vibeshine" | "Vibeshine 3.0") {
+            DEFAULT_NAME.into()
+        } else {
+            name
+        }
+    })
+}
+
+fn catalog() -> &'static BTreeMap<String, Value> {
+    static CATALOG: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("settings-catalog.json"))
+            .expect("valid bundled settings catalog")
+    })
+}
+
+pub(crate) fn default_setting(key: &str) -> Option<&'static Value> {
+    catalog().get(key)?.get("default")
+}
+
+pub(crate) fn integer_tuning(value: &serde_json::Number) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && *n >= i64::MIN as f64 && *n < -(i64::MIN as f64))
+            .map(|n| n as i64)
+    })
+}
+
+fn is_encoder_option(key: &str) -> bool {
+    !matches!(
+        key,
+        "nvenc_latency_over_power" | "nvenc_opengl_vulkan_on_dxgi" | "nvenc_realtime_hags"
+    ) && ([
+        "amd_", "nvenc_", "qsv_", "rtx_hdr_", "sw_", "vaapi_", "vk_", "vt_",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+        || matches!(
+            key,
+            "force_video_header_replace" | "min_threads" | "qp" | "rtx_hdr"
+        ))
+}
+
+pub(crate) fn numeric_encoder_select(key: &str) -> bool {
+    is_encoder_option(key)
+        && catalog()
+            .get(key)
+            .is_some_and(|field| field["kind"] == "select" && field["default"].is_number())
+}
+
+// Existing records remain readable: enforce integer tuning on changed fields at
+// the save boundary, not when loading settings written by older versions.
+fn valid_new_encoder_value(key: &str, value: &Value) -> bool {
+    if !is_encoder_option(key) {
+        return true;
+    }
+    if let Value::Number(number) = value
+        && (catalog()
+            .get(key)
+            .is_some_and(|field| field["kind"] == "number")
+            || numeric_encoder_select(key))
+    {
+        return integer_tuning(number).is_some();
+    }
+    if numeric_encoder_select(key) {
+        return value.as_str().is_some_and(|s| s.parse::<i64>().is_ok());
+    }
+    true
+}
+
+fn validate_option(key: &str, value: &Value) -> bool {
+    let Some(field) = catalog().get(key) else {
+        return false;
+    };
+    match key {
+        "dd_snapshot_exclude_devices" | "keybindings" | "global_prep_cmd" => {
+            return value.is_array();
+        }
+        "dd_mode_remapping" => return value.is_object(),
+        "session_token_ttl_seconds" | "remember_me_refresh_token_ttl_seconds" => {
+            let minimum = field["min"].as_u64().unwrap_or(1);
+            return value
+                .as_u64()
+                .is_some_and(|n| (minimum..=31536000).contains(&n));
+        }
+        _ => (),
+    }
+    match field["kind"].as_str() {
+        Some("boolean") => value.is_boolean(),
+        Some("number" | "duration") => value.as_f64().is_some_and(|n| {
+            field["min"].as_f64().is_none_or(|min| n >= min)
+                && field["max"].as_f64().is_none_or(|max| n <= max)
+        }),
+        Some("list") => value.is_array(),
+        Some("select") => value.is_string() || value.is_number() || value.is_boolean(),
+        _ => value.is_string(),
+    }
+}
+
+use vibeshine_module_state::parse_log_level;
+
+impl Settings {
+    pub fn option(&self, key: &str) -> Option<&Value> {
+        self.options.get(key).or_else(|| default_setting(key))
+    }
+
+    pub(crate) fn encoder_options(&self) -> impl Iterator<Item = (&str, &Value)> {
+        catalog()
+            .keys()
+            // These NVIDIA settings belong to the Windows capture and startup
+            // owners. The saved values remain available to those owners.
+            .filter(|key| is_encoder_option(key))
+            .filter_map(|key| self.option(key).map(|value| (key.as_str(), value)))
+    }
+
+    pub fn minimum_log_level(&self) -> u8 {
+        self.option("min_log_level")
+            .and_then(parse_log_level)
+            .unwrap_or(2)
+    }
+
+    pub fn wire(&self) -> Value {
+        let mut result: serde_json::Map<_, _> = catalog()
+            .iter()
+            .map(|(key, f)| (key.clone(), f["default"].clone()))
+            .collect();
+        result.extend(
+            serde_json::to_value(self)
+                .expect("serializable settings")
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        Value::Object(result)
+    }
+    fn validate(&self) -> StateResult<()> {
+        if self.sunshine_name.trim().is_empty()
+            || self.sunshine_name.len() > 128
+            || self
+                .sunshine_name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+            || !(15..=600).contains(&self.pairing_timeout_seconds)
+            || !(1029..=65534).contains(&self.port)
+            || self.options.iter().any(|(k, v)| !validate_option(k, v))
+        {
+            return Err(StateError::InvalidValue);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct CoreConfig(ConfigRecord<Settings>);
+
+impl CoreConfig {
+    pub fn new(store: Arc<dyn StateStore>) -> StateResult<Self> {
+        Ok(Self(ConfigRecord::new(store, KEY)?))
+    }
+
+    pub fn snapshot(&self) -> StateResult<ConfigSnapshot<Settings>> {
+        let current = self.0.snapshot()?;
+        current.value.validate()?;
+        Ok(current)
+    }
+
+    pub fn snapshot_with_check(
+        &self,
+    ) -> StateResult<(ConfigSnapshot<Settings>, vibeshine_sdk::state::Check)> {
+        let (current, check) = self.0.snapshot_with_check()?;
+        current.value.validate()?;
+        Ok((current, check))
+    }
+
+    pub fn save(
+        &self,
+        body: &Value,
+        replace: bool,
+        revision: Option<u64>,
+    ) -> StateResult<(ConfigSnapshot<Settings>, bool, bool)> {
+        let mut live_changed = false;
+        let mut deferred = false;
+        let patch = body.as_object().ok_or(StateError::InvalidValue)?;
+        let saved = self.0.update(revision, |current| {
+            let mut fields = if replace {
+                serde_json::json!({})
+            } else {
+                serde_json::to_value(current).map_err(|_| StateError::InvalidValue)?
+            };
+            for (key, value) in patch {
+                if !catalog().contains_key(key) {
+                    return Err(StateError::InvalidValue);
+                }
+                if key == "min_log_level"
+                    && !value.is_null()
+                    && value.as_str() != Some("")
+                    && parse_log_level(value).is_none()
+                {
+                    return Err(StateError::InvalidValue);
+                }
+                if value.is_null() || value.as_str() == Some("") {
+                    fields.as_object_mut().unwrap().remove(key);
+                } else {
+                    if !valid_new_encoder_value(key, value) {
+                        return Err(StateError::InvalidValue);
+                    }
+                    fields[key] = value.clone();
+                }
+            }
+            let settings: Settings =
+                serde_json::from_value(fields).map_err(|_| StateError::InvalidValue)?;
+            settings.validate()?;
+            live_changed = current.sunshine_name != settings.sunshine_name
+                || current.pairing_timeout_seconds != settings.pairing_timeout_seconds;
+            for key in catalog().keys() {
+                if current.option(key) == settings.option(key) {
+                    continue;
+                }
+                if key.starts_with("steam_")
+                    || key.starts_with("lutris_")
+                    || key.starts_with("realtime_stats_")
+                    || matches!(
+                        key.as_str(),
+                        "min_log_level"
+                            | "locale"
+                            | "session_token_ttl_seconds"
+                            | "remember_me_refresh_token_ttl_seconds"
+                    )
+                {
+                    live_changed = true;
+                } else {
+                    deferred = true;
+                }
+            }
+            Ok(settings)
+        })?;
+        Ok((saved, live_changed, deferred))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_name_migrates_only_the_previous_defaults() {
+        assert_eq!(Settings::default().wire()["sunshine_name"], "Amaterasu");
+        for (saved, expected) in [
+            ("Vibeshine", "Amaterasu"),
+            ("Vibeshine 3.0", "Amaterasu"),
+            ("Vibeshine Studio", "Vibeshine Studio"),
+        ] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({"sunshine_name": saved})).unwrap();
+            assert_eq!(settings.wire()["sunshine_name"], expected);
+        }
+    }
+
+    #[test]
+    fn windows_nvidia_host_options_stay_saved_without_entering_encoder_tuning() {
+        let mut settings = Settings::default();
+        let host_options = [
+            "nvenc_latency_over_power",
+            "nvenc_opengl_vulkan_on_dxgi",
+            "nvenc_realtime_hags",
+        ];
+        for option in host_options {
+            assert_eq!(settings.option(option), Some(&Value::Bool(true)));
+            settings.options.insert(option.into(), Value::Bool(false));
+        }
+        let wire = settings.wire();
+        let encoder: BTreeMap<_, _> = settings.encoder_options().collect();
+        for option in host_options {
+            assert_eq!(wire[option], Value::Bool(false));
+            assert!(!encoder.contains_key(option));
+        }
+        assert!(encoder.contains_key("nvenc_preset"));
+        assert!(encoder.contains_key("nvenc_twopass"));
+    }
+
+    #[test]
+    fn minimum_log_level_supports_saved_string_and_numeric_values() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.minimum_log_level(), 2);
+        settings
+            .options
+            .insert("min_log_level".into(), serde_json::json!("0"));
+        assert_eq!(settings.minimum_log_level(), 0);
+        settings
+            .options
+            .insert("min_log_level".into(), serde_json::json!(6));
+        assert_eq!(settings.minimum_log_level(), 6);
+        for (name, expected) in [
+            ("verbose", 0),
+            ("debug", 1),
+            ("info", 2),
+            ("warning", 3),
+            ("error", 4),
+            ("fatal", 5),
+            ("none", 6),
+        ] {
+            settings
+                .options
+                .insert("min_log_level".into(), serde_json::json!(name));
+            assert_eq!(settings.minimum_log_level(), expected);
+        }
+        settings
+            .options
+            .insert("min_log_level".into(), serde_json::json!("invalid"));
+        assert_eq!(settings.minimum_log_level(), 2);
+    }
+}

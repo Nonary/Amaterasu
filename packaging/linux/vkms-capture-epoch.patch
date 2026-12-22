@@ -1,0 +1,103 @@
+--- a/packaging/vibeshine-vkms
++++ b/packaging/vibeshine-vkms
+@@ -679,7 +679,7 @@
+ 
+ write_connector_lease() {
+   local connector_name=$1
+-  local owner_uid=$2
++  local owner_uid=$2 capture_epoch=${3:-0}
+   local lease_path="$LEASE_ROOT/${connector_name}.owner"
+   local temporary_path="$LEASE_ROOT/.${connector_name}.owner.${BASHPID}"
+ 
+@@ -688,8 +688,18 @@
+     return 1
+   fi
+   if ! printf '%s\n' "$owner_uid" >"$temporary_path" ||
+-     ! chmod 0600 -- "$temporary_path" ||
+-     ! mv -fT -- "$temporary_path" "$lease_path"; then
++     ! chmod 0600 -- "$temporary_path"; then
++    rm -f -- "$temporary_path"
++    error "could not persist connector lease: ${lease_path}"
++    return 1
++  fi
++  if [[ "$capture_epoch" == 1 ]]; then
++    # Only connection-owned claims stamp the new owner, under the same
++    # exclusive lock and before connecting it. Old helpers/filesystems just
++    # leave capture using the more conservative broker-open boundary.
++    "${BASH_SOURCE[0]%/*}/vibeshine-vkms-peercred" --stamp-capture-epoch "$temporary_path" || true
++  fi
++  if ! mv -fT -- "$temporary_path" "$lease_path"; then
+     rm -f -- "$temporary_path"
+     error "could not persist connector lease: ${lease_path}"
+     return 1
+@@ -843,7 +853,7 @@
+       fi
+       if ! release_connector_lease "$connector_name" ||
+          ! write_managed_lease "$managed_path" "$caller_uid" "$token" ||
+-         ! write_connector_lease "$connector_name" "$caller_uid" ||
++         ! write_connector_lease "$connector_name" "$caller_uid" 1 ||
+          ! printf '%s\n' "$CONNECTOR_STATUS_CONNECTED" >"$status_path" ||
+          [[ $(<"$status_path") != "$CONNECTOR_STATUS_CONNECTED" ]]; then
+         # Keep the ownership record through an uncertain mutation. A release
+--- a/vkms_peercred.cpp
++++ b/vkms_peercred.cpp
+@@ -1,11 +1,16 @@
+ #include <cerrno>
++#include <cinttypes>
+ #include <cstdio>
+ #include <cstring>
+ #include <string>
+ #include <vector>
+ 
++#include <fcntl.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/types.h>
++#include <sys/xattr.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ namespace {
+@@ -15,9 +20,42 @@
+   return 1;
+ }
+ 
++// Record the kernel's presentation clock on this exact lease inode. Unlike a
++// path-level receipt, it cannot carry over when another helper replaces it.
++int stamp_capture_epoch(const char *path) {
++  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
++  if (fd < 0) {
++    return fail("could not open the owner receipt");
++  }
++  struct stat status {};
++  if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) ||
++      (status.st_mode & 07777) != 0600 || status.st_nlink != 1 ||
++      status.st_uid != geteuid()) {
++    close(fd);
++    std::fputs("vibeshine-vkms-peercred: unsafe owner receipt\n", stderr);
++    return 1;
++  }
++  timespec monotonic {};
++  if (clock_gettime(CLOCK_MONOTONIC, &monotonic) != 0) {
++    return fail("could not read the capture clock");
++  }
++  uint64_t epoch = static_cast<uint64_t>(monotonic.tv_sec) * 1000000000ULL +
++                   static_cast<uint64_t>(monotonic.tv_nsec);
++  char value[17];
++  if (std::snprintf(value, sizeof(value), "%016" PRIx64, epoch) != 16 ||
++      fsetxattr(fd, "user.vibeshine_capture_epoch", value, 16, XATTR_CREATE) != 0) {
++    return fail("could not stamp the capture owner receipt");
++  }
++  close(fd);
++  return 0;
++}
++
+ }  // namespace
+ 
+ int main(int argc, char **argv) {
++  if (argc == 3 && std::strcmp(argv[1], "--stamp-capture-epoch") == 0) {
++    return stamp_capture_epoch(argv[2]);
++  }
+   if (argc < 2 || argv[1][0] != '/') {
+     std::fputs("vibeshine-vkms-peercred: an absolute broker path is required\n", stderr);
+     return 2;

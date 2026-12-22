@@ -1,0 +1,937 @@
+{
+  "adapter_name": {
+    "kind": "select",
+    "default": ""
+  },
+  "adapter_pnp_id": {
+    "kind": "string",
+    "default": ""
+  },
+  "address_family": {
+    "kind": "select",
+    "default": "ipv4"
+  },
+  "always_send_scancodes": {
+    "kind": "boolean",
+    "default": true
+  },
+  "amd_av1_latency_mode": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_av1_screen_content": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_av1_tiles": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 4
+  },
+  "amd_coder": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_enforce_hrd": {
+    "kind": "boolean",
+    "default": false
+  },
+  "amd_high_motion_quality_boost": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_input_queue_size": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 32
+  },
+  "amd_lowlatency_mode": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_ltr_frames": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 2
+  },
+  "amd_preanalysis": {
+    "kind": "boolean",
+    "default": false
+  },
+  "amd_quality": {
+    "kind": "select",
+    "default": "speed"
+  },
+  "amd_qvbr_quality_level": {
+    "kind": "number",
+    "default": 0
+  },
+  "amd_rc": {
+    "kind": "select",
+    "default": "vbr_latency"
+  },
+  "amd_smart_access_video": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "amd_usage": {
+    "kind": "select",
+    "default": "ultralowlatency"
+  },
+  "amd_vbaq": {
+    "kind": "select",
+    "default": "enabled"
+  },
+  "app_focus_attempts": {
+    "kind": "number",
+    "default": 3,
+    "min": 0,
+    "max": 100
+  },
+  "app_focus_exit_on_first": {
+    "kind": "boolean",
+    "default": false
+  },
+  "app_focus_timeout_secs": {
+    "kind": "number",
+    "default": 15,
+    "min": 0,
+    "max": 300
+  },
+  "audio_format": {
+    "kind": "select",
+    "default": "opus"
+  },
+  "audio_sink": {
+    "kind": "text",
+    "default": ""
+  },
+  "audio_sink_capture_only": {
+    "kind": "boolean",
+    "default": false
+  },
+  "av1_mode": {
+    "kind": "select",
+    "default": 0
+  },
+  "back_button_timeout": {
+    "kind": "number",
+    "default": -1
+  },
+  "bind_address": {
+    "kind": "text",
+    "default": ""
+  },
+  "capture": {
+    "kind": "select",
+    "default": ""
+  },
+  "cert": {
+    "kind": "text",
+    "default": ""
+  },
+  "control_peer_timeout": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 86399999
+  },
+  "controller": {
+    "kind": "boolean",
+    "default": true
+  },
+  "credentials_file": {
+    "kind": "text",
+    "default": ""
+  },
+  "csrf_allowed_origins": {
+    "kind": "text",
+    "default": ""
+  },
+  "dd_activate_virtual_display": {
+    "kind": "boolean",
+    "default": false
+  },
+  "dd_always_restore_from_golden": {
+    "kind": "boolean",
+    "default": true
+  },
+  "dd_config_revert_delay": {
+    "kind": "number",
+    "default": 3000,
+    "min": 0
+  },
+  "dd_config_revert_on_disconnect": {
+    "kind": "boolean",
+    "default": false
+  },
+  "dd_configuration_option": {
+    "kind": "select",
+    "default": "verify_only"
+  },
+  "dd_display_helper_engine": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "dd_hdr_option": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "dd_hdr_request_override": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "dd_manual_refresh_rate": {
+    "kind": "number",
+    "default": "",
+    "min": 1,
+    "max": 1000
+  },
+  "dd_manual_resolution": {
+    "kind": "text",
+    "default": ""
+  },
+  "dd_mode_remapping": {
+    "kind": "mode-remapping",
+    "default": {
+      "mixed": [],
+      "resolution_only": [],
+      "refresh_rate_only": []
+    }
+  },
+  "dd_paused_virtual_display_timeout_secs": {
+    "kind": "number",
+    "default": 7200,
+    "min": 0
+  },
+  "dd_refresh_rate_option": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "dd_remove_virtual_display_after_restore": {
+    "kind": "boolean",
+    "default": false
+  },
+  "dd_resolution_option": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "dd_snapshot_exclude_devices": {
+    "kind": "textarea",
+    "default": ""
+  },
+  "dd_snapshot_restore_hotkey": {
+    "kind": "display-recovery",
+    "default": ""
+  },
+  "dd_snapshot_restore_hotkey_modifiers": {
+    "kind": "text",
+    "default": "ctrl+alt+shift"
+  },
+  "dd_use_sunshine_virtual_display_driver": {
+    "kind": "boolean",
+    "default": true
+  },
+  "dd_virtual_display_permanent_count": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 4
+  },
+  "dd_virtual_display_scale": {
+    "kind": "select",
+    "default": 0
+  },
+  "dd_wa_dummy_plug_hdr10": {
+    "kind": "boolean",
+    "default": false
+  },
+  "ds4_back_as_touchpad_click": {
+    "kind": "boolean",
+    "default": true
+  },
+  "ds5_inputtino_randomize_mac": {
+    "kind": "boolean",
+    "default": true
+  },
+  "dualsense_haptics_gain": {
+    "kind": "number",
+    "default": 1,
+    "min": 0,
+    "max": 4
+  },
+  "encoder": {
+    "kind": "select",
+    "default": ""
+  },
+  "end_stream_hotkey": {
+    "kind": "text",
+    "default": ""
+  },
+  "end_stream_hotkey_modifiers": {
+    "kind": "text",
+    "default": "ctrl+alt+shift"
+  },
+  "external_ip": {
+    "kind": "text",
+    "default": ""
+  },
+  "force_video_header_replace": {
+    "kind": "boolean",
+    "default": false
+  },
+  "fec_percentage": {
+    "kind": "number",
+    "default": 20,
+    "min": 0,
+    "max": 255
+  },
+  "file_apps": {
+    "kind": "text",
+    "default": ""
+  },
+  "file_state": {
+    "kind": "text",
+    "default": ""
+  },
+  "frame_limiter_auto_virtual_framegen": {
+    "kind": "select",
+    "default": "enabled"
+  },
+  "frame_limiter_disable_vsync": {
+    "kind": "boolean",
+    "default": false
+  },
+  "frame_limiter_enable": {
+    "kind": "boolean",
+    "default": false
+  },
+  "frame_limiter_fps_limit": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 1000
+  },
+  "frame_limiter_provider": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "gamepad": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "global_prep_cmd": {
+    "kind": "command-preparations",
+    "default": []
+  },
+  "guide_button_controller": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 15
+  },
+  "guide_button_key": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 255
+  },
+  "hardware_metrics": {
+    "kind": "boolean",
+    "default": false
+  },
+  "hardware_metrics_interval": {
+    "kind": "number",
+    "default": 1000,
+    "min": 500,
+    "max": 10000
+  },
+  "hevc_mode": {
+    "kind": "select",
+    "default": 0
+  },
+  "high_quality_audio": {
+    "kind": "boolean",
+    "default": false
+  },
+  "high_resolution_scrolling": {
+    "kind": "boolean",
+    "default": true
+  },
+  "install_steam_audio_drivers": {
+    "kind": "boolean",
+    "default": true
+  },
+  "key_repeat_delay": {
+    "kind": "number",
+    "default": 500,
+    "min": 0
+  },
+  "key_repeat_frequency": {
+    "kind": "number",
+    "default": 24.9,
+    "min": 0.1
+  },
+  "key_rightalt_to_key_win": {
+    "kind": "boolean",
+    "default": false
+  },
+  "keybindings": {
+    "kind": "textarea",
+    "default": ""
+  },
+  "keyboard": {
+    "kind": "boolean",
+    "default": true
+  },
+  "keyboard_mouse_backend": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "lan_encryption_mode": {
+    "kind": "select",
+    "default": 0
+  },
+  "lid_close_ends_streams": {
+    "kind": "boolean",
+    "default": true
+  },
+  "locale": {
+    "kind": "select",
+    "default": "en"
+  },
+  "log_path": {
+    "kind": "text",
+    "default": ""
+  },
+  "lossless_scaling_legacy_auto_detect": {
+    "kind": "boolean",
+    "default": false
+  },
+  "lossless_scaling_path": {
+    "kind": "integration-path",
+    "default": ""
+  },
+  "lutris_auto_sync": {
+    "kind": "boolean",
+    "default": true
+  },
+  "lutris_autosync_remove_uninstalled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "lutris_enabled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "lutris_exclude_games": {
+    "kind": "list",
+    "default": []
+  },
+  "lutris_include_steam": {
+    "kind": "boolean",
+    "default": false
+  },
+  "lutris_recent_games": {
+    "kind": "number",
+    "default": 10
+  },
+  "lutris_recent_max_age_days": {
+    "kind": "number",
+    "default": 30
+  },
+  "lutris_sync_all_installed": {
+    "kind": "boolean",
+    "default": false
+  },
+  "mangohud_always_show_graph": {
+    "kind": "boolean",
+    "default": false
+  },
+  "mangohud_limiter_method": {
+    "kind": "select",
+    "default": "late"
+  },
+  "mangohud_preset": {
+    "kind": "select",
+    "default": "custom"
+  },
+  "max_bitrate": {
+    "kind": "number",
+    "default": 0,
+    "min": 0
+  },
+  "min_log_level": {
+    "kind": "select",
+    "default": 2
+  },
+  "min_threads": {
+    "kind": "number",
+    "default": 2,
+    "min": 1
+  },
+  "minimum_fps_target": {
+    "kind": "number",
+    "default": 20,
+    "min": 0,
+    "max": 1000
+  },
+  "motion_as_ds4": {
+    "kind": "boolean",
+    "default": true
+  },
+  "mouse": {
+    "kind": "boolean",
+    "default": true
+  },
+  "native_pen_touch": {
+    "kind": "boolean",
+    "default": true
+  },
+  "notify_pre_releases": {
+    "kind": "boolean",
+    "default": true
+  },
+  "nvenc_h264_cavlc": {
+    "kind": "boolean",
+    "default": false
+  },
+  "nvenc_latency_over_power": {
+    "kind": "boolean",
+    "default": true
+  },
+  "nvenc_opengl_vulkan_on_dxgi": {
+    "kind": "boolean",
+    "default": true
+  },
+  "nvenc_preset": {
+    "kind": "select",
+    "default": 1
+  },
+  "nvenc_realtime_hags": {
+    "kind": "boolean",
+    "default": true
+  },
+  "nvenc_spatial_aq": {
+    "kind": "boolean",
+    "default": false
+  },
+  "nvenc_split_encode": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "nvenc_twopass": {
+    "kind": "select",
+    "default": "quarter_res"
+  },
+  "nvenc_vbv_increase": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 400
+  },
+  "origin_web_ui_allowed": {
+    "kind": "select",
+    "default": "lan"
+  },
+  "output_name": {
+    "kind": "text",
+    "default": ""
+  },
+  "pairing_timeout_seconds": {
+    "kind": "number",
+    "default": 120,
+    "min": 15,
+    "max": 600
+  },
+  "ping_timeout": {
+    "kind": "number",
+    "default": 10000,
+    "min": 0
+  },
+  "pkey": {
+    "kind": "text",
+    "default": ""
+  },
+  "playnite_auto_sync": {
+    "kind": "boolean",
+    "default": true
+  },
+  "playnite_autosync_delete_after_days": {
+    "kind": "number",
+    "default": 0
+  },
+  "playnite_autosync_remove_uninstalled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "playnite_autosync_require_replacement": {
+    "kind": "boolean",
+    "default": true
+  },
+  "playnite_enabled": {
+    "kind": "boolean",
+    "default": false
+  },
+  "playnite_exclude_categories": {
+    "kind": "list",
+    "default": []
+  },
+  "playnite_exclude_games": {
+    "kind": "list",
+    "default": []
+  },
+  "playnite_exclude_plugins": {
+    "kind": "list",
+    "default": []
+  },
+  "playnite_fullscreen_entry_enabled": {
+    "kind": "boolean",
+    "default": false
+  },
+  "playnite_install_dir": {
+    "kind": "string",
+    "default": ""
+  },
+  "playnite_recent_games": {
+    "kind": "number",
+    "default": 10
+  },
+  "playnite_recent_max_age_days": {
+    "kind": "number",
+    "default": 0
+  },
+  "playnite_sync_all_installed": {
+    "kind": "boolean",
+    "default": false
+  },
+  "playnite_sync_categories": {
+    "kind": "list",
+    "default": []
+  },
+  "playnite_sync_plugins": {
+    "kind": "list",
+    "default": []
+  },
+  "port": {
+    "kind": "number",
+    "default": 47989,
+    "min": 1029,
+    "max": 65514
+  },
+  "proton_dualsense_compatibility": {
+    "kind": "boolean",
+    "default": true
+  },
+  "pyrowave": {
+    "kind": "boolean",
+    "default": true
+  },
+  "pyrowave_critical_fec_percentage": {
+    "kind": "number",
+    "default": 20,
+    "min": 0,
+    "max": 255
+  },
+  "qp": {
+    "kind": "number",
+    "default": 28,
+    "min": 0,
+    "max": 51
+  },
+  "qsv_coder": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "qsv_preset": {
+    "kind": "select",
+    "default": "medium"
+  },
+  "qsv_slow_hevc": {
+    "kind": "boolean",
+    "default": false
+  },
+  "realtime_stats_enabled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "realtime_stats_history_retention_seconds": {
+    "kind": "number",
+    "default": 300,
+    "min": 30,
+    "max": 3600
+  },
+  "realtime_stats_max_history_points": {
+    "kind": "number",
+    "default": 300,
+    "min": 30,
+    "max": 2000
+  },
+  "realtime_stats_pause_when_hidden": {
+    "kind": "boolean",
+    "default": true
+  },
+  "realtime_stats_poll_interval_ms": {
+    "kind": "number",
+    "default": 2000,
+    "min": 250,
+    "max": 60000
+  },
+  "realtime_stats_show_active_sessions": {
+    "kind": "boolean",
+    "default": true
+  },
+  "realtime_stats_show_host_charts": {
+    "kind": "boolean",
+    "default": true
+  },
+  "realtime_stats_show_host_stats": {
+    "kind": "boolean",
+    "default": true
+  },
+  "realtime_stats_show_session_history": {
+    "kind": "boolean",
+    "default": true
+  },
+  "remember_me_refresh_token_ttl_seconds": {
+    "kind": "number",
+    "default": 604800,
+    "min": 3600
+  },
+  "remote_monitor_confirm_app_replacement": {
+    "kind": "boolean",
+    "default": true
+  },
+  "remote_monitor_disconnect_on_client_disconnect": {
+    "kind": "boolean",
+    "default": false
+  },
+  "remote_monitor_disconnect_on_stream_end": {
+    "kind": "boolean",
+    "default": false
+  },
+  "remote_monitor_mute_audio": {
+    "kind": "boolean",
+    "default": false
+  },
+  "remote_monitor_terminate_on_first_request": {
+    "kind": "boolean",
+    "default": false
+  },
+  "rtss_allow_virtual_display_override": {
+    "kind": "boolean",
+    "default": false
+  },
+  "rtss_frame_limit_type": {
+    "kind": "select",
+    "default": "async"
+  },
+  "rtss_install_path": {
+    "kind": "integration-path",
+    "default": ""
+  },
+  "rtx_hdr": {
+    "kind": "boolean",
+    "default": false
+  },
+  "rtx_hdr_contrast": {
+    "kind": "number",
+    "default": 0,
+    "min": -100,
+    "max": 100
+  },
+  "rtx_hdr_force_sdr": {
+    "kind": "boolean",
+    "default": false
+  },
+  "rtx_hdr_middle_gray": {
+    "kind": "number",
+    "default": 50,
+    "min": 10,
+    "max": 100
+  },
+  "rtx_hdr_peak_brightness": {
+    "kind": "number",
+    "default": 1000,
+    "min": 400,
+    "max": 2000
+  },
+  "rtx_hdr_saturation": {
+    "kind": "number",
+    "default": 0,
+    "min": -100,
+    "max": 100
+  },
+  "rtx_hdr_sdr_brightness": {
+    "kind": "number",
+    "default": 0,
+    "min": 0,
+    "max": 100
+  },
+  "session_history_db_size_limit_mb": {
+    "kind": "number",
+    "default": 0,
+    "min": 0
+  },
+  "session_history_enabled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "session_history_ttl_days": {
+    "kind": "number",
+    "default": 0,
+    "min": 0
+  },
+  "session_token_ttl_seconds": {
+    "kind": "number",
+    "default": 86400,
+    "min": 60
+  },
+  "steam_auto_sync": {
+    "kind": "boolean",
+    "default": false
+  },
+  "steam_autosync_remove_uninstalled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "steam_enabled": {
+    "kind": "boolean",
+    "default": true
+  },
+  "steam_exclude_games": {
+    "kind": "list",
+    "default": []
+  },
+  "steam_include_tools": {
+    "kind": "boolean",
+    "default": false
+  },
+  "steam_recent_games": {
+    "kind": "number",
+    "default": 10
+  },
+  "steam_recent_max_age_days": {
+    "kind": "number",
+    "default": 30
+  },
+  "steam_sync_all_installed": {
+    "kind": "boolean",
+    "default": false
+  },
+  "stream_audio": {
+    "kind": "boolean",
+    "default": true
+  },
+  "sunshine_name": {
+    "kind": "text",
+    "default": ""
+  },
+  "sw_preset": {
+    "kind": "select",
+    "default": "superfast"
+  },
+  "sw_tune": {
+    "kind": "select",
+    "default": "zerolatency"
+  },
+  "system_tray": {
+    "kind": "boolean",
+    "default": true
+  },
+  "touchpad_as_ds4": {
+    "kind": "boolean",
+    "default": true
+  },
+  "update_check_interval": {
+    "kind": "number",
+    "default": 86400,
+    "min": 0
+  },
+  "upnp": {
+    "kind": "boolean",
+    "default": false
+  },
+  "vaapi_strict_rc_buffer": {
+    "kind": "boolean",
+    "default": false
+  },
+  "vibeshine_file_state": {
+    "kind": "text",
+    "default": ""
+  },
+  "video_max_batch_size_kb": {
+    "kind": "number",
+    "default": 64,
+    "min": 1
+  },
+  "virtual_display_keep_while_paused": {
+    "kind": "boolean",
+    "default": true
+  },
+  "virtual_display_layout": {
+    "kind": "select",
+    "default": "exclusive"
+  },
+  "virtual_display_max_clients": {
+    "kind": "number",
+    "default": 4,
+    "min": 1,
+    "max": 8
+  },
+  "virtual_display_mode": {
+    "kind": "select",
+    "default": "per_client"
+  },
+  "virtual_display_outputs": {
+    "kind": "text",
+    "default": ""
+  },
+  "virtual_sink": {
+    "kind": "text",
+    "default": ""
+  },
+  "vk_rc_mode": {
+    "kind": "select",
+    "default": 2
+  },
+  "vk_tune": {
+    "kind": "select",
+    "default": 2
+  },
+  "vt_coder": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "vt_realtime": {
+    "kind": "boolean",
+    "default": true
+  },
+  "vt_software": {
+    "kind": "select",
+    "default": "auto"
+  },
+  "vulkan_hdr_layer": {
+    "kind": "boolean",
+    "default": true
+  },
+  "wan_encryption_mode": {
+    "kind": "select",
+    "default": 1
+  },
+  "wayland_hdr_compatibility": {
+    "kind": "boolean",
+    "default": false
+  },
+  "wgc_direct_encoder_input": {
+    "kind": "boolean",
+    "default": true
+  },
+  "wgc_pacing_smoothing": {
+    "kind": "boolean",
+    "default": true
+  }
+}

@@ -1,0 +1,112 @@
+#!/bin/bash
+# Install only the v2 control helper when another installation owns the pool.
+set -euo pipefail
+umask 022
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+[[ $EUID == 0 ]] || { echo 'Run as root from a trusted checkout.' >&2; exit 1; }
+package_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# stage verifies the pinned archive and all patches before compiling the helper.
+source "$package_dir/install-vkms"
+source "$package_dir/shared-pool-publish.sh"
+[[ $(systemctl show -p ActiveState --value vibeshine-vkms.service) == active ]] || {
+    echo 'The existing machine display pool is not active.' >&2; exit 1;
+}
+socket=/run/vibeshine-virtual-screen/control.sock
+listener=vibeshine2-core-control.socket
+socket_unit=/etc/systemd/system/$listener
+service_unit=/etc/systemd/system/vibeshine2-core-control@.service
+instance=vibeshine2-core-control@verification.service
+for unit in "$socket_unit" "$service_unit"; do
+    [[ -f $unit && ! -L $unit && $(stat -c '%u:%g:%a' "$unit") == 0:0:644 ]] || {
+        echo "Unexpected system unit ownership or mode: $unit" >&2; exit 1;
+    }
+done
+# The listener participates in sockets.target, before basic.target. Only an
+# accepted connection may require and wait for the machine's display pool.
+for unit in "$listener" "$instance"; do
+    [[ $(systemctl show -p NeedDaemonReload --value "$unit") == no ]] || {
+        echo "Reload systemd unit definitions before installing: $unit" >&2; exit 1;
+    }
+done
+for property in After Requires Requisite Wants BindsTo Upholds; do
+    targets=$(systemctl show -p "$property" --value "$listener")
+    case " $targets " in
+        *' vibeshine-vkms.service '*|*' vibeshine-drm-setup.service '*)
+            echo "Move the display-pool $property dependency off $listener; see docs/linux-vkms.md." >&2
+            exit 1 ;;
+    esac
+done
+for property in Requires After; do
+    targets=$(systemctl show -p "$property" --value "$instance")
+    [[ " $targets " == *' vibeshine-vkms.service '* ]] || {
+        echo "The private control service needs $property=vibeshine-vkms.service; see docs/linux-vkms.md." >&2
+        exit 1;
+    }
+done
+[[ $(systemctl show -p ActiveState --value "$listener") == active ]] || {
+    echo 'The UID-scoped v2 control socket is not active.' >&2; exit 1;
+}
+uid=$(stat -c %u "$socket")
+[[ -S $socket && ! -L $socket && $uid != 0 && $(stat -c %a "$socket") == 600 &&
+   $(systemctl show -p FragmentPath --value "$listener") == "$socket_unit" &&
+   $(systemctl show -p SocketUser --value "$listener") == "$uid" &&
+   $(systemctl show -p SocketMode --value "$listener") == 0600 &&
+   $(systemctl show -p Accept --value "$listener") == yes &&
+   $(systemctl show -p Listen --value "$listener") == "$socket (Stream)" &&
+   $(systemctl show -p FragmentPath --value "$instance") == "$service_unit" &&
+   $(systemctl show -p User --value "$instance") == root &&
+   $(systemctl show -p StandardInput --value "$instance") == socket &&
+   $(systemctl show -p StandardOutput --value "$instance") == socket &&
+   $(systemctl show -p ReadWritePaths --value "$instance") == '-/sys/kernel/config/vibeshine-drm -/sys/kernel/config/vkms /run/vibeshine/vkms-leases' ]] || {
+    echo 'The control socket or service does not match the expected UID-scoped installation.' >&2; exit 1;
+}
+dropin=/etc/systemd/system/vibeshine2-core-control@.service.d/managed-helper.conf
+existing_dropins=$(systemctl show -p DropInPaths --value "$instance")
+[[ -z $existing_dropins || $existing_dropins == "$dropin" ]] || {
+    echo 'Unexpected control service drop-ins; inspect them before installing.' >&2; exit 1;
+}
+existing_exec=$(systemctl show -p ExecStart --value "$instance")
+[[ $existing_exec == *'path=/usr/libexec/vibeshine/vibeshine-vkms-peercred ; argv[]=/usr/libexec/vibeshine/vibeshine-vkms-peercred /usr/libexec/vibeshine/vibeshine-vkms control ;'* ||
+   $existing_exec == *'path=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-peercred ; argv[]=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-peercred /usr/local/libexec/vibeshine2/vkms/vibeshine-vkms control ;'* ]] || {
+    echo 'Unexpected control service executable; inspect it before installing.' >&2; exit 1;
+}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+stage "$work" "$package_dir"
+cat >"$work/managed-helper.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-peercred /usr/local/libexec/vibeshine2/vkms/vibeshine-vkms control
+RuntimeMaxSec=infinity
+EOF
+sources=("$work/upstream/linux/packaging/vibeshine-vkms" "$work/vibeshine-vkms-peercred" "$work/managed-helper.conf")
+targets=("$helpers/vibeshine-vkms" "$helpers/vibeshine-vkms-peercred" "$dropin")
+modes=(755 755 644)
+for directory in "$helpers" "${dropin%/*}"; do
+    [[ ! -L $directory && ( ! -e $directory || ( -d $directory && $(stat -c '%u:%g:%a' "$directory") == 0:0:755 ) ) ]] || {
+        echo "Unsafe installation directory: $directory" >&2; exit 1;
+    }
+done
+for i in "${!targets[@]}"; do
+    target=${targets[$i]}
+    if [[ -e $target || -L $target ]]; then
+        [[ -f $target && ! -L $target && $(stat -c '%u:%g:%a' "$target") == "0:0:${modes[$i]}" ]] &&
+            cmp -s -- "${sources[$i]}" "$target" || {
+                echo "Refusing to overwrite unexpected file: $target" >&2; exit 1;
+            }
+    fi
+done
+created=()
+rollback() {
+    local target
+    for target in "${created[@]}"; do rm -f -- "$target"; done
+    systemctl daemon-reload || true
+}
+install -d -m 0755 -- "$helpers" "${dropin%/*}"
+for i in "${!targets[@]}"; do
+    if ! publish_owned_file "${sources[$i]}" "${targets[$i]}" "${modes[$i]}"; then rollback; exit 1; fi
+done
+if ! systemctl daemon-reload; then rollback; exit 1; fi
+echo 'Installed v2 helper. New control connections use it; no running stream or socket was restarted.'
+echo "Rollback with no v2 managed lease active: remove $dropin, $helpers/vibeshine-vkms and $helpers/vibeshine-vkms-peercred, then run systemctl daemon-reload."

@@ -1,0 +1,77 @@
+/* Amaterasu's painted controls. The solid button styles also work without masks. */
+@media (forced-colors: none) {
+  @supports (mask-image: url('/amaterasu/ink-swipe.svg')) {
+    :is(.vs-button--primary, .button--primary, .vs-button--secondary, .button--secondary):not(
+      .vs-button--icon-only
+    ) {
+      position: relative;
+      isolation: isolate;
+      background: transparent;
+      border-color: transparent;
+      color: var(--on-accent);
+      --stroke: var(--accent);
+      --stroke-hover: var(--accent-hover);
+      --brush: url('/amaterasu/ink-swipe.svg');
+    }
+
+    :is(.vs-button--secondary, .button--secondary):not(.vs-button--icon-only) {
+      --stroke: var(--ink-button);
+      --stroke-hover: var(--ink-button-hover);
+      --brush: url('/amaterasu/ink-secondary.svg');
+      color: var(--on-ink-button);
+    }
+
+    :is(.vs-button--primary, .button--primary, .vs-button--secondary, .button--secondary):not(
+        .vs-button--icon-only
+      )::before {
+      content: '';
+      position: absolute;
+      inset: -1px;
+      z-index: -1;
+      background: var(--stroke);
+      mask: var(--brush) center / 100% 100% no-repeat;
+      pointer-events: none;
+    }
+
+    :is(.vs-button--primary, .button--primary, .vs-button--secondary, .button--secondary):not(
+        .vs-button--icon-only
+      ):hover:not(:disabled) {
+      background: transparent;
+      border-color: transparent;
+      --stroke: var(--stroke-hover);
+    }
+
+    .vs-dialog__actions .vs-button--primary:not(.vs-button--icon-only)::before {
+      background: url('/amaterasu/confirmation-brush.svg') center / 100% 100% no-repeat;
+      mask: none;
+    }
+  }
+
+  .vs-dialog__panel {
+    background:
+      linear-gradient(var(--paper-glaze), var(--paper-glaze)),
+      var(--paper-image) center / 415px auto repeat,
+      var(--panel);
+  }
+
+  .vs-dialog__actions {
+    position: relative;
+    isolation: isolate;
+    padding-inline-start: 18%;
+  }
+
+  .vs-dialog__actions::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: -12px auto -20px -20px;
+    width: 22%;
+    background: url('/amaterasu/confirmation-branch.svg') left bottom / contain no-repeat;
+    pointer-events: none;
+  }
+}
+
+.vs-dialog__title {
+  font: 400 clamp(1.4rem, 2.4vw, 1.8rem) / 1.2 var(--font-brush);
+  overflow-wrap: anywhere;
+}

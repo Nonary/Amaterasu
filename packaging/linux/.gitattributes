@@ -1,0 +1,2 @@
+# Unified diff context adds one space before the original kernel source.
+*.patch whitespace=-blank-at-eol,-space-before-tab

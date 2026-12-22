@@ -1,0 +1,12 @@
+[Unit]
+Description=Amaterasu virtual display control socket
+PartOf=vibeshine2-vkms.service
+
+[Socket]
+ListenStream=/run/vibeshine/vkms-control.sock
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+RemoveOnStop=yes
+MaxConnections=16
+MaxConnectionsPerSource=4

@@ -1,0 +1,292 @@
+--- a/vibeshine_drm_uapi.h
++++ b/vibeshine_drm_uapi.h
+@@ -12,6 +12,7 @@
+ #define DRM_VIBESHINE_GET_FRAME_LEASED 0x03
+ #define DRM_VIBESHINE_GET_FRAME_COLOR 0x04
+ #define DRM_VIBESHINE_WAIT_FRAME 0x05
++#define DRM_VIBESHINE_GET_FRAME_GAMMA 0x06
+ 
+ /* GET_FRAME_COLOR is a leased export with ABI version 2. reserved_u32 is
+  * the colour interpretation below; reserved contains the 32-byte Linux
+@@ -41,6 +42,34 @@
+ #define VIBESHINE_DRM_FRAME_TIMEOUT (1U << 4)
+ #define VIBESHINE_DRM_FRAME_UNSUPPORTED_VIEWPORT (1U << 5)
+ 
++#define VIBESHINE_DRM_FRAME_GAMMA_ABI_VERSION 1
++#define VIBESHINE_DRM_FRAME_GAMMA_MAX_ENTRIES 16384
++
++/**
++ * struct vibeshine_drm_frame_gamma - read the CRTC LUT bound to a frame lease
++ * @abi_version: must be VIBESHINE_DRM_FRAME_GAMMA_ABI_VERSION
++ * @crtc_id: CRTC object ID supplied to the frame export
++ * @sequence: completed presentation sequence returned by the frame export
++ * @entries_ptr: user pointer to @capacity native struct drm_color_lut entries
++ * @capacity: number of entries available at @entries_ptr
++ * @count: zero on input; number of LUT entries copied on success
++ * @blob_id: zero on input; ID of the latched property blob on success
++ * @frame_fd: DMA-BUF descriptor returned by the matching leased frame export
++ *
++ * With no LUT, @count and @blob_id are both zero. The caller must retain an
++ * owned plane descriptor of the export through the query.
++ */
++struct vibeshine_drm_frame_gamma {
++	__u32 abi_version;
++	__u32 crtc_id;
++	__u64 sequence;
++	__u64 entries_ptr;
++	__u32 capacity;
++	__u32 count;
++	__u32 blob_id;
++	__s32 frame_fd;
++};
++
+ #define VIBESHINE_DRM_TRACE_ABI_VERSION 1
+ #define VIBESHINE_DRM_TRACE_MAX_EVENTS 64
+ #define VIBESHINE_DRM_TRACE_OVERFLOW (1U << 0)
+--- a/vkms_capture.c
++++ b/vkms_capture.c
+@@ -9,6 +9,7 @@
+ #include "vkms_capture.h"
+ #include "vkms_drv.h"
+ #include <drm/drm_drv.h>
++#include <drm/drm_property.h>
+ #include <linux/dma-buf.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/kref.h>
+@@ -17,6 +18,8 @@
+ struct vkms_capture_lease {
+ 	struct kref refs;
+ 	struct vkms_output *output;
++	u64 sequence;
++	struct drm_property_blob *gamma_lut;
+ };
+ struct vkms_capture_buffer {
+ 	struct dma_buf *backing;
+@@ -35,6 +38,9 @@
+ {
+ 	lockdep_assert_held(&output->present_lock);
+ 	lease->output = output;
++	lease->sequence = atomic64_read(&output->present_sequence);
++	if (output->present_gamma_lut)
++		lease->gamma_lut = drm_property_blob_get(output->present_gamma_lut);
+ 	drm_dev_get(output->crtc.dev);
+ }
+ 
+@@ -42,6 +48,9 @@
+ {
+ 	struct vkms_capture_lease *lease = container_of(ref, struct vkms_capture_lease, refs);
+ 	struct vkms_output *output = lease->output;
++
++	if (lease->gamma_lut)
++		drm_property_blob_put(lease->gamma_lut);
+ 	if (output) {
+ 		unsigned long flags;
+ 		struct drm_device *dev = output->crtc.dev;
+@@ -109,6 +118,22 @@
+     .unmap_dma_buf = capture_unmap,
+     .release = capture_release,
+ };
++
++struct drm_property_blob *vkms_capture_gamma_lut(struct dma_buf *buf,
++					      struct vkms_output *output, u64 sequence)
++{
++	struct vkms_capture_buffer *capture;
++
++	if (buf->ops != &capture_ops)
++		return ERR_PTR(-EACCES);
++	capture = buf->priv;
++	if (capture->lease->output != output)
++		return ERR_PTR(-EACCES);
++	if (capture->lease->sequence != sequence)
++		return ERR_PTR(-ESTALE);
++	return capture->lease->gamma_lut;
++}
++
+ struct dma_buf *vkms_capture_wrap(struct dma_buf *backing, struct vkms_capture_lease *lease)
+ {
+ 	DEFINE_DMA_BUF_EXPORT_INFO(info);
+--- a/vkms_capture.h
++++ b/vkms_capture.h
+@@ -1,7 +1,9 @@
+ /* SPDX-License-Identifier: GPL-2.0+ */
+ #ifndef VKMS_CAPTURE_H
+ #define VKMS_CAPTURE_H
++#include <linux/types.h>
+ struct dma_buf;
++struct drm_property_blob;
+ struct vkms_output;
+ struct vkms_capture_lease;
+ /* Called with present_lock held; allocation must precede taking that lock. */
+@@ -11,4 +13,6 @@
+ /* Consumes backing even on error. The exported object owns a lease reference. */
+ void vkms_capture_wait(struct vkms_output *);
+ struct dma_buf *vkms_capture_wrap(struct dma_buf *backing, struct vkms_capture_lease *);
++/* Borrowed while the caller retains the DMA-BUF reference. */
++struct drm_property_blob *vkms_capture_gamma_lut(struct dma_buf *, struct vkms_output *, u64);
+ #endif
+--- a/vkms_crtc.c
++++ b/vkms_crtc.c
+@@ -11,6 +11,7 @@
+ #include <drm/drm_managed.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
++#include <drm/drm_property.h>
+ #include <drm/drm_vblank.h>
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
+ #include <drm/drm_vblank_helper.h>
+@@ -506,13 +507,18 @@
+ void vkms_crtc_release_presented_frame(struct vkms_output *output)
+ {
+ 	struct drm_framebuffer *fb;
++	struct drm_property_blob *gamma_lut;
+ 
+ 	spin_lock_irq(&output->present_lock);
+ 	fb = output->present_fb;
+ 	output->present_fb = NULL;
++	gamma_lut = output->present_gamma_lut;
++	output->present_gamma_lut = NULL;
+ 	spin_unlock_irq(&output->present_lock);
+ 	if (fb)
+ 		drm_framebuffer_put(fb);
++	if (gamma_lut)
++		drm_property_blob_put(gamma_lut);
+ }
+ 
+ static void vkms_present_fb_cleanup(struct drm_device *dev, void *data)
+@@ -596,6 +602,7 @@
+ 	atomic_set(&vkms_out->pending_commits, 0);
+ 	vkms_out->present_timestamp_ns = 0;
+ 	vkms_out->present_fb = NULL;
++	vkms_out->present_gamma_lut = NULL;
+ 	vkms_out->present_waiters = 0;
+ 	spin_lock_init(&vkms_out->present_lock);
+ 	init_waitqueue_head(&vkms_out->capture_waitq);
+--- a/vkms_drv.c
++++ b/vkms_drv.c
+@@ -41,6 +41,7 @@
+ #include <drm/drm_print.h>
+ #include <drm/drm_prime.h>
+ #include <drm/drm_probe_helper.h>
++#include <drm/drm_property.h>
+ #include <drm/drm_gem_shmem_helper.h>
+ #include <drm/drm_vblank.h>
+ 
+@@ -118,6 +119,9 @@
+ #define DRM_IOCTL_VIBESHINE_WAIT_FRAME \
+ 	DRM_IOWR(DRM_COMMAND_BASE + DRM_VIBESHINE_WAIT_FRAME, \
+ 		 struct vibeshine_drm_wait_frame)
++#define DRM_IOCTL_VIBESHINE_GET_FRAME_GAMMA \
++	DRM_IOWR(DRM_COMMAND_BASE + DRM_VIBESHINE_GET_FRAME_GAMMA, \
++		 struct vibeshine_drm_frame_gamma)
+ 
+ static int vkms_wait_present_ioctl(struct drm_device *dev, void *data,
+ 				   struct drm_file *file_priv)
+@@ -722,6 +726,63 @@
+ }
+ #endif
+ 
++static int vkms_get_frame_gamma_ioctl(struct drm_device *dev, void *data,
++				      struct drm_file *file_priv)
++{
++	struct vibeshine_drm_frame_gamma *request = data;
++	struct drm_property_blob *lut;
++	struct dma_buf *frame;
++	struct drm_crtc *crtc;
++	size_t count;
++	int ret = 0;
++
++	static_assert(sizeof(*request) == 40);
++	if (request->abi_version != VIBESHINE_DRM_FRAME_GAMMA_ABI_VERSION ||
++	    !request->crtc_id || !request->sequence || !request->entries_ptr ||
++	    !request->capacity || request->capacity > VIBESHINE_DRM_FRAME_GAMMA_MAX_ENTRIES ||
++	    request->count || request->blob_id || request->frame_fd < 0)
++		return -EINVAL;
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	crtc = drm_crtc_find(dev, file_priv, request->crtc_id);
++	if (!crtc)
++		return -ENOENT;
++	frame = dma_buf_get(request->frame_fd);
++	if (IS_ERR(frame))
++		return PTR_ERR(frame);
++
++	/* The lease pins the exact LUT and can outlive the current KMS state.
++	 * Querying atomic properties here could wait on a modeset that needs
++	 * this lease to end before it can commit.
++	 */
++	lut = vkms_capture_gamma_lut(frame, drm_crtc_to_vkms_output(crtc), request->sequence);
++	if (IS_ERR(lut)) {
++		ret = PTR_ERR(lut);
++		goto out;
++	}
++	if (!lut)
++		goto out;
++	count = lut->length / sizeof(struct drm_color_lut);
++	if (lut->length % sizeof(struct drm_color_lut) || count < 2 ||
++	    count > VIBESHINE_DRM_FRAME_GAMMA_MAX_ENTRIES) {
++		ret = -EIO;
++		goto out;
++	}
++	if (count > request->capacity) {
++		ret = -ENOSPC;
++		goto out;
++	}
++	if (copy_to_user(u64_to_user_ptr(request->entries_ptr), lut->data, lut->length)) {
++		ret = -EFAULT;
++		goto out;
++	}
++	request->count = count;
++	request->blob_id = lut->base.id;
++out:
++	dma_buf_put(frame);
++	return ret;
++}
++
+ static const struct drm_ioctl_desc vkms_ioctls[] = {
+ 	DRM_IOCTL_DEF_DRV(VIBESHINE_GET_FRAME_COLOR, drm_invalid_op, 0),
+ 	DRM_IOCTL_DEF_DRV(VIBESHINE_GET_FRAME_LEASED, drm_invalid_op, 0),
+@@ -729,6 +790,7 @@
+ 	DRM_IOCTL_DEF_DRV(VIBESHINE_GET_FRAME, drm_invalid_op, 0),
+ 	DRM_IOCTL_DEF_DRV(VIBESHINE_GET_PRESENT_TRACE, vkms_get_present_trace_ioctl, 0),
+ 	DRM_IOCTL_DEF_DRV(VIBESHINE_WAIT_FRAME, drm_invalid_op, 0),
++	DRM_IOCTL_DEF_DRV(VIBESHINE_GET_FRAME_GAMMA, vkms_get_frame_gamma_ioctl, 0),
+ };
+ 
+ static bool vkms_commit_touches_crtc(struct drm_atomic_commit *state,
+@@ -971,6 +1033,7 @@
+ 		struct vkms_output *output;
+ 		struct drm_framebuffer *new_present_fb = NULL;
+ 		struct drm_framebuffer *old_present_fb = NULL;
++		struct drm_property_blob *old_present_gamma_lut = NULL;
+ 		struct drm_plane_state *primary_state;
+ 		struct drm_crtc_state *crtc_state;
+ 		u64 presentation_timestamp_ns;
+@@ -1000,6 +1063,9 @@
+ 				new_present_fb = NULL;
+ 			}
+ 			if (crtc_state) {
++				old_present_gamma_lut = output->present_gamma_lut;
++				output->present_gamma_lut = crtc_state->gamma_lut ?
++					drm_property_blob_get(crtc_state->gamma_lut) : NULL;
+ 				output->present_active = crtc_state->active;
+ 				output->present_flip_done = crtc_state->commit &&
+ 					completion_done(&crtc_state->commit->flip_done);
+@@ -1026,6 +1092,8 @@
+ 			atomic_dec(&output->pending_commits);
+ 		vkms_offer_next_frame(output, true);
+ 		spin_unlock_irq(&output->present_lock);
++		if (old_present_gamma_lut)
++			drm_property_blob_put(old_present_gamma_lut);
+ 		if (old_present_fb)
+ 			drm_framebuffer_put(old_present_fb);
+ 		if (new_present_fb)
+--- a/vkms_drv.h
++++ b/vkms_drv.h
+@@ -272,6 +272,7 @@
+ 	atomic_t pending_commits;
+ 	u64 present_timestamp_ns;
+ 	struct drm_framebuffer *present_fb;
++	struct drm_property_blob *present_gamma_lut;
+ 	bool present_active;
+ 	bool present_flip_done;
+ 	bool present_full_viewport;

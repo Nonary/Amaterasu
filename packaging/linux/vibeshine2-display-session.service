@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish the Plasma Wayland session to the prelogin Amaterasu host
+PartOf=graphical-session.target
+After=plasma-kwin_wayland.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/vibeshine2/publish-display-session
+RuntimeDirectory=vibeshine2-display
+RuntimeDirectoryMode=0700
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=plasma-workspace-wayland.target

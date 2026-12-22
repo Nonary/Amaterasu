@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo "Usage: build-pyrowave LEGACY_VIBESHINE_CHECKOUT BUNDLE_DIRECTORY" >&2
+    exit 2
+fi
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+vendor_revision=b8e976613424391de207a79cc8dc6685f312682f
+vendor_tree=third-party/pyrowave/pyrowave
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+git -C "$1" archive "$vendor_revision" "$vendor_tree" | tar -x -C "$work"
+source_dir=$work/$vendor_tree
+for patch in dmabuf truehdr dispatch; do
+    git -C "$source_dir" apply "$repo/crates/encode-pyrowave/native/canary-$patch.patch"
+done
+
+cmake -S "$source_dir" -B "$work/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DGRANITE_TOOLS=OFF -DGRANITE_AUDIO=OFF \
+    -DGRANITE_BULLET=OFF -DGRANITE_HIDDEN=ON
+cmake --build "$work/build" --target pyrowave-shared --parallel 10
+
+git -C "$1" show "$vendor_revision:third-party/pyrowave/VENDOR.txt" > "$work/VENDOR.txt"
+install -D -m 644 "$work/VENDOR.txt" "$2/licenses/VENDOR.txt"
+install -D -m 644 "$source_dir/LICENSE" "$2/licenses/PyroWave"
+install -D -m 644 "$source_dir/Granite/LICENSE" "$2/licenses/Granite"
+install -D -m 644 "$source_dir/Granite/third_party/volk/LICENSE.md" "$2/licenses/Volk.md"
+install -D -m 644 "$source_dir/Granite/third_party/khronos/vulkan-headers/LICENSE.md" \
+    "$2/licenses/Vulkan-Headers.md"
+install -D -m 755 "$work/build/libpyrowave-shared.so.1.0.0" "$2/libpyrowave-shared.so.1.0.0"

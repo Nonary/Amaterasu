@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+"""Publish only the desktop's Wayland socket, never its complete environment."""
+import os
+from pathlib import Path
+import stat
+import time
+import uuid
+
+
+def reconcile(source, directory, previous):
+    try:
+        info = source.lstat()
+    except FileNotFoundError:
+        info = None
+    if previous and info and os.path.samestat(previous.stat(), info):
+        return previous
+    current = directory / 'current'
+    if previous:
+        current.unlink(missing_ok=True)
+        previous.unlink(missing_ok=True)
+    if not info or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    # A hard link addresses this socket inode, not its reusable display name.
+    generation = directory / uuid.uuid4().hex
+    os.link(source, generation, follow_symlinks=False)
+    current.symlink_to(generation.name)
+    return generation
+
+
+if __name__ == '__main__':
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    source = runtime / os.environ['WAYLAND_DISPLAY']
+    directory = Path(os.environ['RUNTIME_DIRECTORY'])
+    if source.parent != runtime:
+        raise SystemExit('Expected a socket in the desktop runtime directory')
+    previous = None
+    while True:
+        previous = reconcile(source, directory, previous)
+        time.sleep(0.25)
