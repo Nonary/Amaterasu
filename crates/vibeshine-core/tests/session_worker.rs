@@ -1,6 +1,6 @@
 //! The sandbox runs this test binary's signed copy as the SDK example.
 #[cfg(target_os = "linux")]
-#[path = "../../../vibeshine_sdk/examples/session_hooks.rs"]
+#[path = "../../../sdk/host/examples/session_hooks.rs"]
 mod sample;
 
 #[cfg(target_os = "linux")]
@@ -54,7 +54,7 @@ fn main() -> Result<(), vibeshine_core::Error> {
     let config = directory.join("session.json");
     fs::write(
         &config,
-        include_bytes!("../../../vibeshine_sdk/examples/session_hooks.json"),
+        include_bytes!("../../../sdk/host/examples/session_hooks.json"),
     )?;
     let database = Database::open(&directory.join("records.db"))?;
     let network = NetworkHost::new(

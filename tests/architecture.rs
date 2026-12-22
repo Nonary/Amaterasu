@@ -54,7 +54,7 @@ fn base_plugin_apis_have_no_dependencies_and_the_host_uses_both() {
     let sdk = "vibeshine-sdk";
     for (directory, root, allowed) in [
         (".", reporting, BTreeSet::from([reporting])),
-        ("vibeshine_sdk", sdk, BTreeSet::from([sdk])),
+        ("sdk/host", sdk, BTreeSet::from([sdk])),
         (
             ".",
             "vibeshine",

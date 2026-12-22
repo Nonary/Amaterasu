@@ -23,7 +23,7 @@ mod forks;
 mod menu;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
-#[path = "../../../../vibeshine_sdk/examples/client_primary.rs"]
+#[path = "../../../../sdk/host/examples/client_primary.rs"]
 mod orchard;
 #[cfg(target_os = "linux")]
 mod primary;
@@ -35,21 +35,21 @@ pub(crate) mod probe;
 mod probe_worker;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
-#[path = "../../../../vibeshine_sdk/examples/client_menu.rs"]
+#[path = "../../../../sdk/host/examples/client_menu.rs"]
 mod slate;
 
 mod outcomes;
 mod text;
 #[allow(dead_code)]
-#[path = "../../../../vibeshine_sdk/examples/client_dialect.rs"]
+#[path = "../../../../sdk/host/examples/client_dialect.rs"]
 pub(crate) mod workshop;
 
 #[allow(dead_code)]
-#[path = "../../../../vibeshine_sdk/examples/client_text.rs"]
+#[path = "../../../../sdk/host/examples/client_text.rs"]
 mod notes;
 
 #[allow(dead_code)]
-#[path = "../../../../vibeshine_sdk/examples/client_extension.rs"]
+#[path = "../../../../sdk/host/examples/client_extension.rs"]
 mod example;
 
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
@@ -698,7 +698,7 @@ pub(super) mod signed {
         let config = dir.0.join("hooks.json");
         fs::write(
             &config,
-            include_bytes!("../../../../vibeshine_sdk/examples/client_listener.json"),
+            include_bytes!("../../../../sdk/host/examples/client_listener.json"),
         )
         .unwrap();
         let db = Database::new();
@@ -753,7 +753,7 @@ pub(super) mod signed {
         let db = Database::new();
         let start = |read_only: bool| {
             let mut graph: Value = serde_json::from_str(include_str!(
-                "../../../../vibeshine_sdk/examples/client_profiles.json"
+                "../../../../sdk/host/examples/client_profiles.json"
             ))
             .unwrap();
             if read_only {

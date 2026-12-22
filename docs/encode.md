@@ -3,7 +3,7 @@
 The built-in encoders follow the backend order and negotiated video settings in
 Vibeshine Canary revision `b8e976613424391de207a79cc8dc6685f312682f`.
 The host selects from the approved provider registry and probes the requested
-codec, format and adapter before opening a session. [Encoder SDK](../vibeshine_sdk/src/encoder.rs) · [Lifecycle rules](network-lifecycle.md#when-does-a-reason-justify-blocking)
+codec, format and adapter before opening a session. [Encoder SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder.rs) · [Lifecycle rules](network-lifecycle.md#when-does-a-reason-justify-blocking)
 
 | Platform | Built-in routes |
 | --- | --- |

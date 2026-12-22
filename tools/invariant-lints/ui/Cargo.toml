@@ -12,7 +12,7 @@ test = true
 
 [dependencies]
 vibeshine = { path = "../../.." }
-vibeshine-sdk = { path = "../../../vibeshine_sdk" }
+vibeshine-sdk = { path = "../../../sdk/host" }
 vibeshine-network-reporting = { path = "../../../crates/network-reporting" }
 
 [lints.rust]

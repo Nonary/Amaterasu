@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT / "vibeshine_sdk"
+SDK = ROOT / "sdk/host"
 EXAMPLES = {
     "client_extension": "VIBESHINE_TEST_CLIENT_WORKER",
     "client_menu": "VIBESHINE_TEST_CLIENT_MENU",

@@ -1,10 +1,19 @@
 # Amaterasu
 
-Amaterasu is a Rust streaming host for Moonlight. It includes a governed network adapter for plugins using the separately versioned [Vibeshine SDK](vibeshine_sdk/README.md).
+Amaterasu is a Rust streaming host for Moonlight. It includes a governed network adapter for plugins using the separately versioned [Vibeshine SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md).
 
 PyroWave clients can [negotiate their existing wire format](docs/stream-compatibility.md) directly with the host. No Vibeshine SDK, M7 component or common-c patch is required.
 
 Amaterasu was previously called Vibeshine 3.0. Existing installations keep their service names, state directories and plugin identifiers. Custom host names are preserved.
+
+## Get the source
+
+```sh
+git clone --recurse-submodules https://github.com/Nonary/Amaterasu.git
+cd Amaterasu
+```
+
+After pulling changes in an existing checkout, run `git submodule update --init --recursive` to load the [Streaming SDK](https://github.com/Nonary/Streaming-SDK) revision pinned by this repository.
 
 ## Launch the web console
 
@@ -38,13 +47,13 @@ After pairing, refresh the Moonlight app list. **Remote Input** sends controls w
 
 On Linux, **Plugins → Virtual Screen capture** selects a leased output from the required Vibeshine DRM driver. Settings apply when the next capture layer opens. To exercise acquisition from a presenting display, run `vibeshine-core capture-check DATABASE` as the account holding its lease. The command reports the first fresh frame's dimensions, format and presentation timestamp. [Driver installation and capture check](docs/linux-vkms.md)
 
-Embedded sessions start the built-in provider with `pairing.virtual_screen().start(&video, observer_config, configure_hooks)`. The video provider consumes the SDK's owned Linux DMA-BUF frame, including its native format, modifier, per-plane layout and acquire fences. Keep the plane descriptors and any GPU imports alive through completion of the GPU read, then release them so the next presentation can proceed. Source selection covers the entire leased connector. The optional Virtual Screen management plugin prepares and retires the connector through that graphical session. [Virtual Screen session adapter](crates/vibeshine-core/src/capture.rs) · [SDK frame contract](vibeshine_sdk/src/stream/dmabuf.rs)
+Embedded sessions start the built-in provider with `pairing.virtual_screen().start(&video, observer_config, configure_hooks)`. The video provider consumes the SDK's owned Linux DMA-BUF frame, including its native format, modifier, per-plane layout and acquire fences. Keep the plane descriptors and any GPU imports alive through completion of the GPU read, then release them so the next presentation can proceed. Source selection covers the entire leased connector. The optional Virtual Screen management plugin prepares and retires the connector through that graphical session. [Virtual Screen session adapter](crates/vibeshine-core/src/capture.rs) · [SDK frame contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream/dmabuf.rs)
 
-An embedded session can start each layer independently. Pass a factory to `InputLayer::start` and `VideoLayer::start`, then pass the capture factory and a reference to the video layer to `CaptureLayer::start`. Each factory opens its backend on the thread that processes operations and releases the backend. The SDK's `InputProvider`, `CaptureProvider` and `VideoProvider` traits are the in-process adapter contracts. The capture and video providers agree on an owned frame type, which can carry a native surface and its synchronization metadata. [SDK provider contracts](vibeshine_sdk/src/stream.rs)
+An embedded session can start each layer independently. Pass a factory to `InputLayer::start` and `VideoLayer::start`, then pass the capture factory and a reference to the video layer to `CaptureLayer::start`. Each factory opens its backend on the thread that processes operations and releases the backend. The SDK's `InputProvider`, `CaptureProvider` and `VideoProvider` traits are the in-process adapter contracts. The capture and video providers agree on an owned frame type, which can carry a native surface and its synchronization metadata. [SDK provider contracts](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream.rs)
 
 Submit control events with `input.submit(event)` and request frames at the session cadence with `capture.request_frame()`. Both return a completion receipt. A full input queue returns `Busy` before accepting the event, so the caller can retain it and retry in order. Capture can acquire the next frame while video encodes the previous one. Their handoff moves the frame directly between workers, and a busy encoder bounds how far capture can run ahead. A provider error returns to the session owner with its original cause for fallback assessment. [Host layer API](src/stream_layers.rs) · [Threading and recovery tests](tests/stream_layers.rs)
 
-Plugins can wrap individual input, capture and encode calls. Build a `CaptureHooks` stack in the capture factory and return `hooks.wrap(provider)`. For example, an outer hook can draw the cursor on whichever frame an inner capture plugin supplies. Each hook can call the next handler once, change the result, or supply a replacement frame. The same API accepts owned native surfaces. [Capture composition example](vibeshine_sdk/src/hooks.rs)
+Plugins can wrap individual input, capture and encode calls. Build a `CaptureHooks` stack in the capture factory and return `hooks.wrap(provider)`. For example, an outer hook can draw the cursor on whichever frame an inner capture plugin supplies. Each hook can call the next handler once, change the result, or supply a replacement frame. The same API accepts owned native surfaces. [Capture composition example](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/hooks.rs)
 
 For optional background work, pass the scoped logger and factory to the layer's `start_with_context` constructor. Use `ctx.spawn_helper` for a bounded FIFO mailbox and `ctx.defer_cleanup` to register release actions during acquisition. The host cancels helpers on stop and supervises cleanup on the original provider thread. [Provider cleanup cycle](docs/network-lifecycle.md#provider-cleanup-cycle)
 
@@ -79,15 +88,15 @@ The backend guide lists supported routes, build dependencies, and hardware quali
 
 On Linux, run `vibeshine-core encode-check DATABASE` against the configured Virtual Screen while it is presenting and leased to the core account. Add `--hooks CONFIG` to run the configured capture observers or `--provider CONFIG` to try an approved signed encoder. On any supported build, `vibeshine-core encode-check DATABASE --synthetic` exercises the same encoder session with a deterministic CPU frame. The command defaults to H.264. Select HEVC, AV1 or PyroWave with `--codec`, and use `--output FILE` to save the coded bytes for an independent decoder. The command reports the selected backend, geometry, keyframe and timing. [Signed encoder configuration](docs/plugin-interfaces.md#run-a-signed-linux-encoder)
 
-An embedding session can register an approved encoder through `vibeshine::encoder::EncoderRegistry` and add the built-ins with `vibeshine_core::encoder::register_builtin`. Call `pairing.encoder().start(&registry, negotiated_config, &mut request)` with the trusted request target. The module reads the committed encoder selection, adapter and tuning when opening. When the stream becomes active, call `encoder.activate(session)` with its managed session target. On Linux, `pairing.virtual_screen().start_encoder(&encoder, observers, configure_hooks)` hands owned DMA-BUF leases to the selected encoder. [Encoder SDK](vibeshine_sdk/src/encoder.rs) · [Fallback and enforcement rules](docs/network-lifecycle.md#when-does-a-reason-justify-blocking)
+An embedding session can register an approved encoder through `vibeshine::encoder::EncoderRegistry` and add the built-ins with `vibeshine_core::encoder::register_builtin`. Call `pairing.encoder().start(&registry, negotiated_config, &mut request)` with the trusted request target. The module reads the committed encoder selection, adapter and tuning when opening. When the stream becomes active, call `encoder.activate(session)` with its managed session target. On Linux, `pairing.virtual_screen().start_encoder(&encoder, observers, configure_hooks)` hands owned DMA-BUF leases to the selected encoder. [Encoder SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder.rs) · [Fallback and enforcement rules](docs/network-lifecycle.md#when-does-a-reason-justify-blocking)
 
 ## Plugin-provided SDK functions
 
 [Client protocols](docs/client-extensions.md) can supply pairing and launch links, device and application settings, paired APIs and negotiated stream controls. The [fork capability review](docs/client-forks.md) separates tested effects from routes that still need platform services.
 
-[Extend a Moonlight session](docs/session-hooks.md) with a signed Linux worker or a trusted Rust plugin. Observe application and transport changes, recommend an encoder or controller profile, and install native capture, encoder, input, feedback and audio hooks. The [controller profile](vibeshine_sdk/examples/session_hooks.rs) and [configuration](vibeshine_sdk/examples/session_hooks.json) are a starting point.
+[Extend a Moonlight session](docs/session-hooks.md) with a signed Linux worker or a trusted Rust plugin. Observe application and transport changes, recommend an encoder or controller profile, and install native capture, encoder, input, feedback and audio hooks. The [controller profile](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs) and [configuration](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.json) are a starting point.
 
-Signed native plugins can publish versioned interfaces and call other providers through typed Rust client crates. The Linux host routes calls over private worker channels and checks each operation against the caller's session grants. [Run signed providers and consumers](docs/plugin-interfaces.md) · [Write a plugin interface](vibeshine_sdk/README.md#publish-functions-other-plugins-can-call)
+Signed native plugins can publish versioned interfaces and call other providers through typed Rust client crates. The Linux host routes calls over private worker channels and checks each operation against the caller's session grants. [Run signed providers and consumers](docs/plugin-interfaces.md) · [Write a plugin interface](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#publish-functions-other-plugins-can-call)
 
 ## Plugin state
 
@@ -128,7 +137,7 @@ The component-facing `vibeshine-network-reporting` crate has a report-only API a
 
 ### Plugin network grants
 
-This source tree includes the [Vibeshine SDK](vibeshine_sdk/README.md) at revision `3a641ee76c890552a8f7a7937b0bf5f853803179`. It builds as a separate Cargo workspace. No submodule initialization is needed.
+The host uses the Rust package in `sdk/host`. Its Cargo name remains `vibeshine-sdk` so existing plugins can keep their imports.
 
 The trusted loader provisions one capability per plugin with `NetworkHost::plugin_network` and hands it out as a `vibeshine_sdk::network::Network` trait object.
 

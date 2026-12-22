@@ -6,7 +6,7 @@ A new signed release under the same key and ID sees the same records. Two module
 
 ## Write a worker
 
-Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](../vibeshine_sdk/examples/state_worker.rs)
+Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/state_worker.rs)
 
 ```rust
 use vibeshine_sdk::state::{JsonState, StateError, worker::WorkerState};
@@ -28,11 +28,11 @@ The host's application catalog is separate from worker state. Core stores ordere
 
 A serving worker uses stdio for its primary interface. On a configured Linux provider or layer, `"access": {"private_state": true}` grants its own ordinary store through `vibeshine_sdk::state::worker::private()?`. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
 
-Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](../vibeshine_sdk/examples/session_hooks.rs)
+Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs)
 
 ## Publish plugin settings
 
-The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](../vibeshine_sdk/tools/settings-vue/README.md)
+The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/main/host/tools/settings-vue/README.md)
 
 Use `Schema::from_fields` for a simple form in declaration order. The [controller example](session-hooks.md) reads edited values on the next launch or resume. A custom declaration supplies typed fields, bounds, defaults, and a component tree of groups, text, and field bindings. The console renders these through its own Vue components. Use the protected state SDK for credentials. A settings registration and edits survive worker and console restart when their host commands use the same SQLite database. The signed publisher and module ID determine the scope, and `purge` removes that scope's settings along with its ordinary records.
 
@@ -46,9 +46,9 @@ Build the host broker and the example from the host checkout. In the commands be
 
 ```sh
 cargo build --locked -p vibeshine-module-state
-cargo build --locked --manifest-path vibeshine_sdk/Cargo.toml --features worker --example state_worker
+cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example state_worker
 broker=target/debug/vibeshine-module-state
-worker=vibeshine_sdk/target/debug/examples/state_worker
+worker=sdk/host/target/debug/examples/state_worker
 ```
 
 On the publisher machine, use the publisher’s existing Ed25519 key. For a new development identity, create one in a private directory with `openssl genpkey -algorithm ED25519 -out publisher.key`.

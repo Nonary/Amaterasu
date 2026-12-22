@@ -67,7 +67,7 @@ def main():
     env.setdefault("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
 
     if not args.dylint_only:
-        for manifest in (ROOT / "Cargo.toml", ROOT / "vibeshine_sdk/Cargo.toml"):
+        for manifest in (ROOT / "Cargo.toml", ROOT / "sdk/host/Cargo.toml"):
             checked(cargo + ["clippy", "--manifest-path", manifest, "--workspace",
                              "--all-targets", "--all-features", "--locked", "--", "-D", "warnings"], env)
 
@@ -82,7 +82,7 @@ def main():
     lint_env = env.copy()
     lint_env["DYLINT_RUSTFLAGS"] = env.get("DYLINT_RUSTFLAGS", "") + " -D vibeshine_feature_without_warning -D vibeshine_unresolved_critical_propagation -D unfulfilled_lint_expectations -W vibeshine_critical_failure"
     dylint = cargo + ["dylint", "--path", LIBRARY, "--fail-on-no-libraries"]
-    for manifest in (ROOT / "Cargo.toml", ROOT / "vibeshine_sdk/Cargo.toml"):
+    for manifest in (ROOT / "Cargo.toml", ROOT / "sdk/host/Cargo.toml"):
         checked(dylint + ["--manifest-path", manifest, "--", "--workspace",
                           "--all-targets", "--all-features", "--locked"], lint_env)
 
