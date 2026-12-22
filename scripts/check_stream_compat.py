@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -44,7 +45,7 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
         extra.extend(["-DCHECK_FOUNDATION", "-I", foundation_src,
                       foundation_src / "PyrowaveProtocol.c"])
     subprocess.run(
-        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", source / "include",
+        ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", HOST / "sdk/client/include",
          "crates/vibeshine-core/tests/stream_compat_oracle.c", library(source), *extra,
          "-lm", "-ldl", "-lpthread", "-o", oracle],
         cwd=HOST, check=True,
@@ -74,8 +75,10 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
             env[f"VIBESHINE_TEST_MOONLIGHT_{codec}"] = str(path)
             name = "video" if codec == "H264" else codec.lower()
             tests.append(f"moonlight_recovers_a_lost_{name}_datagram_and_decoder_reconstructs_the_picture")
+    helper = shutil.which("codex-project-build")
+    cargo = [helper, "cargo"] if helper else ["cargo"]
     run = subprocess.run(
-        ["codex-project-build", "cargo", "test", "--offline", "--locked", "-p",
+        [*cargo, "test", "--offline", "--locked", "-p",
          "vibeshine-core", "--lib", "--", "--include-ignored", *tests],
         env=env, cwd=HOST, text=True, stdout=subprocess.PIPE,
     )
@@ -88,7 +91,10 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", type=Path, default=HOST.parent / "moonlight-7/client/streaming")
+    client = HOST.parent / "Tsuki"
+    if not client.is_dir() and (HOST.parent / "moonlight-7").is_dir():
+        client = HOST.parent / "moonlight-7"
+    parser.add_argument("--library", type=Path, default=client / "client/streaming")
     parser.add_argument("--standard", action="store_true", help="also verify H.264, HEVC and AV1 via FFmpeg")
     parser.add_argument("--pyrowave-dir", type=Path, help="M7 native build with fixture and libm7pyro.a for reference pixel checks")
     parser.add_argument("--foundation-src", type=Path, help="also parse V3 packets with the Foundation client's unmodified PyrowaveProtocol.c")

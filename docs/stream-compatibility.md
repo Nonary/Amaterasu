@@ -20,7 +20,7 @@ Two clients can send the same unmarked format 3 request while expecting differen
 
 ## Verify locally on Linux
 
-With the host and M7 checkouts side by side, run `python3 scripts/check_stream_compat.py --standard`. The [test receiver](../crates/vibeshine-core/tests/stream_compat_oracle.c) exercises M7's negotiation and reassembly against V3. It checks native bytes, legacy packets, record loss, capture timing and PYRF repair. The standard checks decode H.264, HEVC and AV1 with FFmpeg after dropping a packet.
+With recursive clones of Amaterasu and Tsuki side by side, run `python3 scripts/check_stream_compat.py --standard`. The test compiles against Amaterasu’s pinned `sdk/client/include/stream_compat.h` and links Tsuki’s receiver library. The [test receiver](../crates/vibeshine-core/tests/stream_compat_oracle.c) exercises M7's negotiation and reassembly against V3. It checks native bytes, legacy packets, record loss, capture timing and PYRF repair. The standard checks decode H.264, HEVC and AV1 with FFmpeg after dropping a packet.
 
 The following independent checks are optional. Their source trees and binaries are test inputs only.
 
