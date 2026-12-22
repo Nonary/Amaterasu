@@ -1,5 +1,9 @@
 # Plugin package updates
 
+For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
+For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input-devices` and restart when sessions are idle.
+The console controls below apply to registered worker packages.
+
 Open **Plugins → Package updates**. If there are no sources, expand **Set up updates** for an example you can adapt on the host. Once a source is connected, choose **Check for updates** to compare the installed and published versions.
 
 - **Download only** saves one verified package for later. **Download all** prepares all available updates without installing them or changing the automatic schedule. Choose **Install** or **Install all** when ready.

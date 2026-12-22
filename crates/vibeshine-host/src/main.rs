@@ -113,6 +113,13 @@ fn desktop_grants(
 
 fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [command, action] if command == "modules" && action == "list") {
+        streaming_updates::describe(&streaming_input::HOST);
+        if let Some(module) = vibeshine_core::encoder_module() {
+            streaming_updates::describe(&module);
+        }
+        return Ok(());
+    }
     if let [command, action, id] = args.as_slice()
         && command == "modules"
         && id == streaming_input::HOST.id
@@ -127,7 +134,7 @@ fn main() -> Result<(), Error> {
         return streaming_updates::command(&module, action);
     }
     if args.first().is_some_and(|command| command == "modules") {
-        return Err("usage: modules status|check|update|rollback host.input|host.encode".into());
+        return Err("usage: modules list | modules status|check|update|rollback ID".into());
     }
     if matches!(args.as_slice(), [command, action] if command == "drivers" && action == "check") {
         let drivers = vibeshine_core::drivers::inventory();

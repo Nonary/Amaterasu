@@ -1160,6 +1160,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-layers"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-sdk",
+]
+
+[[package]]
 name = "streaming-updates"
 version = "0.1.0"
 dependencies = [
@@ -1414,7 +1421,6 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
- "streaming-input",
  "subtle",
  "vibeshine",
  "vibeshine-apollo",
@@ -1423,6 +1429,7 @@ dependencies = [
  "vibeshine-display-engine",
  "vibeshine-encode",
  "vibeshine-encode-pyrowave",
+ "vibeshine-input-devices",
  "vibeshine-module-state",
  "vibeshine-network-reporting",
  "vibeshine-remote-sessions",
@@ -1508,6 +1515,18 @@ dependencies = [
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "zeroize",
+]
+
+[[package]]
+name = "vibeshine-input-devices"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "streaming-input",
+ "streaming-layers",
+ "vibeshine-sdk",
+ "windows",
 ]
 
 [[package]]

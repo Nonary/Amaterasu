@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }
+vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices" }
 vibeshine = { path = "../.." }
 vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["updates"] }
 vibeshine-module-state = { path = "../module-state" }
@@ -52,6 +52,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 vibeshine-encode-pyrowave = { path = "../../sdk/modules/host/encode-pyrowave" }
 
 [dev-dependencies]
+vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices", features = ["test-devices"] }
 vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions" }
 vibeshine-desktop-clipboard = { path = "../../sdk/modules/host/desktop-clipboard" }
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }

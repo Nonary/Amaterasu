@@ -6,7 +6,7 @@ PyroWave clients can [negotiate their existing wire format](docs/stream-compatib
 
 Amaterasu was previously called Vibeshine 3.0. Existing installations keep their service names, state directories and plugin identifiers. Custom host names are preserved.
 
-Update keyboard mapping or the Linux FFmpeg encoder independently with the [module guide](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
+Run `vibeshine-core modules list` to see independently updatable components. The [SDK module guide](https://github.com/Nonary/Streaming-SDK/tree/main/modules) covers signing, rollback and building the modular Linux host with `sdk/modules/distribution.py`.
 
 ## Get the source
 
