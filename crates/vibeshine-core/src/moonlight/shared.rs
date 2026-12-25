@@ -40,6 +40,32 @@ impl Channel {
     }
 }
 
+const MAX_ADDITIONAL: usize = 3;
+
+// Keep ordinary viewers within a predictable firewall range on a fixed
+// listener. Binding, rather than channel count, handles out-of-order exits.
+fn additional_sockets(ip: IpAddr, primary: [u16; 3], logger: &Logger) -> io::Result<Sockets> {
+    let [audio, video, control] = primary;
+    if video != 0 && video.checked_add(1) == Some(control) && video.checked_add(2) == Some(audio) {
+        for index in 1..=MAX_ADDITIONAL as u16 {
+            let offset = 3 * index;
+            let Some(next) = audio.checked_add(offset) else {
+                break;
+            };
+            match Sockets::bind(ip, [next, video + offset, control + offset]) {
+                Ok(sockets) => return Ok(sockets),
+                Err(_) => continue,
+            }
+        }
+        let _ = logger.log_warning(
+            "Additional Moonlight media ports unavailable",
+            "No complete port group adjacent to the primary stream could be bound",
+            "The host tries dynamic UDP ports which may require separate firewall access",
+        );
+    }
+    Sockets::bind(ip, [0; 3])
+}
+
 impl Sessions {
     pub(super) fn channels(&self) -> Vec<Arc<Channel>> {
         let mut channels = vec![self.primary.clone()];
@@ -168,7 +194,6 @@ impl Sessions {
             return Ok(self.primary.clone());
         }
         // Bound provider and socket use even if admitted clients never PLAY.
-        const MAX_ADDITIONAL: usize = 3;
         if channels.len()
             >= MAX_ADDITIONAL + usize::from(vibeshine_sdk::session::screens::MAX_SCREENS)
             || ordinary >= MAX_ADDITIONAL && !matches!(role, Some(remote::Role::Monitor(_)))
@@ -182,7 +207,12 @@ impl Sessions {
             "Independent Moonlight media ports",
             "The host could not reserve separate sockets for this client",
             || -> io::Result<_> {
-                let sockets = Arc::new(Sockets::bind(self.bind.ip(), [0; 3])?);
+                let ports = if matches!(role, Some(remote::Role::Monitor(_))) {
+                    [0; 3]
+                } else {
+                    self.primary.ports
+                };
+                let sockets = Arc::new(additional_sockets(self.bind.ip(), ports, &self.logger)?);
                 let ports = sockets.ports()?;
                 Ok(Arc::new(Channel::new(sockets, ports, self.logger.clone())))
             },
@@ -196,4 +226,31 @@ impl Sessions {
             .unwrap_or_else(|e| e.into_inner())
             .push(channel);
     }
+}
+
+#[test]
+fn additional_media_groups_skip_busy_ports_and_reuse_released_groups() {
+    let ip = IpAddr::from([127, 0, 0, 1]);
+    let logger = Logger::stderr("additional media");
+    // Find four complete groups on loopback without relying on a fixed port.
+    let base = (21000..31000)
+        .step_by(12)
+        .find(|base| {
+            (0..12)
+                .map(|offset| std::net::UdpSocket::bind((ip, base + offset)))
+                .collect::<io::Result<Vec<_>>>()
+                .is_ok()
+        })
+        .unwrap();
+    let group = |n: u16| [base + n * 3 + 2, base + n * 3, base + n * 3 + 1];
+    let primary = Sockets::bind(ip, group(0)).unwrap();
+    let open = || additional_sockets(ip, primary.ports().unwrap(), &logger).unwrap();
+    let first = open();
+    let second = open();
+    let third = open();
+    assert_eq!(first.ports().unwrap(), group(1));
+    assert_eq!(second.ports().unwrap(), group(2));
+    assert_eq!(third.ports().unwrap(), group(3));
+    drop(second);
+    assert_eq!(open().ports().unwrap(), group(2));
 }

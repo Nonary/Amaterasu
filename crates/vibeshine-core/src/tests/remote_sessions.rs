@@ -1637,3 +1637,35 @@ fn live_private_connector() {
     });
     eprintln!("Disconnect Monitor released {target}");
 }
+
+#[test]
+fn ordinary_resume_joins_a_live_desktop_without_displacing_its_owner() {
+    let db = Database::new();
+    let (s, owner, viewer) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    start(&s, &owner, 1);
+    let resume = format!("/resume?appid=1&mode=1920x1080x120&{KEYS}");
+    refused(
+        &s,
+        &get(&s, &viewer, &resume),
+        ReasonCode::StreamCapacityExhausted,
+    );
+    let primary = sessions.connect_fixture();
+    refused(
+        &s,
+        &get(&s, &owner, &resume),
+        ReasonCode::StreamCapacityExhausted,
+    );
+    for uri in [resume, format!("/resume?{KEYS}")] {
+        let reply = get(&s, &viewer, &uri);
+        assert_eq!(field(&reply, "resume"), "1", "{reply}");
+        assert!(field(&reply, "sessionUrl0").starts_with("rtspenc://"));
+        let guest = sessions.connect_fixture();
+        assert!(guest.reused_display);
+        assert!(sessions.connected(&viewer.cert).unwrap().source.is_some());
+        guest.pause();
+        assert!(sessions.connected(&owner.cert).unwrap().source.is_none());
+    }
+    primary.pause();
+    assert_eq!(sessions.current_app(), Some(1));
+}

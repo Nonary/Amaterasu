@@ -215,10 +215,11 @@ impl Sessions {
             && !independent_input
             && !input_only
             && (wire_resume || resume_tile || matching_launch);
-        let joining =
-            (profile.selection.allow_viewers || resume_tile || !profile.active && matching_launch)
-                && resume
-                && slot.is_some();
+        // Stock Moonlight sends /resume for a running app even on a
+        // second device. It joins the same way as selecting the app tile.
+        let joining = resume
+            && slot.is_some()
+            && (!profile.active || profile.selection.allow_viewers || resume_tile);
         // A requested spectator must resolve to this live target before
         // cancellation, replacement, monitor or launch work can begin.
         if profile.view_only()
@@ -536,6 +537,7 @@ impl Sessions {
         ))?;
         // A shared capture retains its own original mode and display.
         if !monitor
+            && (!joining || profile.active)
             && !resume_tile
             && !matching_launch
             && !profile.selection.resize_stream
