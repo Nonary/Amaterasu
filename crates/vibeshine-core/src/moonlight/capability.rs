@@ -313,6 +313,20 @@ fn probe_requests() -> [(u32, Chroma, BitDepth, &'static [ColorSpace]); 4] {
     ]
 }
 
+// Match the actual Windows capture texture. An SDR BGRA probe alone
+// cannot establish that shared scRGB input can be converted to PQ.
+#[cfg(any(windows, test))]
+fn windows_probe_input(color: ColorSpace) -> FrameKind {
+    use vibeshine_sdk::encoder::{NativeFormat, PixelFormat};
+    FrameKind::Native(NativeFormat::D3d11Texture(
+        if color == ColorSpace::Bt2020Pq {
+            PixelFormat::Rgba16Float
+        } else {
+            PixelFormat::Bgra8
+        },
+    ))
+}
+
 fn probe_config(
     key: &ProbeKey,
     chroma: Chroma,
@@ -331,9 +345,7 @@ fn probe_config(
         #[cfg(target_os = "linux")]
         FrameKind::DmaBuf,
         #[cfg(windows)]
-        FrameKind::Native(vibeshine_sdk::encoder::NativeFormat::D3d11Texture(
-            vibeshine_sdk::encoder::PixelFormat::Bgra8,
-        )),
+        windows_probe_input(color),
     );
     config.adapter = key.adapter.clone();
     config.chroma = chroma;
@@ -358,11 +370,7 @@ fn probe_profiles(
     mut run: impl FnMut(&EncoderConfig, &mut dyn FnMut(bool)),
 ) {
     let mut profiles = 0;
-    let mut requests = probe_requests()
-        .into_iter()
-        // Windows desktop capture currently qualifies 8-bit SDR only.
-        .filter(|(_, _, depth, _)| !cfg!(windows) || *depth == BitDepth::Eight)
-        .peekable();
+    let mut requests = probe_requests().into_iter().peekable();
     while let Some((bit, chroma, depth, colors)) = requests.next() {
         let last_profile = requests.peek().is_none();
         for (index, &color) in colors.iter().enumerate() {
@@ -410,7 +418,7 @@ fn probe(key: &ProbeKey, logger: &Logger, publish: impl FnMut(Progress)) {
     });
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -418,6 +426,9 @@ mod tests {
         ProbeKey {
             library: "/trusted/pyrowave.so".into(),
             adapter: Some("/dev/dri/renderD128".into()),
+            #[cfg(windows)]
+            source: "test-monitor".into(),
+            #[cfg(target_os = "linux")]
             source: vibeshine_virtual_screen::VirtualScreenSource {
                 card: Some(2),
                 connector: 1,
@@ -521,6 +532,19 @@ mod tests {
     }
 
     #[test]
+    fn windows_probe_uses_desktop_capture_formats() {
+        use vibeshine_sdk::encoder::{NativeFormat::D3d11Texture, PixelFormat};
+        assert_eq!(
+            windows_probe_input(ColorSpace::Bt709),
+            FrameKind::Native(D3d11Texture(PixelFormat::Bgra8))
+        );
+        assert_eq!(
+            windows_probe_input(ColorSpace::Bt2020Pq),
+            FrameKind::Native(D3d11Texture(PixelFormat::Rgba16Float))
+        );
+    }
+
+    #[test]
     fn ten_bit_profiles_probe_sdr_and_pq_for_each_chroma() {
         let key = key();
         let requests = probe_requests();
@@ -544,7 +568,10 @@ mod tests {
             for &color in colors {
                 let config = probe_config(&key, chroma, depth, color);
                 assert_eq!(config.codec, Codec::PyroWave);
+                #[cfg(target_os = "linux")]
                 assert_eq!(config.input, FrameKind::DmaBuf);
+                #[cfg(windows)]
+                assert_eq!(config.input, windows_probe_input(color));
                 assert_eq!(config.adapter, key.adapter);
                 assert_eq!(
                     (config.chroma, config.bit_depth, config.color.space),

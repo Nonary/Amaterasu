@@ -1605,7 +1605,7 @@ fn stream(
                             capture_pending = Some(receipt);
                             #[cfg(windows)]
                             {
-                                next_capture = now + cadence;
+                                next_capture = next_capture_deadline(next_capture, now, cadence);
                             }
                         }
                         Err(LayerError::Busy(_)) => {}
@@ -1646,12 +1646,25 @@ fn stream(
                     capture_retry = Instant::now() + ROUTE_RETRY;
                 }
             }
-            let delay = video_output.wait_duration(Instant::now());
+            let instant = Instant::now();
+            let delay = video_output.wait_duration(instant);
+            #[cfg(windows)]
+            let delay = if capture.is_some() && capture_pending.is_none() && first.is_none() {
+                delay.min(next_capture.saturating_duration_since(instant))
+            } else {
+                delay
+            };
             if delay.is_zero() {
                 thread::yield_now();
             } else {
+                // On Windows park_timeout rounds short waits up to a scheduler
+                // tick. A single tick can exceed an entire 120 Hz frame, and
+                // there can be many send deadlines per picture. Use Rust's
+                // waitable timer sleep, bounded by the 1 ms media poll period.
+                #[cfg(windows)]
+                thread::sleep(delay);
                 // Capture and encode completions wake the loop immediately.
-                // The timeout still services packet, audio and control work.
+                #[cfg(target_os = "linux")]
                 thread::park_timeout(delay);
             }
         }
@@ -2157,6 +2170,14 @@ const PYROWAVE_MAX_DUE_GROUPS: u32 = 2;
 // Brief stalls can be retried without queueing another picture's worth of latency.
 const PYROWAVE_SEND_RETRY_BUDGET: Duration = Duration::from_millis(1);
 const MEDIA_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Preserve the negotiated cadence across late wakes without replaying
+/// old capture requests when the display or encoder stalls.
+#[cfg(any(windows, test))]
+fn next_capture_deadline(due: Instant, now: Instant, cadence: Duration) -> Instant {
+    let next = due + cadence;
+    if next > now { next } else { now + cadence }
+}
 
 #[cfg(target_os = "linux")]
 fn set_pacing_timer_slack() -> rustix::io::Result<()> {
@@ -3444,6 +3465,26 @@ fn reconnect_discards_queued_datagrams_on_all_media_sockets() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_capture_deadline_keeps_phase_and_skips_stale_requests() {
+        let start = Instant::now();
+        let period = Duration::from_nanos(8_333_333);
+        let mut due = start;
+        for i in 1..=120 {
+            let now = due + Duration::from_micros(450);
+            due = next_capture_deadline(due, now, period);
+            assert_eq!(due, start + period * i);
+        }
+        let stalled = due + period * 10;
+        assert_eq!(
+            next_capture_deadline(due, stalled, period),
+            stalled + period
+        );
+        assert_eq!(
+            next_capture_deadline(due, due + period, period),
+            due + period * 2
+        );
+    }
     use super::*;
     use std::num::NonZeroUsize;
     use std::sync::Arc;
