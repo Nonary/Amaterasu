@@ -140,6 +140,27 @@ fn fixed<const N: usize>(hex: &str) -> Result<[u8; N], Failure> {
     bytes(hex)?.try_into().map_err(|_| Failure::Invalid)
 }
 
+#[cfg(target_os = "linux")]
+impl Pairing {
+    /// Register trusted alternatives and decorators for the Linux capture
+    /// worker before sharing Pairing. The host still owns session selection,
+    /// output leases and the existing signed observers. Each provider must
+    /// return frames compatible with the negotiated session.
+    pub fn with_capture_plugins(
+        mut self,
+        configure: impl FnOnce(
+            &mut crate::capture::CapturePluginsBuilder,
+        ) -> Result<(), vibeshine_sdk::settings::Error>,
+    ) -> Result<Self, Error> {
+        let mut builder = self
+            .plugin_manager()
+            .operation_for("capture.acquire", "Capture provider");
+        configure(&mut builder)?;
+        self.virtual_screen.set_acquisition(builder.register()?);
+        Ok(self)
+    }
+}
+
 impl Pairing {
     /// Open paired devices and the administrator-protected host identity.
     /// The callback should deliver the ticket promptly to a trusted operator interface.

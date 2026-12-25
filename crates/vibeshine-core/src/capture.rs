@@ -11,8 +11,18 @@ use std::{
 };
 use vibeshine::encoder::EncoderVideo;
 use vibeshine::stream_layers::{CaptureLayer, LayerError, VideoLayer};
-use vibeshine_module_state::PluginSettings;
+pub use vibeshine_display_engine::capture::{
+    FrameColor, FramePlane, VirtualFrame, VirtualScreenSource,
+};
+use vibeshine_display_engine::capture::{
+    VirtualScreenCapture,
+    settings::{MODULE_ID, driver_dependency, schema, selected_source},
+};
 use vibeshine_module_state::interfaces::CaptureDiagnostics;
+use vibeshine_module_state::{
+    PluginSettings,
+    operation::{Builder, Operation},
+};
 use vibeshine_sdk::{
     encoder::{AccessUnit, EncoderFrame},
     lifecycle::ProviderContext,
@@ -20,11 +30,10 @@ use vibeshine_sdk::{
     settings::Reader,
     stream::{CaptureHooks, CaptureProvider, ProviderResult, VideoProvider},
 };
-pub use vibeshine_display_engine::capture::{FrameColor, FramePlane, VirtualFrame, VirtualScreenSource};
-use vibeshine_display_engine::capture::{
-    VirtualScreenCapture,
-    settings::{MODULE_ID, driver_dependency, schema, selected_source},
-};
+
+/// Plugins receive the host's pinned source when their factory opens.
+pub type CapturePluginsBuilder = Builder<(), Option<VirtualFrame>, VirtualScreenSource>;
+type Acquisition = Operation<(), Option<VirtualFrame>, VirtualScreenSource>;
 
 /// Host registration shared across sessions. Each open pins a new source,
 /// broker connection and hook stack to the capture worker for that session.
@@ -34,6 +43,7 @@ pub struct VirtualScreenModule {
     registry: PluginSettings,
     check_in_progress: Arc<Mutex<()>>,
     diagnostics: CaptureDiagnostics,
+    acquisition: Option<Arc<Acquisition>>,
 }
 
 enum CaptureSelection {
@@ -42,12 +52,17 @@ enum CaptureSelection {
 }
 
 impl VirtualScreenModule {
+    pub(crate) fn set_acquisition(&mut self, operation: Acquisition) {
+        self.acquisition = Some(Arc::new(operation));
+    }
+
     pub fn register(settings: &PluginSettings) -> Result<Self, Error> {
         Ok(Self {
             settings: settings.register_builtin(MODULE_ID, schema())?,
             registry: settings.clone(),
             check_in_progress: Arc::default(),
             diagnostics: CaptureDiagnostics::stderr(),
+            acquisition: None,
         })
     }
 
@@ -160,6 +175,40 @@ impl VirtualScreenModule {
     where
         F: Send + 'static,
         O: Send + 'static,
+        C: CaptureProvider<Frame = VirtualFrame> + 'static,
+    {
+        let Some(acquisition) = self.acquisition.clone() else {
+            return self.start_resolved(video, selection, configure, open, map);
+        };
+        self.start_resolved(
+            video,
+            selection,
+            configure,
+            move |source, ctx| {
+                // Keep cancellation and device claims on the capture worker.
+                // An alternate selection must not initialize the real broker.
+                acquisition
+                    .open_capture_for(&source, |_| open(source, ctx))
+                    // Keep the typed broker denial used by route_failure.
+                    .map_err(|failure| failure.into_cause())
+            },
+            map,
+        )
+    }
+
+    fn start_resolved<F, O, C>(
+        &self,
+        video: &VideoLayer<F, O>,
+        selection: CaptureSelection,
+        configure: impl FnOnce(&ProviderContext, VirtualScreenSource, &mut CaptureHooks<VirtualFrame>)
+        + Send
+        + 'static,
+        open: impl FnOnce(VirtualScreenSource, &ProviderContext) -> ProviderResult<C> + Send + 'static,
+        map: impl FnMut(VirtualFrame) -> F + Send + 'static,
+    ) -> Result<CaptureLayer<O>, LayerError>
+    where
+        F: Send + 'static,
+        O: Send + 'static,
         C: CaptureProvider<Frame = VirtualFrame>,
     {
         let settings = self.settings.clone();
@@ -199,7 +248,11 @@ impl VirtualScreenModule {
             vibeshine_module_state::diagnostic_logger("video"),
             |_| Ok(FrameInspector),
         )?;
-        let capture = self.start_native(
+        // This diagnostic checks the named virtual screen itself, even if
+        // the stream currently selects a different capture implementation.
+        let mut hardware = self.clone();
+        hardware.acquisition = None;
+        let capture = hardware.start_native(
             &video,
             observers,
             CaptureSelection::Saved(revision),
@@ -553,6 +606,160 @@ mod tests {
                 .map_err(|e| e.to_string())
         });
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn managed_capture_preserves_typed_broker_results_for_route_policy() {
+        use vibeshine_display_engine::capture::CaptureDenial;
+        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let pairing = Arc::into_inner(pairing)
+            .unwrap()
+            .with_capture_plugins(|_| Ok(()))
+            .unwrap();
+        let video = VideoLayer::start(|| Ok(FrameInspector)).unwrap();
+        for denial in [CaptureDenial::NoLease, CaptureDenial::GrantDenied] {
+            let start = pairing.virtual_screen().start_with_provider(
+                &video,
+                CaptureSelection::Pinned(VirtualScreenSource {
+                    connector: 1,
+                    card: None,
+                }),
+                |_, _, _| {},
+                move |_, _| Err::<Source, _>(io::Error::from(denial).into()),
+                std::convert::identity,
+            );
+            let Err(LayerError::Provider("capture", cause)) = start else {
+                panic!("expected a typed capture error");
+            };
+            assert_eq!(
+                cause
+                    .downcast_ref::<io::Error>()
+                    .and_then(io::Error::get_ref)
+                    .and_then(|e| e.downcast_ref::<CaptureDenial>()),
+                Some(&denial)
+            );
+        }
+    }
+
+    #[test]
+    fn capture_plugins_keep_the_pinned_source_and_existing_handoff() {
+        use vibeshine_module_state::operation::{self, Next};
+        use vibeshine_sdk::outcome::Decision;
+        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let opens = Arc::new(Mutex::new(Vec::new()));
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let pairing = Arc::into_inner(pairing)
+            .unwrap()
+            .with_capture_plugins(|builder| {
+                let trace = trace.clone();
+                let opened = opens.clone();
+                builder.replace_for(
+                    "fixture.source",
+                    "Other source",
+                    [],
+                    move |_, ctx, source| {
+                        opened.lock().unwrap().push(("replacement", *source));
+                        Ok(operation::capture(
+                            ctx,
+                            Source {
+                                connector: source.connector + 100,
+                                trace: trace.clone(),
+                            },
+                        ))
+                    },
+                )?;
+                builder.decorate_for("fixture.overlay", "Overlay", [], |_, _, source| {
+                    let connector = source.connector;
+                    Ok(
+                        move |input: &mut (),
+                              next: Next<'_, (), Option<VirtualFrame>>,
+                              _: &mut Decision| {
+                            let mut frame = next.call(input)?;
+                            if let Some(frame) = &mut frame {
+                                frame.sequence += u64::from(connector);
+                            }
+                            Ok(frame)
+                        },
+                    )
+                })
+            })
+            .unwrap();
+        let video = VideoLayer::start(|| Ok(FrameInspector)).unwrap();
+        let start = |source| {
+            let opens = opens.clone();
+            let trace = trace.clone();
+            let observer = trace.clone();
+            pairing
+                .virtual_screen()
+                .start_with_provider(
+                    &video,
+                    CaptureSelection::Pinned(source),
+                    move |_, _, hooks| {
+                        hooks.push(move |(), next, _| {
+                            observer.lock().unwrap().push("before");
+                            let result = next.call(());
+                            observer.lock().unwrap().push("after");
+                            result
+                        })
+                    },
+                    move |source, _| {
+                        opens.lock().unwrap().push(("owner", source));
+                        Ok(Source {
+                            connector: source.connector,
+                            trace,
+                        })
+                    },
+                    std::convert::identity,
+                )
+                .unwrap()
+        };
+        let a = VirtualScreenSource {
+            connector: 4,
+            card: Some(2),
+        };
+        let b = VirtualScreenSource {
+            connector: 9,
+            card: Some(1),
+        };
+        let m = pairing.plugin_manager();
+        let original = start(a);
+        m.set_enabled(
+            "fixture.overlay",
+            m.snapshot("fixture.overlay").unwrap().revision,
+            true,
+        )
+        .unwrap();
+        let wrapped = start(a);
+        let select = |id: &str| {
+            m.save(
+                "capture.acquire",
+                m.snapshot("capture.acquire").unwrap().revision,
+                [("provider".into(), id.into())].into(),
+            )
+            .unwrap()
+        };
+        select("fixture.source");
+        let alternate = start(b);
+        select("capture.acquire");
+        let restored = start(b);
+        assert_eq!(
+            *opens.lock().unwrap(),
+            [("owner", a), ("owner", a), ("replacement", b), ("owner", b)]
+        );
+        for (layer, expected) in [
+            (&original, 4),
+            (&wrapped, 8),
+            (&alternate, 118),
+            (&restored, 18),
+        ] {
+            let frame = layer.request_frame().unwrap().wait().unwrap().unwrap();
+            assert_eq!(frame["sequence"], expected);
+            assert_eq!(frame["planes"], 1);
+        }
+        assert_eq!(
+            *trace.lock().unwrap(),
+            ["before", "capture", "after"].repeat(4)
+        );
     }
 
     #[test]

@@ -232,6 +232,69 @@ fn console_and_the_sdk_share_a_live_catalog_and_freeze_each_stream() {
 }
 
 #[test]
+fn console_selects_wrapped_application_or_alternate_for_the_next_stream() {
+    use vibeshine_module_state::operation::Next;
+    use vibeshine_sdk::outcome::Decision;
+    let fixture = Fixture::new();
+    let (_admin, _updates, mut client, manager) = fixture.serve_with_manager(&fixture.root);
+    let mut builder = manager.operation::<u32, u32>("example.rate", "Rate");
+    builder
+        .decorate("example.limit", "Limit", [], |_, _| {
+            Ok(
+                |rate: &mut u32, next: Next<'_, u32, u32>, _: &mut Decision| {
+                    Ok(next.call(rate)?.min(35_000))
+                },
+            )
+        })
+        .unwrap();
+    builder
+        .replace("example.economy", "Economy", [], |_, _| {
+            Ok(|rate: &mut u32, decision: &mut Decision| decision.fulfill(Ok(*rate / 2)))
+        })
+        .unwrap();
+    let rate = builder.register().unwrap();
+    let start = || rate.bind(|value| Ok(*value)).unwrap();
+    let mut original = start();
+    onboard(&mut client);
+    let path = "/api/plugins/settings";
+    let catalog = client.json("GET", path, None);
+    let page = |id: &str| {
+        catalog["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(page("example.rate")["values"]["provider"], "example.rate");
+    let limiter =
+        Some(json!({"revision":page("example.limit")["revision"],"values":{"enabled":true}}));
+    client.json("PUT", &format!("{path}/example.limit"), limiter);
+    let mut wrapped = start();
+    let uri = format!("{path}/example.rate");
+    let edit = Some(
+        json!({"revision":page("example.rate")["revision"],"values":{"provider":"example.economy"}}),
+    );
+    let new = client.json("PUT", &uri, edit.clone());
+    assert!(client.call("PUT", &uri, edit).0.starts_with("HTTP/1.1 409"));
+    let mut alternate = start();
+    client.json(
+        "PUT",
+        &uri,
+        Some(json!({"revision":new["revision"],"values":{"provider":"example.rate"}})),
+    );
+    let mut restored = start();
+    for (stream, expected) in [
+        (&mut original, 40_000),
+        (&mut wrapped, 35_000),
+        (&mut alternate, 20_000),
+        (&mut restored, 35_000),
+    ] {
+        assert_eq!(stream.call(&mut 40_000).unwrap().result, expected);
+    }
+}
+
+#[test]
 fn signed_updates_persist_reject_tampering_and_continue_independently() {
     let fixture = Fixture::new();
     let bundle = fixture.publish(BUNDLE_ID, "1.10.0", b"new distribution");

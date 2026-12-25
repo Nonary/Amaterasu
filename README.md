@@ -39,6 +39,8 @@ Applications can embed the service with `Pairing::open`, deliver tickets to a lo
 
 For an existing streaming engine, use the [SDK host plugin manager](sdk/host-plugins/README.md) directly. The [standalone host](sdk/examples/host-plugins/README.md) keeps its own frame layout, codec and TCP transport. Amaterasu shares one `Pairing::plugin_manager()` between its HTTPS console, linked providers and isolated workers. The existing `plugin_settings()` accessor returns the same manager.
 
+On Linux, embedders can call `Pairing::with_capture_plugins` before sharing the pairing service. Register a trusted decorator or replacement with the [SDK operation builder](sdk/host-plugins/README.md#wrap-or-replace-a-call). Factories receive the pinned `VirtualScreenSource`. Use the console's `capture.acquire` selector to change providers for future opens. Existing observers and video handoff stay in place. Without registration the original path runs directly. The Virtual Screen diagnostic always checks the virtual output configured for that module.
+
 For clients such as Artemis, **Plugins → Apollo Backwards Compatibility** defaults to automatic detection per paired device. You can also enable it for every client. See [Apollo compatibility](docs/apollo-compatibility.md) for invitations, permissions, clipboard, display presets, shortcuts and shared sessions.
 
 To add independent permissions, paired routes or request hooks, see [Extend the Moonlight client API](docs/client-extensions.md). The `vibeshine-host` package selects the default providers. Embedders can start with plain Moonlight and install only the SDK components they need.
