@@ -44,6 +44,20 @@ bitrate changes before applying them in place or reopening an encoder.
 PyroWave receives the resulting video wire allowance with its negotiated peer
 limits still in effect. Zero leaves the ceiling disabled.
 
+### macOS desktop capture
+
+On macOS 12.3 or newer, run `vibeshine-core encode-check DATABASE --codec h264`
+from a host with Screen Recording access. The command uses ScreenCaptureKit
+on the main display and passes retained NV12 frames to VideoToolbox. It
+reports the keyframe without writing a picture unless you specify `--output`.
+It does not request permission. Use `--synthetic` to test encoding without
+accessing the desktop.
+
+An embedded host can pin another display or supply its own source. Pass its
+registered `DesktopCapture` to `check_macos_desktop` to check the selected
+provider and decorators together. See [capture plugins](capture-plugins.md)
+for registration and native tests.
+
 ### Windows desktop capture
 
 On Windows x64, Moonlight tries Windows Graphics Capture and Desktop Duplication
@@ -60,6 +74,10 @@ Run `vibeshine-core encode-check DATABASE --codec h264 --output frame.h264`
 from a presenting Windows desktop. The result names `captureBackend` and
 `backend` and reports the coded dimensions. Decode the output independently
 with FFmpeg. Use `--synthetic` to check the encoder without opening a display.
+
+To check the host's [capture plugins](capture-plugins.md), pass the same
+`DesktopCapture` handle used for PLAY to `check_windows_desktop_with_capture`.
+The replacement remains selected when the host tries a different capture route.
 
 ### Windows adapter selection
 

@@ -307,6 +307,7 @@ fn encode_check(database: &Path, mut options: &[String]) -> Result<(), Error> {
     if !synthetic
         && !cfg!(any(
             target_os = "linux",
+            target_os = "macos",
             all(windows, target_arch = "x86_64")
         ))
     {
@@ -345,7 +346,24 @@ fn encode_check(database: &Path, mut options: &[String]) -> Result<(), Error> {
         {
             module.check_windows_desktop(&registry, &authority, codec)
         }
-        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        #[cfg(target_os = "macos")]
+        {
+            use vibeshine_core::capture::{CaptureOutput, CaptureRequest, DesktopCapture};
+            let output = CaptureOutput::select(None)?;
+            let request = CaptureRequest::new(output, output.width & !1, output.height & !1, 60);
+            module.check_macos_desktop(
+                &DesktopCapture::default(),
+                request,
+                &registry,
+                &authority,
+                codec,
+            )
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        )))]
         unreachable!()
     };
     let _ = logs.flush();

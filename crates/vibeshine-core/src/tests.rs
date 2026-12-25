@@ -63,6 +63,14 @@ impl ProtectedStateStore for TestVault {
 }
 pub(super) struct Database(pub(super) PathBuf, TestVault);
 impl Database {
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+    pub(super) fn capture_pairing(&self) -> Pairing {
+        Pairing::open_with_protected(&self.0, &self.1, |_| {
+            panic!("capture fixture unexpectedly requested pair approval")
+        })
+        .unwrap()
+    }
+
     pub(super) fn new() -> Self {
         let mut random = [0; 16];
         rand::fill(&mut random).unwrap();

@@ -43,6 +43,8 @@ pub struct Pairing {
     encoder: crate::encoder::EncoderModule,
     #[cfg(target_os = "linux")]
     virtual_screen: crate::capture::VirtualScreenModule,
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+    desktop_capture: crate::capture::DesktopCapture,
     #[cfg(target_os = "linux")]
     pub(crate) display: crate::display::DisplayModule,
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
@@ -140,24 +142,50 @@ fn fixed<const N: usize>(hex: &str) -> Result<[u8; N], Failure> {
     bytes(hex)?.try_into().map_err(|_| Failure::Invalid)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(windows, target_arch = "x86_64")
+))]
 impl Pairing {
-    /// Register trusted alternatives and decorators for the Linux capture
-    /// worker before sharing Pairing. The host still owns session selection,
-    /// output leases and the existing signed observers. Each provider must
-    /// return frames compatible with the negotiated session.
+    pub(crate) fn register_capture_plugins(
+        manager: &crate::PluginManager,
+        configure: impl FnOnce(
+            &mut crate::capture::CapturePluginsBuilder,
+        ) -> Result<(), vibeshine_sdk::settings::Error>,
+    ) -> Result<crate::capture::Acquisition, Error> {
+        let mut builder = manager.operation_for("capture.acquire", "Capture provider");
+        configure(&mut builder)?;
+        Ok(builder.register()?)
+    }
+
+    /// Register trusted capture replacements and decorators before sharing Pairing.
+    /// Each worker selects a provider on open, keeping the host's pinned output,
+    /// negotiated frame contract and downstream hooks. A replacement can supply
+    /// compatible frames without opening the built-in provider.
     pub fn with_capture_plugins(
         mut self,
         configure: impl FnOnce(
             &mut crate::capture::CapturePluginsBuilder,
         ) -> Result<(), vibeshine_sdk::settings::Error>,
     ) -> Result<Self, Error> {
-        let mut builder = self
-            .plugin_manager()
-            .operation_for("capture.acquire", "Capture provider");
-        configure(&mut builder)?;
-        self.virtual_screen.set_acquisition(builder.register()?);
+        #[cfg(target_os = "linux")]
+        {
+            let operation = Self::register_capture_plugins(self.plugin_manager(), configure)?;
+            self.virtual_screen.set_acquisition(operation);
+        }
+        #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+        {
+            self.desktop_capture =
+                crate::capture::DesktopCapture::register(self.plugin_manager(), configure)?;
+        }
         Ok(self)
+    }
+
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+    /// Open capture workers with the same plugin selection as this host.
+    pub fn desktop_capture(&self) -> &crate::capture::DesktopCapture {
+        &self.desktop_capture
     }
 }
 
@@ -184,6 +212,8 @@ impl Pairing {
         Ok(Self {
             #[cfg(target_os = "linux")]
             virtual_screen: crate::capture::VirtualScreenModule::register(&plugin_settings)?,
+            #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
+            desktop_capture: Default::default(),
             #[cfg(target_os = "linux")]
             display: crate::display::DisplayModule::register(&plugin_settings)?,
             encoder: crate::encoder::EncoderModule::from_records(host.records.clone())?,

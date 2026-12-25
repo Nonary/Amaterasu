@@ -59,6 +59,13 @@ fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
     )
 }
 
+#[cfg(windows)]
+impl Extensions {
+    pub(in crate::moonlight) fn windows_test_bindings(&self) -> (Bindings, Watch) {
+        bind(self, None)
+    }
+}
+
 struct Record(mpsc::Sender<SessionEvent>);
 
 impl SessionHooks for Record {

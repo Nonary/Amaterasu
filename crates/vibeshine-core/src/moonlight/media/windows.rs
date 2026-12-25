@@ -2,15 +2,21 @@
 //! same selected output and only a route delivering a coded picture can PLAY.
 use super::super::windows_display::Policy;
 use super::*;
-use crate::capture::{CaptureOutput, CaptureRoute, WindowsCapture};
+use crate::capture::{
+    CaptureOutput, CaptureRequest, CaptureRoute, DesktopCapture, FrameSizeMismatch,
+};
 use std::sync::Mutex;
 use vibeshine_display_engine::windows as display;
 use vibeshine_display_engine::windows::virtual_display::{self, Ownership};
 use vibeshine_sdk::encoder::{BitDepth, NativeFormat, PixelFormat};
 use vibeshine_sdk::{
+    lifecycle::ProviderContext,
     outcome::Decision,
-    stream::{ProviderResult, VideoProvider},
+    stream::{CaptureProvider, ProviderResult, VideoProvider},
 };
+
+#[cfg(test)]
+mod capture_plugins;
 
 // Copies made while negotiating or pausing one role share its handle.
 // Another role gets a separate handle to the same driver lease. A retry
@@ -313,48 +319,27 @@ impl VideoProvider<SessionFrame> for KeepFrame {
 
 pub(super) type CaptureRetention = VideoLayer<SessionFrame, SessionFrame>;
 
-// Only the adapter's measurement establishes this incompatibility. An
-// arbitrary Unsupported from a provider cannot attest to frame dimensions.
-#[derive(Debug)]
-struct FrameSizeMismatch;
-
-impl std::fmt::Display for FrameSizeMismatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The capture route presents a size different from the negotiated frame")
-    }
-}
-
-impl std::error::Error for FrameSizeMismatch {}
-
 #[derive(Clone, Copy)]
 pub(super) struct WindowsRoute(CaptureRoute);
 
 impl WindowsRoute {
-    fn cpu(self) -> bool {
-        matches!(
-            self.0,
-            CaptureRoute::WindowsGraphicsCaptureCpu
-                | CaptureRoute::DesktopDuplicationCpu
-                | CaptureRoute::Gdi
-        )
-    }
-
     pub(super) fn reopen(
         &mut self,
         logger: &Logger,
         display: &DisplayHold,
         retained: &CaptureRetention,
         hooks: &crate::moonlight::extensions::Bindings,
+        desktop: &DesktopCapture,
     ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
-        let first = match self.open(logger, display, retained, hooks) {
+        let first = match self.open(logger, display, retained, hooks, desktop) {
             Ok(capture) => return Ok(capture),
             Err(error) => error,
         };
         for route in capture_routes(display.prefer_ddx, self.0.hdr()) {
-            if route.0 == self.0 || route.0.hdr() != self.0.hdr() || route.cpu() != self.cpu() {
+            if route.0 == self.0 || route.0.hdr() != self.0.hdr() || route.0.cpu() != self.0.cpu() {
                 continue;
             }
-            if let Ok(capture) = route.open(logger, display, retained, hooks) {
+            if let Ok(capture) = route.open(logger, display, retained, hooks, desktop) {
                 let _ = logger.log_warning(
                     "The original Windows capture route could not reopen",
                     "An alternate provider opened the same monitor with a compatible input layout",
@@ -373,6 +358,28 @@ impl WindowsRoute {
         display: &DisplayHold,
         retained: &CaptureRetention,
         hooks: &crate::moonlight::extensions::Bindings,
+        desktop: &DesktopCapture,
+    ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
+        self.open_with(
+            logger,
+            display,
+            retained,
+            hooks,
+            desktop,
+            CaptureRequest::open_builtin,
+        )
+    }
+
+    fn open_with<P: CaptureProvider<Frame = EncoderFrame> + 'static>(
+        self,
+        logger: &Logger,
+        display: &DisplayHold,
+        retained: &CaptureRetention,
+        hooks: &crate::moonlight::extensions::Bindings,
+        desktop: &DesktopCapture,
+        owner: impl FnOnce(&CaptureRequest, &ProviderContext) -> ProviderResult<(P, Option<String>)>
+        + Send
+        + 'static,
     ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
         if !display.virtual_live() {
             let _ = logger.log_warning(
@@ -382,38 +389,30 @@ impl WindowsRoute {
             );
             return Err(LayerError::Unavailable("capture"));
         }
-        let output = display
-            .output
-            .clone()
-            .ok_or(LayerError::Unavailable("capture"))?;
-        // Publish the LUID from this provider's actual output, before handing
-        // any of that provider's textures to the encoder registry.
+        let request = CaptureRequest {
+            output: display
+                .output
+                .clone()
+                .ok_or(LayerError::Unavailable("capture"))?,
+            route: self.0,
+            width: display.mode.width,
+            height: display.mode.height,
+            fps: display.mode.fps,
+        };
+        // Publish the selected provider's GPU before the first texture
+        // reaches the encoder. The original hooks also see replacement frames.
         let adapter = Arc::new(std::sync::OnceLock::new());
         let capture_adapter = Arc::clone(&adapter);
         let hooks = hooks.clone();
-        let mode = display.mode;
-        CaptureLayer::start_with_context_mapped_bounded(
+        desktop.start_mapped(
             logger.clone(),
-            Some(Duration::from_millis(250)),
-            move |context| {
-                let source = if self.0 == CaptureRoute::Gdi {
-                    WindowsCapture::open_pinned_scaled(&output, mode.width, mode.height, &context)?
-                } else {
-                    WindowsCapture::open_pinned(self.0, &output, &context)?
-                };
-                let format = source.format();
-                if self.cpu() && (format.width, format.height) != (mode.width, mode.height) {
-                    let _ = context.logger().log_warning(
-                        self.0.name(),
-                        &FrameSizeMismatch.to_string(),
-                        "The host can use the same monitor through a capture route with scaling",
-                    );
-                    return Err(FrameSizeMismatch.into());
-                }
-                let _ = capture_adapter.set(format.adapter.map(Arc::from));
-                Ok(hooks.capture(&context).wrap(source))
-            },
+            request,
             retained,
+            move |context, _, identity, active| {
+                let _ = capture_adapter.set(identity.map(Arc::from));
+                active.append(hooks.capture(context));
+            },
+            owner,
             move |frame| wrap_frame(frame, adapter.get().cloned().flatten()),
         )
     }
@@ -563,7 +562,7 @@ pub(in crate::moonlight) fn prepare(
     } else {
         None
     };
-    let display = if let Some(mut display) = retained.cloned().or(virtual_display) {
+    let mut display = if let Some(mut display) = retained.cloned().or(virtual_display) {
         // The output and its lease are shared. GDI scaling targets this
         // connection's negotiated dimensions, independent of the owner.
         display.mode = config.mode;
@@ -721,7 +720,7 @@ pub(in crate::moonlight) fn prepare(
     let capture: Vec<_> = capture_routes(display.prefer_ddx, hdr_available).collect();
     let enhancement = config.rtx_hdr.filter(|_| requested_hdr);
     let routes: Vec<_> = capture.iter().copied().filter(|r| r.0.hdr()).map(|r| (r, None))
-        .chain(capture.iter().copied().filter(|r| !r.0.hdr() && !r.cpu())
+        .chain(capture.iter().copied().filter(|r| !r.0.hdr() && !r.0.cpu())
             .filter_map(|r| enhancement.map(|hdr| (r, Some(hdr)))))
         .chain(capture.iter().copied().filter(|r| !r.0.hdr()).map(|r| (r, None)))
         .collect();
@@ -750,7 +749,13 @@ pub(in crate::moonlight) fn prepare(
         }
         let result = (|| {
             let capture = route
-                .open(ctx.logger, &display, &retained, &ctx.hooks)
+                .open(
+                    ctx.logger,
+                    &display,
+                    &retained,
+                    &ctx.hooks,
+                    ctx.pairing.desktop_capture(),
+                )
                 .inspect_err(|error| {
                     if let LayerError::Provider(_, cause) = error
                         && cause.is::<FrameSizeMismatch>()
@@ -770,6 +775,13 @@ pub(in crate::moonlight) fn prepare(
                 pyrowave_policy,
             );
             encode_config.adapter = first.adapter.as_deref().map(str::to_owned);
+            // Discovery can lack an adapter when DXGI was temporarily
+            // unavailable. Pin the verified capture GPU for later reopens.
+            if let Some(output) = display.output.as_mut()
+                && output.adapter.is_none()
+            {
+                output.adapter.clone_from(&encode_config.adapter);
+            }
             if let Some(settings) = synthesis {
                 settings.write_tuning(&mut encode_config.tuning)?;
                 encode_config.color.space = ColorSpace::Bt2020Pq;

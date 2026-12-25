@@ -28,12 +28,14 @@ zeroize = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["capture"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 if-addrs = "0.15"
 libc = "0.2"
 nix = { version = "0.32", features = ["process"] }
 rustix = { version = "1.1", features = ["net", "process", "thread", "time"] }
-vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["capture"] }
 vibeshine-audio = { path = "../../sdk/modules/host/audio" }
 
 [target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
@@ -56,6 +58,9 @@ vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions" }
 streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"] }
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["test-capture"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ed25519-dalek = { version = "2", features = ["pem"] }

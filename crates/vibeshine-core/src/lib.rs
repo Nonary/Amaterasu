@@ -3,6 +3,9 @@ mod admin;
 mod artwork;
 #[cfg(target_os = "linux")]
 pub mod capture;
+#[cfg(target_os = "macos")]
+#[path = "capture/macos.rs"]
+pub mod capture;
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "capture/windows.rs"]
 pub mod capture;

@@ -194,7 +194,11 @@ jobs:
           submodules: recursive
       - run: brew install ffmpeg pkgconf
       - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
-      - run: cargo check --locked -p vibeshine-core
+      - run: cargo check --locked -p vibeshine-core -p vibeshine-host
+      - name: Verify desktop capture without screen recording access
+        run: |
+          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-display-engine --features capture --lib
+          cargo test --locked -p vibeshine-core --lib macos_capture_plugins_encode_independent_replacement -- --ignored
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder

@@ -1698,6 +1698,7 @@ fn stream(
                         &desktop.display,
                         &desktop.retained,
                         &ctx.hooks,
+                        ctx.pairing.desktop_capture(),
                     );
                     match reopened {
                         Ok(layer) => {

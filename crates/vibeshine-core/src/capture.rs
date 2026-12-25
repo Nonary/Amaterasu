@@ -33,7 +33,7 @@ use vibeshine_sdk::{
 
 /// Plugins receive the host's pinned source when their factory opens.
 pub type CapturePluginsBuilder = Builder<(), Option<VirtualFrame>, VirtualScreenSource>;
-type Acquisition = Operation<(), Option<VirtualFrame>, VirtualScreenSource>;
+pub(crate) type Acquisition = Operation<(), Option<VirtualFrame>, VirtualScreenSource>;
 
 /// Host registration shared across sessions. Each open pins a new source,
 /// broker connection and hook stack to the capture worker for that session.

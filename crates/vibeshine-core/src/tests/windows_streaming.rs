@@ -4,10 +4,20 @@ fn with_desktop_stream(
     settings: serde_json::Value,
     verify: impl FnOnce(&dyn Fn(&str) -> String, &MemoryAuditRecorder),
 ) {
+    with_configured_desktop_stream(settings, std::convert::identity, |tls, audit, _| {
+        verify(tls, audit)
+    });
+}
+
+fn with_configured_desktop_stream(
+    settings: serde_json::Value,
+    configure: impl FnOnce(Pairing) -> Pairing,
+    verify: impl FnOnce(&dyn Fn(&str) -> String, &MemoryAuditRecorder, &Pairing),
+) {
     let db = Database::new();
     // The test store isolates credentials. The real managed service, TLS,
     // RTSP admission, capture, and encoder remain in the path.
-    let fixture = Service::open(&db);
+    let fixture = Service::configure(&db, configure);
     fixture.pairing.config.save(&settings, false, None).unwrap();
     let device = Device::new();
     let (pin, proof, matched) = transcript(&fixture, &device, PIN);
@@ -39,7 +49,7 @@ fn with_desktop_stream(
     let service = server.start().unwrap();
     let tls = |path: &str| exchange_tls(service.https_addr(), &pin, Some(&device), path);
     assert_eq!(field(&tls("/applist"), "AppTitle"), "Desktop");
-    verify(&tls, &fixture.audit);
+    verify(&tls, &fixture.audit, &fixture.pairing);
 }
 
 fn assert_no_media_rejection(audit: &MemoryAuditRecorder, expected: Option<u64>) {
@@ -70,6 +80,108 @@ fn windows_desktop_qualifies_play_and_relaunches() {
             let reply = play_h264(tls, &key, false);
             assert!(reply.starts_with("RTSP/1.0 200"), "{reply}");
             assert_eq!(field(&tls("/cancel"), "cancel"), "1");
+        }
+        assert_no_media_rejection(audit, None);
+    });
+}
+
+#[test]
+#[ignore = "requires a presenting Windows desktop and a working H.264 encoder"]
+fn windows_capture_plugins_qualify_encrypted_play_and_restore_the_owner() {
+    use crate::capture::{CaptureRoute, WindowsCapture};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use vibeshine_module_state::operation::{self, Next};
+    use vibeshine_sdk::{
+        encoder::EncoderFrame, outcome::Decision as Outcome, stream::CaptureHooks,
+    };
+
+    // Use a fresh, loopback-only host. Never change the monitor mode or
+    // request a virtual display, input device, audio, or media receiver.
+    let mut settings = h264_settings();
+    settings["dd_configuration_option"] = "verify_only".into();
+    settings["controller"] = false.into();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let decorated = calls.clone();
+    let configure = move |pairing: Pairing| {
+        pairing
+            .with_capture_plugins(|builder| {
+                builder.replace_for("play.alternate", "GDI only", [], |_, context, request| {
+                    if request.route != CaptureRoute::Gdi {
+                        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
+                    }
+                    let source = WindowsCapture::open_pinned_scaled(
+                        &request.output,
+                        request.width,
+                        request.height,
+                        context,
+                    )?;
+                    let mut hooks = CaptureHooks::<EncoderFrame>::default();
+                    hooks.push(|(), next, _| {
+                        let mut frame = next.call(())?;
+                        if let Some(EncoderFrame::Cpu(cpu)) = &mut frame {
+                            cpu.sequence += 1 << 32;
+                        }
+                        Ok(frame)
+                    });
+                    Ok(operation::capture(context, hooks.wrap(source)))
+                })?;
+                builder.decorate_for(
+                    "play.probe",
+                    "Observe selected frames",
+                    [],
+                    move |_, _, request| {
+                        assert_eq!((request.width, request.height, request.fps), (640, 480, 60));
+                        let calls = decorated.clone();
+                        Ok(
+                            move |input: &mut (),
+                                  next: Next<'_, (), Option<EncoderFrame>>,
+                                  _: &mut Outcome| {
+                                let mut frame = next.call(input)?;
+                                if let Some(picture) = frame.as_mut() {
+                                    if let EncoderFrame::Cpu(cpu) = picture
+                                        && cpu.sequence >= 1 << 32
+                                    {
+                                        cpu.sequence -= 1 << 32;
+                                        calls.fetch_or(2, SeqCst);
+                                    } else {
+                                        calls.fetch_or(1, SeqCst);
+                                    }
+                                }
+                                Ok(frame)
+                            },
+                        )
+                    },
+                )
+            })
+            .unwrap()
+    };
+    with_configured_desktop_stream(settings, configure, |tls, audit, pairing| {
+        let manager = pairing.plugin_manager();
+        manager
+            .set_enabled(
+                "play.probe",
+                manager.snapshot("play.probe").unwrap().revision,
+                true,
+            )
+            .unwrap();
+        for (id, expected) in [("play.alternate", 2), ("capture.acquire", 1)] {
+            manager
+                .save(
+                    "capture.acquire",
+                    manager.snapshot("capture.acquire").unwrap().revision,
+                    [("provider".into(), id.into())].into(),
+                )
+                .unwrap();
+            calls.store(0, SeqCst);
+            let reply = play_h264(tls, &[0x80 + expected as u8; 16], false);
+            assert!(reply.starts_with("RTSP/1.0 200"), "{reply}");
+            assert_eq!(
+                calls.load(SeqCst),
+                expected,
+                "wrong capture provider for {id}"
+            );
+            assert_eq!(field(&tls("/cancel"), "cancel"), "1");
+            println!("Encrypted PLAY qualified decorated {id} and cancelled");
         }
         assert_no_media_rejection(audit, None);
     });

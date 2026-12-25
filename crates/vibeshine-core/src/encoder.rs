@@ -408,6 +408,77 @@ impl EncoderModule {
         EncodeCheck::new(&encoder, codec, width, height, units)
     }
 
+    /// Check a pinned macOS source through the normal capture-to-encoder handoff.
+    /// The requested input is known up front, so no discovery stream is needed.
+    /// A selected replacement never opens or requests access to the desktop.
+    #[cfg(target_os = "macos")]
+    pub fn check_macos_desktop(
+        &self,
+        desktop: &crate::capture::DesktopCapture,
+        request: crate::capture::CaptureRequest,
+        registry: &EncoderRegistry,
+        host: &NetworkHost,
+        codec: Codec,
+    ) -> Result<EncodeCheck, Error> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use vibeshine_sdk::encoder::DrainResult;
+
+        let (width, height) = (request.width, request.height);
+        let mut config = self.check_config(codec, width, height, request.input())?;
+        config.frame_rate.numerator = request.fps;
+        let encoder = self.start_check(registry, host, config)?;
+
+        // Both an idle desktop and a buffering encoder return no output.
+        // Observe the handoff so a static desktop needs just one real frame.
+        let seen = Arc::new(AtomicBool::new(false));
+        let observed = seen.clone();
+        let capture = desktop.start_encoder(request, &encoder, move |_, _, hooks| {
+            hooks.push(move |(), next, _| {
+                let result = next.call(())?;
+                observed.store(result.is_some(), Ordering::Release);
+                Ok(result)
+            });
+        })?;
+        let deadline = Instant::now() + CHECK_TIMEOUT;
+        let mut units = Vec::new();
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if let Some(ready) = capture.request_frame()?.wait_timeout(remaining)? {
+                units = ready;
+                break;
+            }
+            if seen.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8).min(remaining));
+        }
+        drop(capture);
+        // VideoToolbox can hold its first packet until end of input. Drain
+        // only this single-frame diagnostic, never a running session.
+        if seen.load(Ordering::Acquire) {
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                match encoder.request_drain()?.wait_timeout(remaining)? {
+                    DrainResult::Output(unit) => units.push(unit),
+                    DrainResult::Complete => break,
+                    DrainResult::Pending => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        }
+        if !units
+            .iter()
+            .any(|unit| unit.keyframe && !unit.bytes.is_empty())
+        {
+            warn(
+                "The macOS encoder check did not receive a keyframe",
+                "The source and encoder did not deliver a coded picture before the deadline",
+                "The check ends without a verified desktop frame.",
+            );
+            return Err("No macOS desktop keyframe".into());
+        }
+        let mut check = EncodeCheck::new(&encoder, codec, width, height, units)?;
+        check.capture_backend = Some("macOS desktop");
+        Ok(check)
+    }
+
     /// Encode a presentation from the configured desktop without changing its mode.
     #[cfg(windows)]
     pub fn check_windows_desktop(
@@ -416,7 +487,25 @@ impl EncoderModule {
         host: &NetworkHost,
         codec: Codec,
     ) -> Result<EncodeCheck, Error> {
-        use crate::capture::{CaptureOutput, CaptureRoute, WindowsCapture};
+        self.check_windows_desktop_with_capture(
+            &crate::capture::DesktopCapture::default(),
+            registry,
+            host,
+            codec,
+        )
+    }
+
+    /// Exercise the supplied host's selected implementation and decorators.
+    /// The same monitor stays pinned across compatible fallback attempts.
+    #[cfg(windows)]
+    pub fn check_windows_desktop_with_capture(
+        &self,
+        desktop: &crate::capture::DesktopCapture,
+        registry: &EncoderRegistry,
+        host: &NetworkHost,
+        codec: Codec,
+    ) -> Result<EncodeCheck, Error> {
+        use crate::capture::{CaptureOutput, CaptureRequest, CaptureRoute};
         use std::sync::OnceLock;
 
         let logger = diagnostic_logger("vibeshine-core.encoder");
@@ -440,18 +529,25 @@ impl EncoderModule {
         let mut routes = routes.into_iter().peekable();
         while let Some(route) = routes.next() {
             let name = route.name();
-            let selected = output.clone();
+            let selected = CaptureRequest {
+                output: output.clone(),
+                route,
+                width: output.width,
+                height: output.height,
+                fps: 60,
+            };
             let adapter = Arc::new(OnceLock::new());
             let opened = Arc::clone(&adapter);
             let attempt = (|| {
-                let capture = CaptureLayer::start_with_context(
+                let capture = desktop.start_mapped(
                     logger.clone(),
-                    move |context| {
-                        let capture = WindowsCapture::open_pinned(route, &selected, &context)?;
-                        let _ = opened.set(capture.format().adapter);
-                        Ok(capture)
-                    },
+                    selected,
                     &retained,
+                    move |_, _, identity, _| {
+                        let _ = opened.set(identity.map(str::to_owned));
+                    },
+                    CaptureRequest::open_builtin,
+                    std::convert::identity,
                 )?;
                 let first = first_presented_frame(&capture)?;
                 let (width, height) = first.dimensions();
