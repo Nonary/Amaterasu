@@ -38,7 +38,7 @@ pub use http::PairingService;
 #[cfg(target_os = "linux")]
 pub use moonlight::extensions::SessionPlugins;
 pub use pairing::{ApprovalRequest, Pairing};
-pub use vibeshine_module_state::PluginSettings;
+pub use vibeshine_module_state::{Manager as PluginManager, PluginSettings};
 pub use web::WebServerLayer;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

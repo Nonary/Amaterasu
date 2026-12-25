@@ -8,12 +8,11 @@ publish = false
 
 [workspace]
 members = [
-    "crates/network-reporting",
     "crates/vibeshine-core",
     "crates/vibeshine-host",
     "crates/module-state",
 ]
-exclude = ["sdk/modules", "sdk/host", "tools/invariant-lints", "tools/invariant-lints/ui"]
+exclude = ["sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -23,10 +22,10 @@ vibeshine-sdk = { version = "=0.7.0", path = "sdk/host" }
 libraries = [{ path = "tools/invariant-lints" }]
 
 [dependencies]
-vibeshine-network-reporting = { path = "crates/network-reporting" }
-vibeshine-sdk = { workspace = true }
+streaming_host_services = { package = "streaming-host-services", path = "sdk/host-plugins/services" }
 
 [dev-dependencies]
+vibeshine-network-reporting = { path = "sdk/host-plugins/reporting" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
 [workspace.lints.rust]

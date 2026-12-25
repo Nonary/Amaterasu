@@ -15,7 +15,7 @@ use vibeshine_sdk::{
     lifecycle::ProviderScope,
     logging::Logger,
     outcome::Decision,
-    session::{Phase, SessionEvent, SessionHooks},
+    session::{Phase, SessionEvent, SessionHooks, StreamPlan},
     stream::{GamepadEffect, GamepadFeedback, InputEvent, InputProvider, ProviderResult},
 };
 
@@ -145,12 +145,7 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     let mut pairing = pairing;
     #[cfg(target_os = "linux")]
     let snapshot = {
-        let monitor = pairing
-            .extensions
-            .listeners
-            .monitor
-            .get_or_insert_default()
-            .clone();
+        let monitor = pairing.extensions.registry.enable_monitor();
         move || monitor.snapshot()
     };
     let next = |phase| {
@@ -275,17 +270,17 @@ fn nearly_expired_play_keeps_notifications_but_skips_optional_planning() {
     let (tx, rx) = mpsc::channel();
     let mut extensions = Extensions::default();
     let logger = Logger::new(|_| Ok(()));
-    extensions.listeners.add(
+    extensions.registry.add_session_hooks(
         Plan(StreamPlan {
             rumble_percent: Some(57),
             ..Default::default()
         }),
         &logger,
     );
-    extensions.listeners.add(Record(tx), &logger);
+    extensions.registry.add_session_hooks(Record(tx), &logger);
     let until = Instant::now() + Duration::from_millis(50);
     let (hooks, watch) = extensions.begin(config(), &settings(), 1, None, until);
-    assert_eq!(hooks.bound.unwrap().plan, StreamPlan::default());
+    assert_eq!(hooks.sdk.plan().unwrap(), &StreamPlan::default());
     drop(watch);
     for expected in [Phase::Preparing, Phase::Aborted] {
         assert_eq!(
@@ -294,7 +289,7 @@ fn nearly_expired_play_keeps_notifications_but_skips_optional_planning() {
         );
     }
     let (hooks, _) = bind(&extensions, None);
-    assert_eq!(hooks.bound.unwrap().plan.rumble_percent, Some(57));
+    assert_eq!(hooks.sdk.plan().unwrap().rumble_percent, Some(57));
 }
 
 #[test]
@@ -317,8 +312,10 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
     let mut extensions = Extensions::default();
     let (release, stuck) = mpsc::channel();
     let logger = Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into()));
-    extensions.listeners.add(Stalled(stuck), &logger);
-    extensions.listeners.add(
+    extensions
+        .registry
+        .add_session_hooks(Stalled(stuck), &logger);
+    extensions.registry.add_session_hooks(
         Plan(StreamPlan {
             prefer_encoder: Some("bad\nidentifier".into()),
             rumble_percent: Some(150),
@@ -327,7 +324,7 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
         }),
         &logger,
     );
-    extensions.listeners.add(
+    extensions.registry.add_session_hooks(
         Plan(StreamPlan {
             prefer_encoder: Some("builtin/test".into()),
             rumble_percent: Some(30),
@@ -342,7 +339,7 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
     assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
     assert_eq!(hooks.prefer_encoder(), Some("builtin/test"));
     release.send(()).unwrap();
-    let plan = &hooks.bound.as_ref().unwrap().plan;
+    let plan = hooks.sdk.plan().unwrap();
     assert_eq!(plan.rumble_percent, Some(30));
     assert_eq!(plan.stick_deadzone, Some(600));
 }
@@ -503,7 +500,6 @@ fn application_callbacks_keep_original_generation_and_release_on_both_rollback_a
     use vibeshine_sdk::{
         application::{ApplicationExit, ApplicationProvider, LaunchRequest},
         lifecycle::{CleanupResult, ResourceReuse},
-        session::ApplicationPhase,
     };
     struct Game {
         fail_launch: bool,
@@ -685,8 +681,8 @@ fn a_granted_snapshot_tracks_play_without_a_session_listener() {
     let pairing = Arc::new(pairing);
     let mut side = pairing.extensions.for_connection(&pairing, None, false);
     let (tx, rx) = mpsc::channel();
-    side.listeners
-        .add(Record(tx), &Logger::stderr("secondary-test"));
+    side.registry
+        .add_session_hooks(Record(tx), &Logger::stderr("secondary-test"));
     let (_, mut additional) = bind(&side, None);
     additional.activate();
     additional.connected();
@@ -815,15 +811,12 @@ fn composed_session_graph_can_read_its_own_generation_and_keep_independent_contr
     let pairing = Arc::into_inner(pairing)
         .unwrap()
         .with_session_interfaces(graph);
-    let monitor = pairing.extensions.listeners.monitor.as_ref().unwrap();
+    let monitor = pairing.extensions.registry.monitor().unwrap();
     for _ in 0..2 {
         let (bindings, watch) = bind(&pairing.extensions, None);
         let view = monitor.snapshot();
-        assert_eq!(
-            view.active.unwrap().stream,
-            bindings.bound.as_ref().unwrap().info
-        );
-        assert_eq!(bindings.bound.unwrap().plan.rumble_percent, Some(42));
+        assert_eq!(view.active.unwrap().stream, *bindings.sdk.info().unwrap());
+        assert_eq!(bindings.sdk.plan().unwrap().rumble_percent, Some(42));
         drop(watch);
         assert!(monitor.snapshot().active.is_none());
     }
@@ -896,10 +889,10 @@ fn composed_plan_keeps_valid_fields_and_the_audit_of_a_correction_or_failure() {
     let scope = ProviderScope::new(Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into())));
     let context = scope.context();
     extensions
-        .listeners
-        .add(Plan(StreamPlan::default()), context.logger());
+        .registry
+        .add_session_hooks(Plan(StreamPlan::default()), context.logger());
     let (bindings, _watch) = bind(&extensions, None);
-    let stream = bindings.bound.unwrap().info;
+    let stream = *bindings.sdk.info().unwrap();
     let mut call = || Completion::run(|decision| listener.prepare(&stream, &context, decision));
     let corrected = call();
     let plan = corrected.result.unwrap();

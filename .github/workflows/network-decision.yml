@@ -17,6 +17,7 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path sdk/host/Cargo.toml --all -- --check
+      - run: cargo fmt --manifest-path sdk/host-plugins/Cargo.toml --all -- --check
       - name: Verify VKMS installation and application placement
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py' -v
@@ -29,6 +30,7 @@ jobs:
           "$RUNNER_TEMP/amf-main10-policy"
       - run: cargo fetch --locked
       - run: cargo fetch --manifest-path sdk/host/Cargo.toml --locked
+      - run: cargo fetch --manifest-path sdk/host-plugins/Cargo.toml --locked
       - name: Clippy for the host and standalone SDK
         run: python3 scripts/check_lints.py --clippy-only
       - name: Install pinned lifecycle lint tooling
@@ -38,6 +40,10 @@ jobs:
       - name: Verify lifecycle lints and their regression fixtures
         run: python3 scripts/check_lints.py --dylint-only --self-test
       - run: cargo test --workspace --offline --locked
+      - name: Exercise the pinned SDK manager and isolated worker
+        env:
+          STREAMING_SDK_REQUIRE_BWRAP: "1"
+        run: cargo test --manifest-path sdk/host-plugins/Cargo.toml --workspace --all-features --offline --locked
       - name: Verify SDK variants without workspace feature unification
         run: |
           for features in '' json interfaces worker lifecycle-tests; do
@@ -131,7 +137,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - run: cargo test --locked -p vibeshine-module-state --lib windows_vault_reopens_and_rejects_a_readable_database -- --ignored
+      - run: cargo test --manifest-path sdk/host-plugins/Cargo.toml --locked -p streaming-host-plugins --features amaterasu-protected-state --lib windows_vault_reopens_and_rejects_a_readable_database -- --ignored
       - name: Provision the Windows FFmpeg encoder and decoder libraries
         shell: pwsh
         run: |

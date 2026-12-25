@@ -94,6 +94,14 @@ impl Fixture {
     }
 
     fn serve(&self, assets: &Path) -> (AdminService, PackageUpdates, Client) {
+        let (admin, queue, client, _) = self.serve_with_manager(assets);
+        (admin, queue, client)
+    }
+
+    fn serve_with_manager(
+        &self,
+        assets: &Path,
+    ) -> (AdminService, PackageUpdates, Client, crate::PluginManager) {
         let pairing = Arc::new(
             Pairing::open_with_protected(&self.db.0, self.vault.as_ref(), |_| {}).unwrap(),
         );
@@ -128,7 +136,7 @@ impl Fixture {
             cookie: String::new(),
             csrf: String::new(),
         };
-        (admin, queue, client)
+        (admin, queue, client, pairing.plugin_manager().clone())
     }
 }
 
@@ -150,13 +158,7 @@ fn settled(client: &Client) -> Value {
     }
 }
 
-#[test]
-fn signed_updates_persist_reject_tampering_and_continue_independently() {
-    let fixture = Fixture::new();
-    let bundle = fixture.publish(BUNDLE_ID, "1.10.0", b"new distribution");
-    let worker = fixture.publish(WORKER, "1.11.0", b"new worker");
-    let (admin, updates, mut client) = fixture.serve(&fixture.root);
-    assert!(client.call("GET", API, None).0.starts_with("HTTP/1.1 401"));
+fn onboard(client: &mut Client) {
     client.csrf = client.json("GET", "/api/csrf-token", None)["csrf_token"]
         .as_str()
         .unwrap()
@@ -165,6 +167,78 @@ fn signed_updates_persist_reject_tampering_and_continue_independently() {
         "newUsername":"operator","newPassword":"integration-test-password","confirmNewPassword":"integration-test-password"
     })));
     client.login();
+}
+
+#[test]
+fn console_and_the_sdk_share_a_live_catalog_and_freeze_each_stream() {
+    use vibeshine_sdk::{outcome::Decision, settings::Field};
+
+    let fixture = Fixture::new();
+    let (_admin, _queue, mut client, manager) = fixture.serve_with_manager(&fixture.root);
+    let mut stage = manager.stage::<[u8]>();
+    let id = "example.brightness";
+    stage
+        .register(
+            id,
+            "Brightness",
+            [Field::integer("gain", "Gain", 1, 1..=8)],
+            |snapshot, _| {
+                let gain = snapshot.get::<u8>("gain")?;
+                Ok(move |frame: &mut [u8], decision: &mut Decision| {
+                    for byte in frame {
+                        *byte = byte.saturating_add(gain);
+                    }
+                    decision.fulfill(Ok(()))
+                })
+            },
+        )
+        .unwrap();
+    let mut original = stage.open();
+    let path = "/api/plugins/settings";
+    assert!(client.call("GET", path, None).0.starts_with("HTTP/1.1 401"));
+    onboard(&mut client);
+    let catalog = client.json("GET", path, None);
+    let plugin = catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(plugin["values"], json!({"enabled":false, "gain":1}));
+    let uri = format!("{path}/{id}");
+    let edit = Some(json!({"revision":plugin["revision"],"values":{"enabled":true,"gain":7}}));
+    let saved = client.json("PUT", &uri, edit.clone());
+    assert!(client.call("PUT", &uri, edit).0.starts_with("HTTP/1.1 409"));
+    assert_eq!(saved["revision"], manager.snapshot(id).unwrap().revision);
+    let mut active = stage.open();
+    manager
+        .set_enabled(id, saved["revision"].as_u64().unwrap(), false)
+        .unwrap();
+    let catalog = client.json("GET", path, None);
+    let plugin = catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(plugin["values"], json!({"enabled":false, "gain":7}));
+    let mut frame = [10, 252];
+    original.process(&mut frame).unwrap();
+    assert_eq!(frame, [10, 252]);
+    active.process(&mut frame).unwrap();
+    assert_eq!(frame, [17, 255]);
+    stage.open().process(&mut frame).unwrap();
+    assert_eq!(frame, [17, 255]);
+}
+
+#[test]
+fn signed_updates_persist_reject_tampering_and_continue_independently() {
+    let fixture = Fixture::new();
+    let bundle = fixture.publish(BUNDLE_ID, "1.10.0", b"new distribution");
+    let worker = fixture.publish(WORKER, "1.11.0", b"new worker");
+    let (admin, updates, mut client) = fixture.serve(&fixture.root);
+    assert!(client.call("GET", API, None).0.starts_with("HTTP/1.1 401"));
+    onboard(&mut client);
     let policy = |mode: &str, revision: u64| Some(json!({"mode":mode,"revision":revision}));
     let install = Some(json!({"action":"install"}));
     let check = Some(json!({"action":"check"}));

@@ -24,7 +24,7 @@ vibeshine-core = { path = "../vibeshine-core" }
 streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"], optional = true }
 vibeshine-module-state = { path = "../module-state" }
 vibeshine-sdk = { workspace = true, features = ["interfaces"] }
-vibeshine-network-reporting = { path = "../network-reporting" }
+vibeshine-network-reporting = { path = "../../sdk/host-plugins/reporting" }
 serde_json = "1"
 zeroize = "1"
 

@@ -1,42 +1,38 @@
-//! Freeze stream metadata and a group of trusted hook factories for each
-//! PLAY. No broker calls run on the media path or under the session lock.
+//! Project Moonlight requests into the SDK's host hooks. Client access,
+//! display composition, protocol listeners and device policy stay local.
 use super::{negotiation::Config, settings::StreamSettings};
 use crate::Pairing;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Instant;
+use vibeshine_module_state::extensions as sdk;
 use vibeshine_sdk::{
     audio::AudioHooks,
     encoder::{Codec, EncoderHooks},
     lifecycle::ProviderContext,
-    session::{
-        ApplicationPhase, CaptureFrame, Phase, SessionEvent, StreamHooks, StreamInfo, StreamPlan,
-    },
+    session::{ApplicationPhase, CaptureFrame, StreamHooks, StreamInfo},
     stream::{CaptureHooks, FeedbackHooks, InputHooks},
 };
 
 mod events;
 #[cfg(target_os = "linux")]
 mod graph;
-use events::Listeners;
-pub(super) use events::Watch;
 #[cfg(target_os = "linux")]
-pub use graph::SessionPlugins;
+pub use sdk::SessionPlugins;
+pub(super) use sdk::Watch;
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
-    native: Arc<Vec<Arc<dyn StreamHooks>>>,
-    listeners: Listeners,
+    registry: sdk::Extensions,
 }
 
 impl Pairing {
     /// Install a trusted factory for all new Moonlight providers. Earlier
     /// registrations wrap later ones. Reopens build fresh, local hook stacks.
     pub fn with_stream_hooks(mut self, hooks: impl StreamHooks) -> Self {
-        Arc::make_mut(&mut self.extensions.native).push(Arc::new(hooks));
+        self.extensions.registry.add_stream_hooks(hooks);
         self
     }
 }
@@ -53,20 +49,26 @@ impl Extensions {
         // game. Other connections still run their plans and event hooks.
         #[cfg(target_os = "linux")]
         if !_primary {
-            scoped.listeners.monitor = None;
+            scoped.registry.disable_monitor();
         }
         if let Some(session) = session {
             if pairing.protocol.has_controls() {
                 pairing.protocol.actions.prepare(pairing);
             }
             if let Some(listener) = session.protocol_listener() {
-                scoped.listeners.add(listener, &pairing.protocol.logger);
+                scoped
+                    .registry
+                    .add_session_hooks(listener, &pairing.protocol.logger);
             }
             if let Some(listener) = session.application_listener(pairing) {
-                scoped.listeners.add(listener, &pairing.protocol.logger);
+                scoped
+                    .registry
+                    .add_session_hooks(listener, &pairing.protocol.logger);
             }
             if let Some(listener) = session.listener(pairing) {
-                scoped.listeners.add(listener, &pairing.protocol.logger);
+                scoped
+                    .registry
+                    .add_session_hooks(listener, &pairing.protocol.logger);
             }
         }
         scoped
@@ -79,7 +81,7 @@ impl Extensions {
         retained: Option<u64>,
         deadline: Instant,
     ) -> (Bindings, Watch) {
-        if self.native.is_empty() && !self.listeners.needs_watch() {
+        if self.registry.is_empty() {
             return Default::default();
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -110,16 +112,10 @@ impl Extensions {
             controller: settings.controller,
             haptics_pcm: config.haptics_pcm,
         };
-        let (plan, watch) = self.listeners.prepare(info, deadline);
-        let bound = Bound {
-            info,
-            native: self.native.clone(),
-            listeners: self.listeners.clone(),
-            plan,
-        };
+        let (sdk, watch) = self.registry.begin(info, deadline);
         (
             Bindings {
-                bound: Some(Arc::new(bound)),
+                sdk,
                 ..Default::default()
             },
             watch,
@@ -129,20 +125,36 @@ impl Extensions {
 
 #[derive(Clone, Default)]
 pub(crate) struct Bindings {
-    bound: Option<Arc<Bound>>,
+    sdk: sdk::Bindings,
     #[cfg(windows)]
     pub(super) desktop_input: super::input::DesktopInput,
     pub(super) client: Option<Arc<crate::client::stream::Session>>,
 }
 
-struct Bound {
-    listeners: Listeners,
-    info: StreamInfo,
-    native: Arc<Vec<Arc<dyn StreamHooks>>>,
-    plan: StreamPlan,
-}
-
 impl Bindings {
+    pub(super) fn application(
+        &self,
+        context: &ProviderContext,
+    ) -> impl FnMut(ApplicationPhase) + '_ {
+        self.sdk.application(context)
+    }
+
+    pub(crate) fn capture(&self, context: &ProviderContext) -> CaptureHooks<CaptureFrame> {
+        self.sdk.capture(context)
+    }
+
+    pub(super) fn prefer_encoder(&self) -> Option<&str> {
+        self.sdk.prefer_encoder()
+    }
+
+    pub(super) fn encoder(&self, context: &ProviderContext) -> EncoderHooks {
+        self.sdk.encoder(context)
+    }
+
+    pub(super) fn audio(&self, context: &ProviderContext) -> AudioHooks {
+        self.sdk.audio(context)
+    }
+
     pub(super) fn filter_feedback(
         &self,
         messages: &mut Vec<vibeshine_sdk::stream::GamepadFeedback>,
@@ -172,131 +184,12 @@ impl Bindings {
         super::compatibility::display_mode(mode, plan.map(|p| p.display))
     }
 
-    fn install<H: Default>(
-        &self,
-        context: &ProviderContext,
-        configure: impl Fn(&dyn StreamHooks, &StreamInfo, &ProviderContext, &mut H),
-        mut append: impl FnMut(H),
-    ) {
-        let Some(bound) = &self.bound else { return };
-        for factory in bound.native.iter() {
-            // Do not publish a partially constructed group. The provider
-            // scope still owns all registered cleanup steps.
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                let mut group = H::default();
-                configure(factory.as_ref(), &bound.info, context, &mut group);
-                group
-            }));
-            match result {
-                Ok(group) => append(group),
-                Err(_) => {
-                    let _ = context.logger().log_warning(
-                        "A stream hook group could not be installed",
-                        "The trusted hook factory panicked during initialization",
-                        "The provider continues with the other configured hooks",
-                    );
-                }
-            }
-        }
-    }
-
-    pub(super) fn application(
-        &self,
-        context: &ProviderContext,
-    ) -> impl FnMut(ApplicationPhase) + '_ {
-        self.install(
-            context,
-            |factory, info, context, _: &mut ()| factory.application(info, context),
-            |()| {},
-        );
-        let mut last = None;
-        move |phase| {
-            if let Some(bound) = &self.bound
-                && last != Some(phase)
-            {
-                last = Some(phase);
-                bound.listeners.send(SessionEvent {
-                    stream: bound.info,
-                    phase: Phase::Application(phase),
-                });
-            }
-        }
-    }
-
-    pub(crate) fn capture(&self, context: &ProviderContext) -> CaptureHooks<CaptureFrame> {
-        let mut hooks = CaptureHooks::default();
-        self.install(
-            context,
-            |f, s, c, h| f.capture(s, c, h),
-            |group| hooks.append(group),
-        );
-        hooks
-    }
-
-    pub(super) fn prefer_encoder(&self) -> Option<&str> {
-        self.bound.as_ref()?.plan.prefer_encoder.as_deref()
-    }
-
-    pub(super) fn encoder(&self, context: &ProviderContext) -> EncoderHooks {
-        let mut hooks = EncoderHooks::default();
-        self.install(
-            context,
-            |f, s, c, h| f.encoder(s, c, h),
-            |group| hooks.append(group),
-        );
-        hooks
-    }
-
-    pub(super) fn audio(&self, context: &ProviderContext) -> AudioHooks {
-        let mut hooks = AudioHooks::default();
-        self.install(
-            context,
-            |f, s, c, h| f.audio(s, c, h),
-            |group| hooks.append(group),
-        );
-        hooks
-    }
-
     pub(super) fn input(
         &self,
         context: &ProviderContext,
         #[cfg(windows)] player_one: Option<super::input::PlayerOneRoute>,
     ) -> (InputHooks, FeedbackHooks) {
-        let mut input = InputHooks::default();
-        let mut feedback = FeedbackHooks::default();
-        if let Some(bound) = &self.bound
-            && bound.info.controller
-        {
-            let plan = &bound.plan;
-            let deadzone = plan.stick_deadzone.unwrap_or_default();
-            let left = plan.invert_left_y.unwrap_or_default();
-            let right = plan.invert_right_y.unwrap_or_default();
-            if deadzone != 0 || left || right {
-                input.push(move |mut event, next, _| {
-                    event.adjust_sticks(deadzone, left, right);
-                    next.call(event)
-                });
-            }
-            let rumble = plan.rumble_percent.unwrap_or(100);
-            let pcm = plan.haptics_percent.unwrap_or(100);
-            if rumble < 100 || pcm < 100 {
-                feedback.push(move |(), next, _| {
-                    let mut messages = next.call(())?;
-                    for message in &mut messages {
-                        message.effect.attenuate(rumble, pcm);
-                    }
-                    Ok(messages)
-                });
-            }
-        }
-        self.install(
-            context,
-            |f, s, c, (i, r)| f.input(s, c, i, r),
-            |(apply, poll)| {
-                input.append(apply);
-                feedback.append(poll);
-            },
-        );
+        let (mut input, mut feedback) = self.sdk.input(context);
         if let Some(client) = self.client.clone() {
             if client.supports_pointer(crate::client::access::MOUSE) {
                 client.pointers.attach(&client, context);

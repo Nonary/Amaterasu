@@ -13,7 +13,7 @@ test = true
 [dependencies]
 vibeshine = { path = "../../.." }
 vibeshine-sdk = { path = "../../../sdk/host" }
-vibeshine-network-reporting = { path = "../../../crates/network-reporting" }
+vibeshine-network-reporting = { path = "../../../sdk/host-plugins/reporting" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }

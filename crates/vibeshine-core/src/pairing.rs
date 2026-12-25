@@ -39,7 +39,7 @@ pub struct Pairing {
     pub(crate) library_source: Box<dyn vibeshine_sdk::library::LibraryProvider>,
     pub(crate) steam_artwork_broker: Option<crate::steam_artwork_broker::SteamArtworkBroker>,
     pub(crate) config: crate::config::CoreConfig,
-    pub(crate) plugin_settings: vibeshine_module_state::PluginSettings,
+    pub(crate) plugin_settings: vibeshine_module_state::Manager,
     encoder: crate::encoder::EncoderModule,
     #[cfg(target_os = "linux")]
     virtual_screen: crate::capture::VirtualScreenModule,
@@ -159,7 +159,7 @@ impl Pairing {
     ) -> Result<Self, Error> {
         let db = vibeshine_module_state::Database::open(database)?;
         let host = Identity::open(&db, protected)?;
-        let plugin_settings = vibeshine_module_state::PluginSettings::new(db);
+        let plugin_settings = vibeshine_module_state::Manager::new(db);
         Ok(Self {
             #[cfg(target_os = "linux")]
             virtual_screen: crate::capture::VirtualScreenModule::register(&plugin_settings)?,
@@ -208,9 +208,14 @@ impl Pairing {
         Ok(())
     }
 
-    /// Settings registrations shared by the console and this host's plugin loader.
-    pub fn plugin_settings(&self) -> &vibeshine_module_state::PluginSettings {
+    /// The SDK manager shared by the console, linked providers and worker loader.
+    pub fn plugin_manager(&self) -> &vibeshine_module_state::Manager {
         &self.plugin_settings
+    }
+
+    /// Compatibility accessor for existing embedders.
+    pub fn plugin_settings(&self) -> &vibeshine_module_state::PluginSettings {
+        self.plugin_manager()
     }
 
     /// Open encoders with a fresh snapshot of the settings edited in the console.

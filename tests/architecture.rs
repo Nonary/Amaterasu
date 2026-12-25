@@ -53,12 +53,12 @@ fn base_plugin_apis_have_no_dependencies_and_the_host_uses_both() {
     let reporting = "vibeshine-network-reporting";
     let sdk = "vibeshine-sdk";
     for (directory, root, allowed) in [
-        (".", reporting, BTreeSet::from([reporting])),
+        ("sdk/host-plugins", reporting, BTreeSet::from([reporting])),
         ("sdk/host", sdk, BTreeSet::from([sdk])),
         (
             ".",
             "vibeshine",
-            BTreeSet::from(["vibeshine", reporting, sdk]),
+            BTreeSet::from(["vibeshine", "streaming-host-services", reporting, sdk]),
         ),
     ] {
         let tree = Command::new(env!("CARGO"))

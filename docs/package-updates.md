@@ -1,5 +1,7 @@
 # Plugin package updates
 
+Amaterasu uses the [Streaming-SDK update queue](../sdk/host-plugins/src/queue.rs) and keeps the existing management routes, timer, settings namespace and network broker. The [publisher command](../scripts/publish_plugin_update.py) forwards to the SDK. Other hosts can use the [standalone manager](../sdk/host-plugins/README.md) with their own bundle IDs and storage.
+
 For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
 For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input` and restart when sessions are idle.
 Use a trusted native publisher with `"native": true` for the combined input release. The [migration table](https://github.com/Nonary/Streaming-SDK/tree/main/modules#migration) covers renamed IDs and replacement feeds.

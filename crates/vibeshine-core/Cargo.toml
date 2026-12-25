@@ -10,7 +10,7 @@ vibeshine = { path = "../.." }
 vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["updates"] }
 vibeshine-module-state = { path = "../module-state" }
 vibeshine-sdk = { workspace = true, features = ["worker"] }
-vibeshine-network-reporting = { path = "../network-reporting" }
+vibeshine-network-reporting = { path = "../../sdk/host-plugins/reporting" }
 vibeshine-steam-library = { path = "../../sdk/modules/host/steam-library" }
 aws-lc-rs = "1.18"
 data-encoding = "2"

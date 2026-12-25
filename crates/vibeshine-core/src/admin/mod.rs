@@ -22,7 +22,6 @@ use crate::{
     web::{RequestReadError, Workers},
 };
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -35,16 +34,11 @@ use vibeshine_sdk::{
     logging::{FailureAction, Logger, Warning},
     network::{Purpose, TcpConnection, TcpServiceNetwork},
     outcome::Decision,
-    settings::{Error as SettingsError, Values},
+    settings::Error as SettingsError,
     state::ProtectedStateStore,
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingsUpdate {
-    revision: u64,
-    values: Values,
-}
+use vibeshine_module_state::SettingsUpdate;
 
 impl From<SettingsError> for Fault {
     fn from(error: SettingsError) -> Self {
@@ -435,7 +429,7 @@ impl Console {
                 .ok_or(Fault::Unavailable)?
                 .request(req.json()?)?,
             ("GET", "/api/plugins/settings") => {
-                let entries = self.pairing.plugin_settings.catalog()?;
+                let entries = self.pairing.plugin_manager().catalog()?;
                 json!({"plugins": entries, "client":self.pairing.protocol.console()})
             }
             ("PUT", p) if p.starts_with("/api/plugins/settings/") => {
@@ -448,7 +442,7 @@ impl Console {
                 let disable_pairing = self.pairing.protocol.stops_pairing(id, &update.values);
                 let saved =
                     self.pairing
-                        .plugin_settings
+                        .plugin_manager()
                         .save(id, update.revision, update.values)?;
                 if disable_pairing {
                     self.pairing.stop_pairing();

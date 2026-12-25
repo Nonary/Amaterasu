@@ -3,11 +3,18 @@
 version = 4
 
 [[package]]
-name = "vibeshine"
+name = "streaming-host-services"
 version = "0.1.0"
 dependencies = [
  "vibeshine-network-reporting",
  "vibeshine-sdk",
+]
+
+[[package]]
+name = "vibeshine"
+version = "0.1.0"
+dependencies = [
+ "streaming-host-services",
 ]
 
 [[package]]
@@ -25,4 +32,4 @@ version = "0.1.0"
 
 [[package]]
 name = "vibeshine-sdk"
-version = "0.3.0"
+version = "0.7.0"

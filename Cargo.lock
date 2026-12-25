@@ -1152,6 +1152,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-host-plugins"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "rusqlite",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "streaming-host-services",
+ "vibeshine-sdk",
+]
+
+[[package]]
+name = "streaming-host-services"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-network-reporting",
+ "vibeshine-sdk",
+]
+
+[[package]]
 name = "streaming-input"
 version = "0.1.0"
 dependencies = [
@@ -1384,6 +1409,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vibeshine"
 version = "0.1.0"
 dependencies = [
+ "streaming-host-services",
  "vibeshine-network-reporting",
  "vibeshine-sdk",
 ]
@@ -1546,10 +1572,9 @@ dependencies = [
  "getrandom 0.3.4",
  "rusqlite",
  "rustix",
- "semver",
- "serde",
  "serde_json",
  "sha2",
+ "streaming-host-plugins",
  "vibeshine",
  "vibeshine-sdk",
 ]

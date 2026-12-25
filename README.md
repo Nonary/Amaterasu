@@ -37,6 +37,8 @@ In Moonlight, add the host by address and select it to display its four-digit PI
 
 Applications can embed the service with `Pairing::open`, deliver tickets to a local operator interface, and submit each PIN with `Pairing::submit_pin`. Call `PairingService::bind(...)?.start()?` to run the SDK-granted HTTP and HTTPS listeners on dedicated workers. Dropping the web layer releases its listeners and cancels its outstanding pairing tickets. Embedders with their own scheduler can still use the blocking `serve_http` and `serve_https` methods. [Core module](crates/vibeshine-core/src/lib.rs)
 
+For an existing streaming engine, use the [SDK host plugin manager](sdk/host-plugins/README.md) directly. The [standalone host](sdk/examples/host-plugins/README.md) keeps its own frame layout, codec and TCP transport. Amaterasu shares one `Pairing::plugin_manager()` between its HTTPS console, linked providers and isolated workers. The existing `plugin_settings()` accessor returns the same manager.
+
 For clients such as Artemis, **Plugins → Apollo Backwards Compatibility** defaults to automatic detection per paired device. You can also enable it for every client. See [Apollo compatibility](docs/apollo-compatibility.md) for invitations, permissions, clipboard, display presets, shortcuts and shared sessions.
 
 To add independent permissions, paired routes or request hooks, see [Extend the Moonlight client API](docs/client-extensions.md). The `vibeshine-host` package selects the default providers. Embedders can start with plain Moonlight and install only the SDK components they need.
@@ -112,8 +114,8 @@ Amaterasu alone decides whether a reported failure is critical enough to reject 
 
 1. The adapter registers a request or session and supplies its enforcement callback. The host generates a target identity scoped to the lifetime of the process.
 2. A component reports a condition through its reporter. It can supply diagnostic details. The host supplies the target and origin, and the reporting API captures the source location.
-3. The adapter separately assesses any evidence it has verified. The [policy](src/policy.rs) selects continuation, fallback, further assessment, rejection, or termination.
-4. The [authority](src/network/authority.rs) records the decision before creating a single-use authorization carrying the target, reason, and audit ID. The [executor](src/network/executor.rs) consumes the authorization and dispatches it only to the matching request or session. Later blocking assessments of the same target are audited as already enforced.
+3. The adapter separately assesses any evidence it has verified. The [policy](sdk/host-plugins/services/src/policy.rs) selects continuation, fallback, further assessment, rejection, or termination.
+4. The [authority](sdk/host-plugins/services/src/network/authority.rs) records the decision before creating a single-use authorization carrying the target, reason, and audit ID. The [executor](sdk/host-plugins/services/src/network/executor.rs) consumes the authorization and dispatches it only to the matching request or session. Later blocking assessments of the same target are audited as already enforced.
 
 | Classification | Policy |
 | --- | --- |
@@ -133,7 +135,7 @@ Component claims about security or critical failures are recorded as warnings pe
 
 ### Audit and component capabilities
 
-The [reason registry](crates/network-reporting/src/registry.rs) assigns permanent machine-readable codes. An audit event contains the ID, time, policy version, target, origin and optional plugin identity, reported condition, evidence, effective classification, source location, and decision. A bounded in-memory recorder retains recent events. If it returns an error, the authority attempts an emergency write before dispatch. A recording error leaves enforcement available. The event documents the decision, and future transport adapters can separately record delivery results. Supply diagnostic text suitable for logs.
+The [reason registry](sdk/host-plugins/reporting/src/registry.rs) assigns permanent machine-readable codes. An audit event contains the ID, time, policy version, target, origin and optional plugin identity, reported condition, evidence, effective classification, source location, and decision. A bounded in-memory recorder retains recent events. If it returns an error, the authority attempts an emergency write before dispatch. A recording error leaves enforcement available. The event documents the decision, and future transport adapters can separately record delivery results. Supply diagnostic text suitable for logs.
 
 The component-facing `vibeshine-network-reporting` crate has a report-only API and no Cargo dependencies. Trusted host adapters own sockets and authoritative session state. The Rust interfaces enforce the SDK contract for cooperative code. Signed external state workers run in isolated processes on Linux. Isolated providers and consumers can send TCP or UDP stream data to approved peers and use a selected hardware encoder as an ordinary OS user. [Worker media configuration](docs/plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) The built-in core module provides Moonlight pairing and the Linux Virtual Screen streaming profile. Network audit events are retained in the process’s bounded recorder.
 
