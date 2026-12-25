@@ -42,6 +42,8 @@ fn config() -> Config {
 
 fn settings() -> StreamSettings {
     StreamSettings {
+        #[cfg(target_os = "macos")]
+        macos_output: None,
         audio: true,
         controller: true,
         sink: None,

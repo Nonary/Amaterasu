@@ -387,9 +387,11 @@ impl Sessions {
             app.environment = session.environment.clone();
         }
         session.plan = Some(Plan {
+            #[cfg(any(test, not(target_os = "macos")))]
             display: plan.display.unwrap_or(facts.requested),
             #[cfg(any(windows, test))]
             virtual_display: plan.virtual_display.or(facts.virtual_display),
+            #[cfg(any(test, not(target_os = "macos")))]
             virtual_refresh_millihz: plan.virtual_refresh_millihz,
             #[cfg(windows)]
             isolate: plan.isolate,

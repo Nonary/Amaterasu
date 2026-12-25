@@ -23,7 +23,7 @@ Core serves the Amaterasu web console over HTTPS. The Linux user service opens a
 
 ## Pair a Moonlight device
 
-On Linux, start the root-owned protected-state broker with the pairing service account’s numeric UID. On Windows, run pairing as LocalSystem or an elevated administrator. [Protected storage setup](docs/module-state.md#protected-records)
+On Linux, start the root-owned protected-state broker with the pairing service account’s numeric UID. On Windows, run pairing as LocalSystem or an elevated administrator. On macOS, run it as the signed-in user with access to the local Keychain. [Protected storage setup](docs/module-state.md#protected-records)
 
 Run `vibeshine-core` as the configured account. Supply a private database path, the HTTP and HTTPS bind addresses, and the IP address of each Moonlight device allowed to connect. This example grants access to the device at `192.168.1.42`.
 
@@ -75,6 +75,14 @@ and VHF controllers. **Force gamepad #1 always connected** can keep the
 first controller attached while the application is paused. See
 [Windows desktop streaming](docs/web-console.md#windows-desktop-streaming)
 for model selection, display requirements and limitations.
+
+### Stream a Mac desktop
+
+Start `vibeshine-core serve DATABASE PEER_IP` in the signed-in session.
+[Mac setup](docs/macos.md) covers Keychain persistence, local consent,
+app selection and pairing. Use H.264 SDR and stereo audio for the first
+connection. Keyboard and mouse control require Accessibility permission.
+The Mac uses an active physical display and omits Remote Monitor.
 
 ### Stream the Linux Virtual Screen
 

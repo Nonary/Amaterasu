@@ -40,6 +40,7 @@ pub struct Sample {
     pub minor: u16,
 }
 
+#[cfg(any(test, windows, target_os = "linux"))]
 impl Sample {
     /// Convert the azimuth and inclination into signed pen tilt per axis.
     pub fn tilt_axes(self) -> Option<[i32; 2]> {

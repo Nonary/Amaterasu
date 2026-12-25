@@ -15,7 +15,9 @@ use vibeshine_sdk::network::{Network, NetworkError, NetworkResult, Purpose};
 use vibeshine_sdk::rtsp::{RtspRequest, RtspResponse, RtspServer};
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+#[path = "support/rtsp.rs"]
+mod rtsp;
+use rtsp::{CLIENT_TIMEOUT, serve_pending, wait_for_peer};
 
 fn harness() -> (NetworkHost, Arc<MemoryAuditRecorder>) {
     let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(32).unwrap()));
@@ -184,10 +186,7 @@ fn rtsp_serves_pipelined_requests_and_keeps_their_cseq_and_bodies() {
     let server = rtsp_server(&host, LOOPBACK);
     assert!(server.try_accept().unwrap().is_none());
     let mut client = client(&*server);
-    let mut connection = server
-        .try_accept()
-        .unwrap()
-        .expect("loopback client accepted");
+    let mut connection = wait_for_peer(|| server.try_accept()).unwrap();
     assert_eq!(connection.peer_addr(), client.local_addr().unwrap());
 
     client.write_all(concat!(
@@ -244,7 +243,10 @@ fn rtsp_denies_ungranted_peers_and_closes_their_sockets() {
     let server = rtsp_server(&host, Ipv4Addr::new(192, 0, 2, 1));
     let mut client = client(&*server);
     let peer = client.local_addr().unwrap();
-    let audit_id = denied(server.try_accept(), ReasonCode::AuthorizationDenied);
+    let audit_id = denied(
+        wait_for_peer(|| server.try_accept()),
+        ReasonCode::AuthorizationDenied,
+    );
     assert_peer_closed(&mut client);
 
     let event = event(&audit, audit_id);
@@ -297,9 +299,9 @@ fn a_panicking_recorder_cannot_preempt_the_rtsp_decision_or_the_emergency_audit(
 fn check_malformed_frame(host: &NetworkHost, audit: &MemoryAuditRecorder) {
     let server = rtsp_server(host, LOOPBACK);
     let mut bad_client = client(&*server);
-    let mut bad_connection = server.try_accept().unwrap().unwrap();
+    let mut bad_connection = wait_for_peer(|| server.try_accept()).unwrap();
     let mut good_client = client(&*server);
-    let mut good_connection = server.try_accept().unwrap().unwrap();
+    let mut good_connection = wait_for_peer(|| server.try_accept()).unwrap();
 
     bad_client
         .write_all(
@@ -341,7 +343,7 @@ fn a_stalled_rtsp_frame_expires_through_session_enforcement() {
     let (host, audit) = harness();
     let server = rtsp_server(&host, LOOPBACK);
     let mut client = client(&*server);
-    let mut connection = server.try_accept().unwrap().unwrap();
+    let mut connection = wait_for_peer(|| server.try_accept()).unwrap();
     client.write_all(b"OPTIONS * RTSP/1.0\r\nCSeq:").unwrap();
 
     let result = connection.serve_next(&mut |_| panic!("partial RTSP request reached the handler"));
@@ -409,7 +411,7 @@ fn play_cleanup_cannot_hide_the_denial_or_block_the_next_client() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let mut wire = play_peer(&server);
         let started = std::time::Instant::now();
-        let result = server.serve_exchange(codec, |_, _, _| {
+        let result = serve_pending(&server, codec, |_, _, _| {
             Ok(RtspExchangeReply::Refusal {
                 failure: RtspRefusal::ApplicationResourceFenced,
                 on_authorized: Box::new(move |_| {
@@ -438,11 +440,10 @@ fn play_cleanup_cannot_hide_the_denial_or_block_the_next_client() {
         assert_eq!(warning.reason.contains("deadline"), stalled);
         let mut next = play_peer(&server);
         assert!(
-            server
-                .serve_exchange(codec, |_, _, _| Ok(RtspExchangeReply::Success(
-                    RtspResponse::ok()
-                )))
-                .unwrap()
+            serve_pending(&server, codec, |_, _, _| Ok(RtspExchangeReply::Success(
+                RtspResponse::ok()
+            )))
+            .unwrap()
         );
         let mut success = String::new();
         next.read_to_string(&mut success).unwrap();
@@ -451,7 +452,8 @@ fn play_cleanup_cannot_hide_the_denial_or_block_the_next_client() {
     }
 
     let mut wire = play_peer(&server);
-    let result = server.serve_exchange(
+    let result = serve_pending(
+        &server,
         |_| Ok(Box::new(Transaction { fail_seal: true })),
         |_, _, _| Err(RtspRefusal::LaunchEnded),
     );
@@ -478,7 +480,7 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
     assert!(RtspRefusal::preparation_deadline(Instant::now() + Duration::from_secs(60)).is_none());
     let timeout = ReasonCode::StreamPreparationDeadlineExceeded;
     let mut wire = connect();
-    let denied_after_commands = server.serve_exchange(codec, |_, _, request| {
+    let denied_after_commands = serve_pending(&server, codec, |_, _, request| {
         request.begin_single_use_preparation("Starting the application");
         request.advance_exchange_preparation("Waiting for application readiness");
         assert!(
@@ -501,7 +503,7 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
         let mut wire = connect();
         let mut original = None;
         let (signal, authorized) = std::sync::mpsc::channel();
-        let rejected = server.serve_exchange(codec, |_, _, request| {
+        let rejected = serve_pending(&server, codec, |_, _, request| {
             let first = request.begin_exchange_attempt(initial_cause).unwrap();
             original = Some(first.target().assess(
                 Origin::component("capture fixture"),
@@ -573,7 +575,7 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
     for replacement in [reason, ReasonCode::EncoderNoViableBackend] {
         let mut wire = connect();
         let mut pending_id = None;
-        let result = server.serve_exchange(codec, |_, _, request| {
+        let result = serve_pending(&server, codec, |_, _, request| {
             let attempt = request.begin_exchange_attempt(initial_cause).unwrap();
             let mut target = attempt.target();
             pending_id = Some(
@@ -613,7 +615,7 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
 
     let mut wire = connect();
     let mut original = None;
-    let rejected = server.serve_exchange(codec, |_, _, request| {
+    let rejected = serve_pending(&server, codec, |_, _, request| {
         let attempt = request.begin_exchange_attempt("Starting capture").unwrap();
         original = Some(attempt.target().assess(
             Origin::component("capture fixture"),
@@ -638,7 +640,8 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
     assert!(!reply.contains("Retry-After:"));
 
     let mut wire = connect();
-    let result = server.serve_exchange(
+    let result = serve_pending(
+        &server,
         |_| Ok(Box::new(Transaction { fail_seal: true })),
         |_, _, _| {
             Ok(RtspExchangeReply::AfterWrite(
@@ -667,19 +670,18 @@ fn governed_play_preserves_the_request_and_commits_only_after_delivery() {
     let committed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = committed.clone();
     assert!(
-        server
-            .serve_exchange(codec, |_, _, _| Ok(RtspExchangeReply::AfterWrite(
-                RtspResponse::ok(),
-                Box::new(move || {
-                    // Observe the response while the connection is still in the callback.
-                    let expected = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n";
-                    let mut header = vec![0; expected.len()];
-                    wire.read_exact(&mut header).unwrap();
-                    assert_eq!(header, expected);
-                    observed.store(true, std::sync::atomic::Ordering::Release);
-                })
-            )))
-            .unwrap()
+        serve_pending(&server, codec, |_, _, _| Ok(RtspExchangeReply::AfterWrite(
+            RtspResponse::ok(),
+            Box::new(move || {
+                // Observe the response while the connection is still in the callback.
+                let expected = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n";
+                let mut header = vec![0; expected.len()];
+                wire.read_exact(&mut header).unwrap();
+                assert_eq!(header, expected);
+                observed.store(true, std::sync::atomic::Ordering::Release);
+            })
+        )))
+        .unwrap()
     );
     assert!(committed.load(std::sync::atomic::Ordering::Acquire));
 }
@@ -767,7 +769,10 @@ fn polling_tcp_idle_is_silent_and_peer_denial_keeps_its_audit_receipt() {
     assert_eq!(audit.snapshot().unwrap().len(), count);
     let mut peer = TcpStream::connect(addr).unwrap();
     peer.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
-    let id = denied(server.try_accept(), ReasonCode::AuthorizationDenied);
+    let id = denied(
+        wait_for_peer(|| server.try_accept()),
+        ReasonCode::AuthorizationDenied,
+    );
     assert_eq!(event(&audit, id).decision, Decision::Reject);
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     assert!(server.try_accept().unwrap().is_none());

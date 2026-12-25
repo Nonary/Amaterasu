@@ -47,9 +47,9 @@ pub struct Pairing {
     desktop_capture: crate::capture::DesktopCapture,
     #[cfg(target_os = "linux")]
     pub(crate) display: crate::display::DisplayModule,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) extensions: crate::moonlight::extensions::Extensions,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     streams: Mutex<Vec<std::sync::Weak<crate::moonlight::Sessions>>>,
     attempts: Mutex<HashMap<Client, Attempt>>,
     next_ticket: AtomicU64,
@@ -95,17 +95,17 @@ pub(crate) enum Failure {
     Conflict,
     PairingDisabled,
     Deny(ReasonCode, &'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     StreamCapacity(&'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     StreamTargetUnavailable(&'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     InvalidLaunch(&'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     Forbidden(&'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     Terminated(&'static str),
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     StreamPrerequisite {
         route: &'static str,
         cause: &'static str,
@@ -190,7 +190,18 @@ impl Pairing {
 }
 
 impl Pairing {
-    /// Open paired devices and the administrator-protected host identity.
+    /// Stable public ID used to distinguish this host in a client library.
+    pub fn host_id(&self) -> &str {
+        &self.host.id
+    }
+
+    /// SHA-256 of the DER leaf certificate served by this host. A local
+    /// operator can provide this pin to a client before its first connection.
+    pub fn certificate_sha256(&self) -> [u8; 32] {
+        hash(&[self.host.cert.as_ref()])
+    }
+
+    /// Open paired devices and the platform-protected host identity.
     /// The callback should deliver the ticket promptly to a trusted operator interface.
     pub fn open(
         database: &Path,
@@ -224,9 +235,9 @@ impl Pairing {
             steam_artwork_broker: None,
             host,
             attempts: Mutex::default(),
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             extensions: Default::default(),
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             streams: Mutex::default(),
             next_ticket: AtomicU64::new(1),
             notify: Box::new(notify),
@@ -560,7 +571,7 @@ impl Pairing {
     }
 
     pub(crate) fn forget(&self, cert: &[u8]) -> vibeshine_sdk::state::StateResult<()> {
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let mut streams = self
             .streams
             .lock()
@@ -568,7 +579,7 @@ impl Pairing {
         let mut attempts = self.live();
         self.host.forget(cert)?;
         attempts.retain(|_, attempt| attempt.cert.as_ref() != cert);
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         streams.retain(|service| {
             if let Some(service) = service.upgrade() {
                 service.revoke(cert);
@@ -580,7 +591,7 @@ impl Pairing {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn register_streams(&self, service: &Arc<crate::moonlight::Sessions>) {
         let mut streams = self
             .streams
@@ -590,7 +601,7 @@ impl Pairing {
         streams.push(Arc::downgrade(service));
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn frame_limiter_backend(&self) -> Option<crate::frame_limiter::Backend> {
         self.streams
             .lock()
@@ -602,7 +613,7 @@ impl Pairing {
 
     /// A pin may be removed by the client or by an operator. Hold the same
     /// lock through the pin check and reservation for every entry point.
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn authorize_launch<T>(
         &self,
         cert: &[u8],
@@ -628,7 +639,7 @@ impl Pairing {
     }
 
     pub(crate) fn connected(&self, cert: &[u8]) -> bool {
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         return self
             .streams
             .lock()
@@ -636,12 +647,12 @@ impl Pairing {
             .iter()
             .filter_map(std::sync::Weak::upgrade)
             .any(|s| s.connected(cert).is_some());
-        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        #[cfg(not(moonlight_host))]
         false
     }
 
     pub(crate) fn disconnect(&self, cert: &[u8]) -> bool {
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         {
             // Stop every attached service, without holding the registry during teardown.
             let streams = self
@@ -657,11 +668,11 @@ impl Pairing {
             }
             disconnected
         }
-        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        #[cfg(not(moonlight_host))]
         false
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn desktop_service(&self) -> Option<Arc<crate::moonlight::Sessions>> {
         self.streams
             .lock()
@@ -672,7 +683,7 @@ impl Pairing {
 
     pub(crate) fn close_application(&self, expected: Option<&str>) -> bool {
         let mut matched = expected.is_none();
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         for service in self
             .streams
             .lock()
@@ -690,7 +701,7 @@ impl Pairing {
 
     pub(crate) fn invitation_address(&self) -> String {
         // Kernel route selection only. No datagram is sent to the documentation address.
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         if let Some(ip) = self
             .streams
             .lock()
@@ -711,10 +722,10 @@ impl Pairing {
         grants: crate::client::access::Grants,
         save: impl FnOnce() -> vibeshine_sdk::state::StateResult<()>,
     ) -> vibeshine_sdk::state::StateResult<()> {
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         save()?;
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         for service in streams.iter().filter_map(std::sync::Weak::upgrade) {
             service.update_access(cert, enabled, grants);
         }

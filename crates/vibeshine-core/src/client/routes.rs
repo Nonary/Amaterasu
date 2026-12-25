@@ -694,9 +694,9 @@ impl Pairing {
             let segment_sample = datagrams && request.body.len() > sdk::MAX_INLINE;
             let range = request.metadata.range(&route.target)?;
             let available = if matches!(route.target, Target::Availability) {
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 return Err(ActionError::Disabled);
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 {
                     let grants = self.advertised_grants(self.protocol.grants(&record), true);
                     let has_commands = settings
@@ -1068,7 +1068,7 @@ impl Pairing {
     }
 }
 
-#[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+#[cfg(not(moonlight_host))]
 impl Pairing {
     fn client_library(
         &self,

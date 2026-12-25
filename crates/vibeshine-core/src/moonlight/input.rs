@@ -3,17 +3,32 @@ pub(crate) mod direct;
 pub(super) mod vhf;
 #[cfg(windows)]
 pub(super) use vhf::{PlayerOne, PlayerOneRoute};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use vibeshine_input_devices::DesktopInput;
-#[cfg(target_os = "linux")]
-pub(super) use vibeshine_input_devices::{LinuxInput, PlayerOne, PlayerOneRoute};
-#[cfg(target_os = "linux")]
-use vibeshine_input_devices::uinput;
+
+// Player one is retained between PLAY generations only on platforms with
+// a real virtual gamepad provider. A Mac session cannot fabricate a route.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(super) enum PlayerOne {}
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub(super) enum PlayerOneRoute {}
+#[cfg(target_os = "macos")]
+impl PlayerOneRoute {
+    pub(super) fn park(self) -> Option<PlayerOne> {
+        match self {}
+    }
+}
 #[cfg(any(windows, test))]
 use vibeshine_input_devices::snapshot;
-use vibeshine_sdk::{logging::Logger, stream::InputEvent};
+#[cfg(target_os = "linux")]
+use vibeshine_input_devices::uinput;
+#[cfg(target_os = "linux")]
+pub(super) use vibeshine_input_devices::{LinuxInput, PlayerOne, PlayerOneRoute};
 #[cfg(test)]
 use vibeshine_sdk::stream::{GamepadCapabilities, GamepadFamily, MotionSensor};
+use vibeshine_sdk::{logging::Logger, stream::InputEvent};
 
 pub(super) enum InputPacket {
     Event(InputEvent),
@@ -104,9 +119,9 @@ mod tests {
         bytes
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn plain_windows_absolute_mouse_requires_a_live_grant_and_keeps_digitizers_separate() {
+    fn plain_desktop_absolute_mouse_requires_a_live_grant_and_keeps_digitizers_separate() {
         use crate::client::{
             access::{Grants, MOUSE, PEN, TOUCH, VIEW},
             pointer::{self, Contact, Output, Phase},
@@ -172,6 +187,28 @@ mod tests {
         send(50);
         scope.finish();
         assert!(received.try_recv().is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn text_requires_a_keyboard_grant_and_rejects_malformed_packets() {
+        use crate::client::access::{Grants, KEYBOARD, MOUSE, VIEW};
+        let InputPacket::Event(event @ InputEvent::Text(text)) =
+            decode(&packet(0x17, "abc🍎".as_bytes()))
+        else {
+            panic!("missing committed text support");
+        };
+        assert_eq!(text.as_str(), "abc🍎");
+        assert!(!Grants(VIEW | MOUSE).input(&event));
+        assert!(Grants(VIEW | KEYBOARD).input(&event));
+        assert!(matches!(
+            decode(&packet(0x17, &[0xf0, 0x9f])),
+            InputPacket::Invalid
+        ));
+        assert!(matches!(
+            decode(&packet(0x17, &[0; 33])),
+            InputPacket::Invalid
+        ));
     }
 
     #[test]

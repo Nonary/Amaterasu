@@ -11,7 +11,7 @@ pub(crate) enum Role {
 }
 
 impl Adapter {
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn session_menu(&self) -> Option<&Installed> {
         self.system.as_deref()
     }
@@ -189,7 +189,7 @@ impl Adapter {
             .any(|p| p.manifest.target_key.as_deref() == Some(name))
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) fn cancel_app_keys(&self) -> impl Iterator<Item = &str> {
         self.installed()
             .filter_map(|p| p.manifest.cancel_app_key.as_deref())

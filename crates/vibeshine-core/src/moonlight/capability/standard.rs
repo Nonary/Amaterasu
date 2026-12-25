@@ -165,10 +165,13 @@ fn allowed_depth(settings: &Settings, key: &str) -> Option<BitDepth> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn probe(settings: &Settings, _: &Key, logger: &Logger, publish: impl Fn(Offer)) -> Offer {
-    // PLAY feeds DMA-BUFs, not CPU frames. Qualify the same route with the
-    // configured adapter and provider selection, without leasing the display.
+    // Qualify the native PLAY input without leasing a display.
+    #[cfg(target_os = "linux")]
+    let input = FrameKind::DmaBuf;
+    #[cfg(target_os = "macos")]
+    let input: FrameKind = crate::capture::MacCapture::input();
     let mut registry = EncoderRegistry::default();
     register_builtin(&mut registry);
     let config = EncoderConfig::new(
@@ -180,7 +183,7 @@ fn probe(settings: &Settings, _: &Key, logger: &Logger, publish: impl Fn(Offer))
             denominator: 1,
         },
         4_000_000,
-        FrameKind::DmaBuf,
+        input,
     );
     if EncoderModule::qualifies_offer(&registry, settings, config, logger) {
         let offer = Offer {
@@ -192,7 +195,7 @@ fn probe(settings: &Settings, _: &Key, logger: &Logger, publish: impl Fn(Offer))
     } else {
         let _ = logger.log_warning(
             "HEVC capability is unavailable",
-            "No configured encoder qualified an 8-bit 4:2:0 DMA-BUF picture",
+            "No configured encoder qualified an 8-bit 4:2:0 picture from the native capture input",
             "The host omits HEVC and keeps its other video offers",
         );
         Offer::default()

@@ -58,19 +58,51 @@ fn fixture(db: &Database) -> (Service, Device, Device) {
     (s, a, b)
 }
 
+// Tests of launch, resume and cancellation policy need a display that can
+// actually be owned. macOS can own the physical desktop only.
+fn display_for_controls() -> u32 {
+    if cfg!(target_os = "macos") {
+        1
+    } else {
+        Control::Monitor.id()
+    }
+}
+
+fn close_display(s: &Service, device: &Device) {
+    if cfg!(target_os = "macos") {
+        assert_eq!(field(&get(s, device, "/cancel"), "cancel"), "1");
+    } else {
+        control(s, device, Control::DisconnectMonitor);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn unavailable_monitor(s: &Service, reply: &str) {
+    refused(s, reply, ReasonCode::StreamTargetUnavailable);
+    assert_eq!(field(reply, "gamesession"), "0");
+    assert!(!reply.contains("sessionUrl0"));
+}
+
 #[test]
 fn native_catalog_assets_and_cached_ids_work_without_a_primary_protocol() {
     let db = Database::new();
     let (s, a, b) = fixture(&db);
     let list = get(&s, &a, "/applist");
+    assert!(list.contains("<AppTitle>Desktop</AppTitle>"));
     for action in [Control::Monitor, Control::Input] {
-        assert!(
+        let visible = action != Control::Monitor || !cfg!(target_os = "macos");
+        assert_eq!(
             list.contains(&format!("<AppTitle>{}</AppTitle>", action.entry().name)),
+            visible,
             "{list}"
         );
-        assert!(
-            list.contains(&action.uuid()) && list.contains(&format!("<ID>{}</ID>", action.id()))
+        assert_eq!(list.contains(&action.uuid()), visible, "{list}");
+        assert_eq!(
+            list.contains(&format!("<ID>{}</ID>", action.id())),
+            visible,
+            "{list}"
         );
+        // A legacy cover URL can still be cached even for a hidden action.
         let request = format!(
             "GET /appasset?appid={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
             action.id()
@@ -140,7 +172,7 @@ fn hidden_tiles_reject_cached_launches_but_keep_existing_owners_in_control() {
     let sessions = s.server.handler.sessions.as_ref().unwrap();
     start(&s, &a, Control::Input.id());
     let input = sessions.connect_fixture();
-    start(&s, &b, Control::Monitor.id());
+    start(&s, &b, display_for_controls());
     sessions.connect_fixture().pause();
     for (key, _) in Control::SYSTEM_APPS {
         s.pairing
@@ -155,10 +187,24 @@ fn hidden_tiles_reject_cached_launches_but_keep_existing_owners_in_control() {
     let list = get(&s, &a, "/applist");
     assert!(list.contains("Remote Input") && list.contains("Disconnect Input"));
     let list = get(&s, &b, "/applist");
-    assert!(!list.contains("Remote Monitor") && list.contains("Disconnect Monitor"));
-    start(&s, &b, Control::Resume.id());
+    assert!(!list.contains("Remote Monitor"));
+    assert_eq!(
+        list.contains("Disconnect Monitor"),
+        !cfg!(target_os = "macos")
+    );
+    if cfg!(target_os = "macos") {
+        // The primary owner resumes through the ordinary Desktop path.
+        assert_eq!(field(&get(&s, &b, "/serverinfo"), "currentgame"), "1");
+        assert_eq!(
+            field(&get(&s, &b, &format!("/resume?{KEYS}")), "resume"),
+            "1"
+        );
+    } else {
+        assert!(list.contains("Resume"));
+        start(&s, &b, Control::Resume.id());
+    }
     sessions.connect_fixture().pause();
-    control(&s, &b, Control::DisconnectMonitor);
+    close_display(&s, &b);
     control(&s, &a, Control::DisconnectInput);
     drop(input);
     for control in [Control::Monitor, Control::Input] {
@@ -172,6 +218,163 @@ fn hidden_tiles_reject_cached_launches_but_keep_existing_owners_in_control() {
     assert_eq!(field(&launch(&s, &a, 1), "gamesession"), "1");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_cached_private_screens_cannot_replace_or_borrow_a_visible_desktop() {
+    use crate::client::routes::Connection;
+
+    let db = Database::new();
+    let (s, owner, other) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    let usage = || sessions.display_usage(&s.pairing.config.snapshot().unwrap().value);
+    let desktop = get(
+        &s,
+        &owner,
+        &format!("/launch?appid=1&virtualDisplay=0&mode=1280x720x60&{KEYS}"),
+    );
+    assert_eq!(field(&desktop, "gamesession"), "1", "{desktop}");
+    let game = sessions.connect_fixture();
+    assert!(!game.reused_display);
+    let original = game.session();
+    assert!(original.remote.is_none() && !original.input_only && original.source.is_none());
+    for device in [&other, &owner] {
+        for id in [Control::Monitor.id(), 2147483515, 2147483605] {
+            unavailable_monitor(&s, &launch(&s, device, id));
+        }
+        let by_uuid = format!(
+            "/launch?appuuid={}&mode=1280x720x60&{KEYS}",
+            Control::Monitor.uuid()
+        );
+        unavailable_monitor(&s, &get(&s, device, &by_uuid));
+        assert!(original.live());
+        assert_eq!(sessions.current_app(), Some(1));
+        assert_eq!(usage().used, 0);
+        assert!(usage().clients.is_empty());
+    }
+    assert!(!s.pairing.connected(&other.cert));
+    game.pause();
+    start(&s, &owner, Control::Resume.id());
+    let resumed = sessions.connect_fixture();
+    assert!(resumed.reused_display);
+    let current = sessions.connected(&owner.cert).unwrap();
+    assert!(current.live() && !original.live());
+    assert_ne!(current.handle(), original.handle());
+    assert_eq!(current.input_member(), original.input_member());
+    assert!(current.remote.is_none() && !current.input_only && current.source.is_none());
+    assert_eq!(sessions.current_app(), Some(1));
+    resumed.pause();
+    close_display(&s, &owner);
+    assert_eq!(sessions.current_app(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_hidden_monitor_profiles_cannot_fall_back_to_the_real_desktop_after_edits() {
+    let db = Database::new();
+    let (s, owner, _) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    let store = crate::catalog_store::CatalogStore::new(s.pairing.host.database.clone());
+    let uuid = "f1a171c5-66eb-4cc1-8d15-9f8d20680845";
+    let id = crate::catalog_store::moonlight_app_id(uuid);
+    for mute in [true, false] {
+        store
+            .update(None, |_| {
+                Ok(vec![json!({
+                    "name": "Work screen", "uuid": uuid, "remote-monitor-profile": true,
+                    "cmd": "unused", "virtual-display-mode": "disabled",
+                    "config-overrides": {"remote_monitor_mute_audio": mute}
+                })])
+            })
+            .unwrap();
+        let list = get(&s, &owner, "/applist");
+        assert!(!list.contains("Work screen") && !list.contains(uuid));
+        unavailable_monitor(&s, &launch(&s, &owner, id));
+        let uri = format!("/launch?appid=-1&appuuid={uuid}&mode=1280x720x60&{KEYS}");
+        unavailable_monitor(&s, &get(&s, &owner, &uri));
+        assert_eq!(sessions.current_app(), None);
+    }
+    store.update(None, |_| Ok(Vec::new())).unwrap();
+    let stale = format!("/resume?appid={id}&pairedSessionApp={id}&{KEYS}");
+    refused(
+        &s,
+        &get(&s, &owner, &stale),
+        ReasonCode::StreamTargetUnavailable,
+    );
+    start(&s, &owner, 1);
+    assert!(sessions.connect_fixture().session().remote.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_operator_disconnect_and_revocation_retire_only_the_callers_input() {
+    let db = Database::new();
+    let (s, a, b) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    start(&s, &b, Control::Input.id());
+    let peer = sessions.connect_fixture();
+    start(&s, &a, Control::Input.id());
+    let first = sessions.connect_fixture();
+    let disconnected = first.session();
+    assert!(s.pairing.disconnect(&a.cert));
+    assert!(!disconnected.live());
+    drop(first);
+    assert!(!get(&s, &a, "/applist").contains("Disconnect Input"));
+    start(&s, &a, Control::Input.id());
+    let active = sessions.connect_fixture();
+    let before = active.session();
+    s.pairing.forget(&a.cert).unwrap();
+    assert!(!before.live());
+    drop(active);
+    s.pairing.host.trust(&a.cert, None).unwrap();
+    assert!(!get(&s, &a, "/applist").contains("Disconnect Input"));
+    assert!(peer.session().live());
+    control(&s, &b, Control::DisconnectInput);
+    assert!(!s.pairing.connected(&b.cert));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_existing_game_and_remote_input_obey_disabled_devices_independently() {
+    use crate::client::access::{CONTROLLER, Grants, KEYBOARD, MOUSE, PEN, TOUCH, VIEW};
+    let db = Database::new();
+    let (s, owner, _) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    s.pairing
+        .config
+        .save(
+            &json!({
+                "keyboard":false, "mouse":false, "controller":true, "native_pen_touch":true
+            }),
+            false,
+            None,
+        )
+        .unwrap();
+    start(&s, &owner, 1);
+    let game = sessions.connect_fixture();
+    let primary = game.session();
+    start(&s, &owner, Control::Input.id());
+    let input = sessions.connect_fixture();
+    let remote = input.session();
+    assert!(remote.input_only && remote.remote.is_some());
+    assert_ne!(primary.input_member(), remote.input_member());
+    let denied = KEYBOARD | MOUSE | CONTROLLER | TOUCH | PEN;
+    for client in [&primary, &remote] {
+        assert!(client.live() && client.can_view());
+        assert!(!client.grants().allows(denied));
+        client.update(Grants(VIEW | denied | crate::client::access::LAUNCH));
+        assert!(!client.grants().uses_input_provider());
+        assert!(!client.direct_allowed(MOUSE));
+    }
+    control(&s, &owner, Control::DisconnectInput);
+    drop(input);
+    assert!(!remote.live() && primary.live());
+    assert_eq!(sessions.current_app(), Some(1));
+    game.pause();
+    close_display(&s, &owner);
+    assert_eq!(sessions.current_app(), None);
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn independent_screens_resume_before_allocating_and_do_not_replace_a_game() {
     let db = Database::new();
@@ -260,6 +463,7 @@ fn independent_screens_resume_before_allocating_and_do_not_replace_a_game() {
     assert_eq!(field(&get(&s, &owner, "/cancel"), "cancel"), "1");
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn monitor_profiles_pin_mute_and_ownership_across_edits_and_disconnects() {
     let db = Database::new();
@@ -443,7 +647,7 @@ fn input_checks_the_effective_operation_even_for_a_cached_id() {
     s.pairing.host.trust(&a.cert, None).unwrap();
     let reply = launch(&s, &a, Control::Input.id());
     refused(&s, &reply, ReasonCode::AuthorizationDenied);
-    start(&s, &a, Control::Monitor.id());
+    start(&s, &a, display_for_controls());
     s.server
         .handler
         .sessions
@@ -451,7 +655,7 @@ fn input_checks_the_effective_operation_even_for_a_cached_id() {
         .unwrap()
         .connect_fixture()
         .pause();
-    control(&s, &a, Control::DisconnectMonitor);
+    close_display(&s, &a);
 }
 
 fn receiver_service(db: &Database, disposable: bool) -> Service {
@@ -791,33 +995,39 @@ fn monitor_play_requires_an_owned_output_and_keeps_the_other_client_available() 
             Control::Monitor.id()
         ),
     );
-    let reply = encrypted_h264_play(&launch, &[0x81; 16]);
-    assert!(reply.starts_with("RTSP/1.0 503"), "{reply}");
-    let id: u64 = reply
-        .lines()
-        .find_map(|line| line.strip_prefix("X-Vibeshine-Audit-ID: "))
-        .unwrap()
-        .parse()
-        .unwrap();
-    let events = s.audit.snapshot().unwrap();
-    let refusal = events.iter().find(|e| e.id.get() == id).unwrap();
-    assert_eq!(refusal.target.kind(), TargetKind::Request);
-    assert_eq!(refusal.decision, Decision::Reject);
-    assert!(reply.contains(&format!(
-        "X-Vibeshine-Reason: {}",
-        refusal.condition.reason.as_str()
-    )));
-    #[cfg(windows)]
-    assert_eq!(refusal.condition.reason, ReasonCode::CaptureNoViableBackend);
-    #[cfg(target_os = "linux")]
+    // A platform with no private displays can reject before opening RTSP.
+    #[cfg(target_os = "macos")]
+    unavailable_monitor(&s, &launch);
+    #[cfg(not(target_os = "macos"))]
     {
-        assert_eq!(
-            refusal.condition.reason,
-            ReasonCode::StreamPreparationDeadlineExceeded
-        );
-        assert!(events.iter().any(|e| e.target == refusal.target
-            && e.decision == Decision::NeedsEvidence
-            && e.condition.reason == ReasonCode::CaptureNoViableBackend));
+        let reply = encrypted_h264_play(&launch, &[0x81; 16]);
+        assert!(reply.starts_with("RTSP/1.0 503"), "{reply}");
+        let id: u64 = reply
+            .lines()
+            .find_map(|line| line.strip_prefix("X-Vibeshine-Audit-ID: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let events = s.audit.snapshot().unwrap();
+        let refusal = events.iter().find(|e| e.id.get() == id).unwrap();
+        assert_eq!(refusal.target.kind(), TargetKind::Request);
+        assert_eq!(refusal.decision, Decision::Reject);
+        assert!(reply.contains(&format!(
+            "X-Vibeshine-Reason: {}",
+            refusal.condition.reason.as_str()
+        )));
+        #[cfg(windows)]
+        assert_eq!(refusal.condition.reason, ReasonCode::CaptureNoViableBackend);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                refusal.condition.reason,
+                ReasonCode::StreamPreparationDeadlineExceeded
+            );
+            assert!(events.iter().any(|e| e.target == refusal.target
+                && e.decision == Decision::NeedsEvidence
+                && e.condition.reason == ReasonCode::CaptureNoViableBackend));
+        }
     }
     assert!(!get(&s, &a, "/applist").contains("Disconnect Monitor"));
     assert!(s.pairing.connected(&b.cert));
@@ -847,6 +1057,7 @@ fn cached_game_copy_resumes_only_the_listed_game_without_owning_it() {
     // Either copy on a secondary client's page must join the same game.
     start(&s, &viewer, 1);
     let original = sessions.connect_fixture();
+    assert!(original.reused_display);
     assert!(sessions.connected(&viewer.cert).unwrap().source.is_some());
     original.pause();
     assert_eq!(sessions.current_app(), Some(1));
@@ -926,6 +1137,7 @@ fn cached_game_copy_resumes_only_the_listed_game_without_owning_it() {
     drop(next);
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn pending_operator_disconnect_and_revocation_cannot_restore_retired_screens() {
     let db = Database::new();
@@ -975,16 +1187,29 @@ fn resume_and_cancel_require_the_actual_operation_even_via_launch_tiles() {
     let a = Device::new();
     s.pairing.host.trust(&a.cert, None).unwrap();
     let sessions = s.server.handler.sessions.as_ref().unwrap();
-    start(&s, &a, Control::Monitor.id());
+    start(&s, &a, display_for_controls());
     sessions.connect_fixture().pause();
     let list = get(&s, &a, "/applist");
     assert!(!list.contains("Disconnect Monitor") && !list.contains("Resume"));
-    for id in [
-        Control::Resume.id(),
-        Control::Monitor.id(),
-        Control::DisconnectMonitor.id(),
-    ] {
+    refused(
+        &s,
+        &launch(&s, &a, Control::Resume.id()),
+        ReasonCode::AuthorizationDenied,
+    );
+    #[cfg(not(target_os = "macos"))]
+    for id in [Control::Monitor.id(), Control::DisconnectMonitor.id()] {
         refused(&s, &launch(&s, &a, id), ReasonCode::AuthorizationDenied);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(!list.contains(&Control::Terminate.uuid()));
+        refused(
+            &s,
+            &launch(&s, &a, Control::Terminate.id()),
+            ReasonCode::AuthorizationDenied,
+        );
+        refused(&s, &get(&s, &a, "/cancel"), ReasonCode::AuthorizationDenied);
+        assert_eq!(sessions.current_app(), Some(1));
     }
     refused(
         &s,
@@ -1004,8 +1229,10 @@ fn legacy_protocol_switch_does_not_replace_vibeshine_input_or_monitor() {
     s.pairing.host.trust(&a.cert, None).unwrap();
     let sessions = s.server.handler.sessions.as_ref().unwrap();
     let list = get(&s, &a, "/applist");
-    assert!(
-        list.contains(&Control::Input.uuid()) && list.contains(&Control::Monitor.uuid()),
+    assert!(list.contains(&Control::Input.uuid()), "{list}");
+    assert_eq!(
+        list.contains(&Control::Monitor.uuid()),
+        !cfg!(target_os = "macos"),
         "{list}"
     );
     assert_eq!(list.matches("<AppTitle>Remote Input</AppTitle>").count(), 1);
@@ -1016,14 +1243,22 @@ fn legacy_protocol_switch_does_not_replace_vibeshine_input_or_monitor() {
     assert!(session.environment.is_empty() && !session.client_commands);
     control(&s, &a, Control::DisconnectInput);
     drop(input);
-    start(&s, &a, Control::Monitor.id());
-    let screen = sessions.connect_fixture();
-    let session = sessions.connected(&a.cert).unwrap();
-    assert!(session.remote_monitor().is_some());
-    assert_eq!(session.plan.as_ref().unwrap().virtual_display, Some(true));
-    assert!(session.environment.is_empty() && !session.client_commands);
-    screen.pause();
-    control(&s, &a, Control::DisconnectMonitor);
+    #[cfg(target_os = "macos")]
+    {
+        unavailable_monitor(&s, &launch(&s, &a, Control::Monitor.id()));
+        assert!(!s.pairing.connected(&a.cert));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        start(&s, &a, Control::Monitor.id());
+        let screen = sessions.connect_fixture();
+        let session = sessions.connected(&a.cert).unwrap();
+        assert!(session.remote_monitor().is_some());
+        assert_eq!(session.plan.as_ref().unwrap().virtual_display, Some(true));
+        assert!(session.environment.is_empty() && !session.client_commands);
+        screen.pause();
+        control(&s, &a, Control::DisconnectMonitor);
+    }
 }
 
 #[test]
@@ -1045,7 +1280,8 @@ fn invalid_monitor_profiles_are_never_treated_as_executable_apps() {
         json!({"name":"Ordinary","uuid":uuid.to_uppercase(),"cmd":"fixture-only"})
     ])).unwrap();
     let list = get(&s, &a, "/applist");
-    assert!(list.contains("Ordinary") && list.contains("Remote Monitor"));
+    assert!(list.contains("Ordinary"));
+    assert_eq!(list.contains("Remote Monitor"), !cfg!(target_os = "macos"));
     assert!(list.contains("<ArtVersion>remote-session-v6</ArtVersion>"));
     for title in ["  remote INPUT", "REMOTE MONITOR", "Terminate"] {
         assert!(!list.contains(&format!("<AppTitle>{title}</AppTitle>")));
@@ -1060,15 +1296,20 @@ fn invalid_monitor_profiles_are_never_treated_as_executable_apps() {
             ReasonCode::StreamTargetUnavailable,
         );
     }
-    start(&s, &a, Control::Monitor.id());
-    s.server
-        .handler
-        .sessions
-        .as_ref()
-        .unwrap()
-        .connect_fixture()
-        .pause();
-    control(&s, &a, Control::DisconnectMonitor);
+    #[cfg(target_os = "macos")]
+    unavailable_monitor(&s, &launch(&s, &a, Control::Monitor.id()));
+    #[cfg(not(target_os = "macos"))]
+    {
+        start(&s, &a, Control::Monitor.id());
+        s.server
+            .handler
+            .sessions
+            .as_ref()
+            .unwrap()
+            .connect_fixture()
+            .pause();
+        control(&s, &a, Control::DisconnectMonitor);
+    }
 }
 
 #[test]
@@ -1297,6 +1538,7 @@ fn only_an_automatic_game_can_fall_back_at_the_screen_limit() {
     assert!(get(&s, &a, "/applist").contains("Disconnect Monitor"));
 }
 
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn game_and_first_monitor_share_one_lease_but_release_their_roles_independently() {
     let db = Database::new();

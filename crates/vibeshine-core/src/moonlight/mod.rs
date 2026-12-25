@@ -3,7 +3,12 @@ mod application;
 mod audio;
 pub(crate) mod calibration;
 mod cancellation;
+#[cfg(not(target_os = "macos"))]
 mod capability;
+#[cfg(target_os = "macos")]
+mod capability {
+    pub(super) mod standard;
+}
 mod compatibility;
 pub(crate) mod console;
 mod projection;
@@ -11,6 +16,8 @@ pub(crate) mod remote;
 pub(crate) use projection::{advertisements, discovery};
 mod client_plan;
 mod crypto;
+#[cfg(any(windows, target_os = "macos"))]
+mod display_request;
 mod enet;
 pub(crate) mod extensions;
 mod hdr;
@@ -23,6 +30,8 @@ pub(crate) use input::direct::Route as PointerRoute;
 pub(crate) use input::vhf::{Preference as WindowsGamepad, inspect_driver};
 mod client_library;
 mod library;
+#[cfg(all(test, unix))]
+pub(crate) use library::{lock_test_preparation, wait_for_test_preparation_cleanup};
 mod media;
 #[cfg(target_os = "linux")]
 mod rtx_hdr;
@@ -129,7 +138,7 @@ fn effective_hdr_request(client: bool, policy: Option<&str>) -> bool {
 
 pub(crate) struct Sessions {
     primary: Arc<Channel>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     desktop_input: input::DesktopInput,
     additional: Mutex<Vec<Arc<Channel>>>,
     remote: remote::State,
@@ -145,6 +154,7 @@ pub(crate) struct Sessions {
     host: NetworkHost,
     stopping: Arc<AtomicBool>,
     logger: Logger,
+    #[cfg(not(target_os = "macos"))]
     capabilities: capability::Capabilities,
     standard_capabilities: capability::standard::Standard,
     finished: Mutex<mpsc::Receiver<()>>,
@@ -181,6 +191,7 @@ struct Launch {
     sockets: Option<Arc<Sockets>>,
     active: bool,
     resume: bool,
+    #[cfg(not(target_os = "macos"))]
     force_player_one: Option<bool>,
     app: Option<library::App>,
     global_prep: Vec<library::Prep>,
@@ -196,6 +207,12 @@ impl Launch {
         self.sockets.is_some()
     }
 
+    #[cfg(target_os = "macos")]
+    fn player_one(&self, _: bool, _: Option<&input::PlayerOne>) -> Option<input::PlayerOne> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn player_one(
         &self,
         primary: bool,
@@ -325,7 +342,7 @@ impl Sessions {
             primary: Arc::new(Channel::new(media_sockets, ports, logger.clone())),
             remote: remote::State::default(),
             additional: Mutex::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             desktop_input: Default::default(),
             paused: Mutex::new(None),
             console_start: Mutex::default(),
@@ -338,6 +355,7 @@ impl Sessions {
             host,
             stopping,
             logger,
+            #[cfg(not(target_os = "macos"))]
             capabilities: capability::Capabilities::default(),
             standard_capabilities: capability::standard::Standard::default(),
             finished: Mutex::new(completion),
@@ -487,6 +505,13 @@ impl Sessions {
         slot
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pyrowave_profiles(&self, _: &Pairing) -> u32 {
+        // The native VideoToolbox path accepts standard codecs only.
+        0
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn pyrowave_profiles(&self, pairing: &Pairing) -> u32 {
         let idle = self.lock().is_none() && self.additional().is_empty();
         self.capabilities.profiles(pairing, idle, &self.logger)
@@ -528,6 +553,8 @@ impl Sessions {
                 .virtual_screen()
                 .session_source()
                 .is_ok_and(hdr_edid::supports);
+        #[cfg(target_os = "macos")]
+        let hdr_supported = false;
         #[cfg(windows)]
         let hdr_supported = self
             .standard_capabilities
@@ -567,7 +594,12 @@ impl Sessions {
                 );
                 buttons.launchers().map(|(_,b)|b.action).collect()
             });
-        if catalog.monitor
+        #[cfg(target_os = "macos")]
+        if !catalog.hidden.contains(&protocol::SessionAction::Monitor) {
+            catalog.hidden.push(protocol::SessionAction::Monitor);
+        }
+        if cfg!(target_os = "macos")
+            || catalog.monitor
             || catalog.input
             || !catalog.view
             || !catalog.launch
@@ -786,6 +818,12 @@ impl Sessions {
             };
             event.revalidate()?;
             if let Some(target) = preview.replacement.take() {
+                #[cfg(target_os = "macos")]
+                if display_request::needs_virtual(&preview.facts, &plan) {
+                    return Err(Failure::StreamTargetUnavailable(
+                        "Replacing this application requires a private or virtual display",
+                    ));
+                }
                 self.close_selected(pairing, certificate, &client, target, request_context)?;
                 event.revalidate()?;
             }
@@ -881,6 +919,16 @@ impl Sessions {
             "The host could not verify the saved launch and display policies",
             || pairing.config.snapshot(),
         )?;
+        #[cfg(target_os = "macos")]
+        let macos_output = if input_only {
+            None
+        } else {
+            display_request::macos_output(
+                &settings.value,
+                app.as_ref().map(|app| &app.display),
+                display_request::needs_virtual(&facts, &plan),
+            )?
+        };
         let global_prep = if resume {
             Vec::new()
         } else {
@@ -957,6 +1005,10 @@ impl Sessions {
             )
             .unwrap_or(false),
         );
+        #[cfg(target_os = "macos")]
+        {
+            stream_settings.macos_output = macos_output;
+        }
         if input_only {
             stream_settings.audio = false;
         } else if let Some(remote::Role::Monitor(monitor)) = remote_role {
@@ -970,6 +1022,7 @@ impl Sessions {
                 .sink
                 .clone_from(&primary.stream_settings.sink);
         }
+        #[cfg(not(target_os = "macos"))]
         if !grants.allows(access::CONTROLLER) && stream_settings.controller {
             let _ = self.logger.log_warning(
                 "Controller input restricted",
@@ -1002,6 +1055,25 @@ impl Sessions {
                 stream_settings.controller,
                 &self.logger,
             );
+        #[cfg(target_os = "macos")]
+        {
+            let controller_requested = settings.value.options.contains_key("controller")
+                || session.gamepad != protocol::GamepadMode::Inherit;
+            if preference("gcpersist", "Controller retention is unavailable on macOS") == Some(true)
+                || controller_requested
+                    && stream_settings.controller
+                    && grants.allows(access::CONTROLLER)
+            {
+                let _ = self.logger.log_warning(
+                    "Controller input unavailable",
+                    "The macOS desktop provider has no virtual gamepad",
+                    "The session keeps supported keyboard and pointer input available",
+                );
+            }
+            stream_settings.controller = false;
+            session.disabled_desktop_inputs =
+                access::disabled_desktop_inputs(Some(&settings.value));
+        }
         session.controller_enabled = stream_settings.controller;
         #[cfg(windows)]
         {
@@ -1067,6 +1139,7 @@ impl Sessions {
         negotiation.set_host_link_bps(routed_link::routed_link_bps(local, peer));
         // The launch pins the same already-qualified profiles as discovery.
         // Never start a new GPU probe while a launch owns the slot.
+        #[cfg(not(target_os = "macos"))]
         if !input_only {
             negotiation.set_pyrowave_profiles(self.capabilities.profiles(
                 pairing,
@@ -1113,6 +1186,7 @@ impl Sessions {
             && matches!(display_policy.virtual_route,
             Some(vibeshine_display_engine::windows::virtual_display::Selection::Create |
                  vibeshine_display_engine::windows::virtual_display::Selection::CreateIsolated));
+        #[cfg(not(target_os = "macos"))]
         let shared_display = if managed {
             #[cfg(windows)]
             let device = session.device_monitor(&display_policy);
@@ -1151,6 +1225,7 @@ impl Sessions {
             sockets: Some(channel.sockets.clone()),
             active: false,
             resume: role == Role::Resume,
+            #[cfg(not(target_os = "macos"))]
             force_player_one: preference(
                 "gcpersist",
                 "The host keeps the existing player-one retention policy",
@@ -1403,7 +1478,7 @@ impl Sessions {
             deadline,
         );
         hooks.client = extension.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             hooks.desktop_input = self.desktop_input.clone();
         }
@@ -1450,7 +1525,7 @@ impl Sessions {
                                 config,
                                 attempt,
                                 (&stream_settings, player_one.clone()),
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 resume_display.as_ref(),
                                 #[cfg(target_os = "linux")]
                                 &mut color_retry,
@@ -1538,6 +1613,7 @@ impl Sessions {
         let Some(start) = start else {
             return Ok(claim.preparation_ended(deadline));
         };
+        #[cfg(not(target_os = "macos"))]
         let prepared = &ready_session.prepared;
         #[cfg(target_os = "linux")]
         if app.as_ref().is_none_or(|app| !app.has_command())
@@ -1550,6 +1626,15 @@ impl Sessions {
                 "The stream has no application command to receive a launch limit",
             );
         }
+        #[cfg(target_os = "macos")]
+        if app.is_none()
+            && global_prep.is_empty()
+            && limiter.as_ref().is_some_and(|policy| {
+                policy.requested(library::desktop().limiter_context(config.mode.fps))
+            })
+        {
+            frame_limiter::warn(&self.logger);
+        }
         #[cfg(windows)]
         let desktop_limiter = app.is_none()
             && limiter.as_ref().is_some_and(|policy| {
@@ -1559,7 +1644,7 @@ impl Sessions {
                 };
                 policy.requested(context)
             });
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let desktop_limiter = false;
         let running = if !resuming
             && !extension
@@ -1608,14 +1693,21 @@ impl Sessions {
                 } else {
                     None
                 };
+                #[cfg(target_os = "macos")]
+                let placement = None;
                 let provider = library::Provider::new(
                     selected.clone(),
                     global_prep.clone(),
                     self.logger.clone(),
                     placement,
                 )
-                .with_limiter(limiter.clone(), config.mode.fps, limiter_backend.clone())
-                .with_pairing(pairing.clone());
+                .with_limiter(
+                    limiter.clone(),
+                    config.mode.fps,
+                    limiter_backend.clone(),
+                );
+                #[cfg(not(target_os = "macos"))]
+                let provider = provider.with_pairing(pairing.clone());
                 #[cfg(target_os = "linux")]
                 let provider = provider.with_launch_color(prepared.launch_color());
                 #[cfg(windows)]
@@ -2083,7 +2175,7 @@ mod tests {
             )),
             remote: remote::State::default(),
             additional: Mutex::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             desktop_input: Default::default(),
             paused: Mutex::new(None),
             console_start: Mutex::default(),
@@ -2096,6 +2188,7 @@ mod tests {
             host,
             stopping: Arc::new(AtomicBool::new(false)),
             logger: Logger::stderr("PLAY fixture"),
+            #[cfg(not(target_os = "macos"))]
             capabilities: capability::Capabilities::default(),
             standard_capabilities: capability::standard::Standard::default(),
             finished: Mutex::new(mpsc::channel().1),
@@ -2138,6 +2231,49 @@ mod tests {
             false,
             &crate::client::hooks::RequestContext::new(),
         )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reservations_require_physical_capture_and_report_only_supported_devices() {
+        let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+        let (sessions, _) = sessions_fixture();
+        assert!(!compatibility::virtual_ready(&pairing));
+        assert_eq!(sessions.pyrowave_profiles(&pairing), 0);
+        let grants = pairing.advertised_grants(access::Grants(u32::MAX), true);
+        assert!(!grants.allows(access::CONTROLLER | access::TOUCH | access::PEN));
+        assert!(grants.view() && grants.catalog());
+        if !vibeshine_input_devices::desktop_input_available() {
+            assert!(!grants.allows(access::KEYBOARD | access::MOUSE));
+        }
+
+        assert!(matches!(
+            reserve_desktop_with(&sessions, &pairing, &[("virtualDisplay", "1")]),
+            Err(Failure::StreamTargetUnavailable(_))
+        ));
+        assert!(sessions.lock().is_none());
+        let launch = reserve_desktop_with(
+            &sessions,
+            &pairing,
+            &[("virtualDisplay", "0"), ("gcpersist", "1")],
+        )
+        .unwrap_or_else(|_| panic!("physical capture should remain available"));
+        {
+            let slot = sessions.lock();
+            let current = slot.as_ref().unwrap();
+            assert!(!current.stream_settings.controller);
+            assert!(current.player_one(true, None).is_none());
+            assert!(current.stream_settings.macos_output.is_none());
+            let session = current.extension.as_ref().unwrap();
+            session.update(access::Grants(u32::MAX));
+            assert!(
+                !session
+                    .grants()
+                    .allows(access::CONTROLLER | access::TOUCH | access::PEN)
+            );
+        }
+        drop(launch);
+        assert!(sessions.lock().is_none());
     }
 
     fn claim_play(sessions: &Arc<Sessions>) -> PlayClaim {
@@ -2467,6 +2603,8 @@ mod tests {
 
     #[test]
     fn play_reports_the_application_failure_after_capture_recovers() {
+        #[cfg(unix)]
+        let _serial = library::lock_test_preparation();
         let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
         let (sessions, audit) = sessions_fixture();
         reserve_desktop(&sessions, &pairing)
@@ -2489,7 +2627,8 @@ mod tests {
         wire.write_all(&sealer.seal(b"PLAY / RTSP/1.0\r\nCSeq: 1\r\n\r\n").unwrap())
             .unwrap();
         let mut capture_receipt = None;
-        let rejected = server.serve_exchange(
+        let rejected = crate::tests::rtsp_fixture::serve_pending(
+            &server,
             |_| {
                 Ok(Box::new(SharedEnvelope(Arc::new(Mutex::new(
                     Envelope::new(&key).unwrap(),
@@ -2678,6 +2817,7 @@ mod tests {
                 sockets: None,
                 active: false,
                 resume: false,
+                #[cfg(not(target_os = "macos"))]
                 force_player_one: None,
                 app: None,
                 global_prep: vec![],
@@ -2690,6 +2830,8 @@ mod tests {
                     None,
                 ),
                 stream_settings: StreamSettings {
+                    #[cfg(target_os = "macos")]
+                    macos_output: None,
                     audio: true,
                     controller: true,
                     sink: None,

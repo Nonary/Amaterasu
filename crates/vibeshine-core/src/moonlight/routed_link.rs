@@ -13,7 +13,7 @@ use std::{
 #[cfg(target_os = "linux")]
 use std::{net::{SocketAddr, UdpSocket}, path::Path};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn routed_link_bps(_: IpAddr, _: IpAddr) -> u64 {
     0
 }

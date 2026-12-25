@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -43,9 +43,9 @@ pub(crate) struct PairingHandler {
     tls: Arc<ServerConfig>,
     http_port: u16,
     https_port: u16,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) sessions: Option<Arc<crate::moonlight::Sessions>>,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     bandwidth_quotas: Mutex<HashMap<[u8; 32], (Instant, u8)>>,
 }
 
@@ -68,7 +68,7 @@ enum RefusalSubject {
     Framing,
     Extension,
     Pairing,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     Launch(Option<Error>),
 }
 
@@ -97,13 +97,13 @@ impl std::error::Error for RefusedRequest {
     }
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 enum AssetReply {
     Found(crate::artwork::Cover),
     Missing,
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 enum ProbeReply {
     Bandwidth,
     RateLimited,
@@ -221,7 +221,7 @@ impl Transport {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn reply_cover(mut self, cover: crate::artwork::Cover) -> io::Result<()> {
         let w = self.io();
         write!(
@@ -239,7 +239,7 @@ impl Transport {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn missing_cover(mut self) -> io::Result<()> {
         self.io().write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         self.io().flush()?;
@@ -251,7 +251,7 @@ impl Transport {
     }
 
     /// Stream the bounded legacy calibration sample without allocating it per request.
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn reply_bandwidth(mut self, cancelled: &AtomicBool) -> io::Result<()> {
         const BYTES: usize = 32 * 1024 * 1024;
         static CHUNK: [u8; 16 * 1024] = [0x5a; 16 * 1024];
@@ -277,25 +277,25 @@ impl Transport {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn reply_probe_limit(mut self) -> io::Result<()> {
         self.io().write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         self.finish_probe_stream()
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn reply_probe_bad_request(mut self) -> io::Result<()> {
         self.io().write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         self.finish_probe_stream()
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn reply_probe_internal_error(mut self) -> io::Result<()> {
         self.io().write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
         self.finish_probe_stream()
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn finish_probe_stream(mut self) -> io::Result<()> {
         self.io().flush()?;
         if let Self::Https(mut wire) = self {
@@ -377,9 +377,9 @@ impl PairingService {
                 tls,
                 http_port: http.local_addr().port(),
                 https_port: https.local_addr().port(),
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 sessions: None,
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 bandwidth_quotas: Mutex::new(HashMap::new()),
             }),
             http,
@@ -398,7 +398,7 @@ impl PairingService {
 
     /// Enable the platform desktop streaming profile on the
     /// managed service. Pairing-only embedders keep their existing behavior.
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub fn enable_desktop_streaming(
         &mut self,
         network: &vibeshine::PluginNetwork,
@@ -508,7 +508,7 @@ impl PairingHandler {
             }
             Err(RequestReadError::Transport(error)) => return Err(error.into()),
         };
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let mut launch = None;
         let incoming = Incoming {
             context: &crate::client::hooks::RequestContext::new(),
@@ -523,24 +523,24 @@ impl PairingHandler {
                 return self.reply_extension(wire, result, condition.as_deref(), logger);
             }
         }
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let mut cover = None;
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let mut probe = None;
         let result = self.observed_dispatch(incoming, || {
             self.dispatch(
                 incoming,
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 &mut launch,
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 &mut cover,
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 &mut probe,
             )
         });
         match result {
             Ok(xml) => {
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 if let Some(probe) = probe {
                     match probe {
                         ProbeReply::Bandwidth => {
@@ -684,7 +684,7 @@ impl PairingHandler {
                     }
                     return Ok(Decision::fulfilled());
                 }
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 if let Some(cover) = cover {
                     match cover {
                         AssetReply::Found(cover) => wire.reply_cover(cover)?,
@@ -693,12 +693,12 @@ impl PairingHandler {
                     return Ok(Decision::fulfilled());
                 }
                 wire.reply(200, "OK", &xml)?;
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 if let Some(reply) = launch {
                     reply.sent();
                 }
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             Err(Failure::Terminated(message)) => {
                 wire.reply(
                     410,
@@ -725,7 +725,7 @@ impl PairingHandler {
                 wire.reply(500, "Pairing service unavailable", "<paired>0</paired>")?;
                 return Err(error);
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             Err(Failure::StreamPrerequisite {
                 route,
                 cause,
@@ -756,7 +756,7 @@ impl PairingHandler {
                         HostEvidence::VerifiedSecurityViolation,
                         RefusalSubject::Pairing,
                     ),
-                    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                    #[cfg(moonlight_host)]
                     Failure::Forbidden(detail) => (
                         403,
                         ReasonCode::AuthorizationDenied,
@@ -764,7 +764,7 @@ impl PairingHandler {
                         HostEvidence::VerifiedSecurityViolation,
                         RefusalSubject::Launch(None),
                     ),
-                    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                    #[cfg(moonlight_host)]
                     Failure::InvalidLaunch(detail) => (
                         400,
                         ReasonCode::HttpInvalidRequest,
@@ -772,7 +772,7 @@ impl PairingHandler {
                         HostEvidence::VerifiedSecurityViolation,
                         RefusalSubject::Launch(None),
                     ),
-                    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                    #[cfg(moonlight_host)]
                     Failure::StreamCapacity(detail) => (
                         409,
                         ReasonCode::StreamCapacityExhausted,
@@ -780,7 +780,7 @@ impl PairingHandler {
                         required_route("Desktop session slot", detail),
                         RefusalSubject::Launch(None),
                     ),
-                    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                    #[cfg(moonlight_host)]
                     Failure::StreamTargetUnavailable(detail) => (
                         404,
                         ReasonCode::StreamTargetUnavailable,
@@ -817,7 +817,7 @@ impl PairingHandler {
             RefusalSubject::Extension => ("Paired client action", "", None),
             RefusalSubject::Framing => ("Moonlight HTTP", "", None),
             RefusalSubject::Pairing => ("Moonlight pairing", "<paired>0</paired>", None),
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             RefusalSubject::Launch(source) => {
                 ("Moonlight launch", "<gamesession>0</gamesession>", source)
             }
@@ -857,15 +857,9 @@ impl PairingHandler {
     fn dispatch(
         &self,
         incoming: Incoming<'_>,
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))] launch: &mut Option<
-            crate::moonlight::LaunchReply,
-        >,
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))] cover: &mut Option<
-            AssetReply,
-        >,
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))] probe: &mut Option<
-            ProbeReply,
-        >,
+        #[cfg(moonlight_host)] launch: &mut Option<crate::moonlight::LaunchReply>,
+        #[cfg(moonlight_host)] cover: &mut Option<AssetReply>,
+        #[cfg(moonlight_host)] probe: &mut Option<ProbeReply>,
     ) -> Result<String, Failure> {
         let Incoming {
             ip,
@@ -874,12 +868,12 @@ impl PairingHandler {
             ..
         } = incoming;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let stream_request = matches!(path, "/launch" | "/resume");
         let mut fields = BTreeMap::new();
         let mut duplicate = false;
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             if stream_request && let Some(previous) = fields.get_mut(&k) {
                 match k.as_ref() {
                     "pairedSessionApp" if path != "/resume" => {}
@@ -912,10 +906,10 @@ impl PairingHandler {
                 duplicate = true;
             }
         }
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let calibration_path = matches!(path, "/pyrowave-udp-probe" | "/pyrowave-bandwidth-probe")
             && self.sessions.is_some();
-        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        #[cfg(not(moonlight_host))]
         let calibration_path = false;
         if duplicate && !calibration_path {
             return Err(Failure::Invalid);
@@ -927,7 +921,7 @@ impl PairingHandler {
                 .request_client(cert, path, |key| fields.get(key).map(|v| v.as_ref()))
         };
         match path {
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             "/launch" | "/resume" if self.sessions.is_none() => {
                 let leaf = transport.leaf()?;
                 self.pairing.authorize_launch(leaf, || {
@@ -936,7 +930,7 @@ impl PairingHandler {
                     ))
                 })
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             "/pyrowave-udp-probe" if self.sessions.is_some() => {
                 let leaf = transport.leaf()?;
                 if !host.trusted(leaf)? {
@@ -991,7 +985,7 @@ impl PairingHandler {
                 });
                 Ok(String::new())
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             "/pyrowave-bandwidth-probe" if self.sessions.is_some() => {
                 let leaf = transport.leaf()?;
                 if !host.trusted(leaf)? {
@@ -1029,7 +1023,7 @@ impl PairingHandler {
                 });
                 Ok(String::new())
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             "/applist" | "/appasset" | "/launch" | "/cancel" | "/resume"
                 if self.sessions.is_some() =>
             {
@@ -1126,24 +1120,24 @@ impl PairingHandler {
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
                     .replace('>', "&gt;");
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let streaming = self.sessions.is_some();
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let streaming = false;
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let current_app: Option<u32> = None;
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let pyrowave_profiles = self
                     .sessions
                     .as_ref()
                     .map_or(0, |sessions| sessions.pyrowave_profiles(&self.pairing));
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let pyrowave_profiles = 0u32;
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let standard_profiles = self.sessions.as_ref().map_or(0, |sessions| {
                     sessions.standard_codec_profiles(&self.pairing)
                 });
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let standard_profiles = 0;
                 let pyrowave_policy = (pyrowave_profiles != 0)
                     .then(|| self.pairing.encoder().pyrowave_policy().ok())
@@ -1171,7 +1165,7 @@ impl PairingHandler {
                         let critical = pyrowave_policy
                             .expect("offered policy")
                             .critical_fec_percentage;
-                        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                        #[cfg(moonlight_host)]
                         let host_link_mbps = self
                             .sessions
                             .as_ref()
@@ -1180,10 +1174,7 @@ impl PairingHandler {
                                 crate::moonlight::routed_link::routed_link_bps(local, ip)
                                     / 1_000_000
                             });
-                        #[cfg(not(any(
-                            target_os = "linux",
-                            all(windows, target_arch = "x86_64")
-                        )))]
+                        #[cfg(not(moonlight_host))]
                         let host_link_mbps = 0;
                         codecs.push_str(&format!("<PyroWaveHostLinkMbps>{host_link_mbps}</PyroWaveHostLinkMbps><PyroWaveBandwidthProbeBytes>33554432</PyroWaveBandwidthProbeBytes><PyroWaveWireBudgetVersion>1</PyroWaveWireBudgetVersion><PyroWaveUdpProbeVersion>1</PyroWaveUdpProbeVersion><PyroWaveUdpHandshakeVersion>1</PyroWaveUdpHandshakeVersion><PyroWaveUdpProbeBurstVersion>1</PyroWaveUdpProbeBurstVersion><PyroWaveCriticalFecPercentage>{critical}</PyroWaveCriticalFecPercentage><PyroWaveMinParityShards>2</PyroWaveMinParityShards>"));
                     }
@@ -1198,7 +1189,7 @@ impl PairingHandler {
                 };
                 let client = client_for(cert)?;
                 let profile = &client.profile;
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let current_app = self
                     .sessions
                     .as_ref()
@@ -1210,7 +1201,7 @@ impl PairingHandler {
                     Some(game) => (game, "VIBESHINE_SERVER_BUSY"),
                     None => (0, "VIBESHINE_SERVER_FREE"),
                 };
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let (game, state, extension) = if profile.active {
                     let discovery = crate::moonlight::discovery(
                         &self.pairing,
@@ -1226,7 +1217,7 @@ impl PairingHandler {
                         crate::moonlight::advertisements(&self.pairing),
                     )
                 };
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let extension = String::new();
                 let session_control = if paired == 1 && streaming && profile.policy.grants().view()
                 {
@@ -1310,7 +1301,7 @@ pub(crate) fn pyrowave_codec_bits(profiles: u32) -> u32 {
     }
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 fn required_route(name: &str, detail: &str) -> HostEvidence {
     HostEvidence::Fallbacks(vibeshine::FallbackAssessment::Complete(vec![
         vibeshine::FallbackCandidate {

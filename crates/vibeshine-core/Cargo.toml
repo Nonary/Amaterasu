@@ -3,6 +3,7 @@ name = "vibeshine-core"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "../host-platform.rs"
 
 [dependencies]
 vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices" }
@@ -30,19 +31,19 @@ serde_json = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["capture"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
 if-addrs = "0.15"
 libc = "0.2"
 nix = { version = "0.32", features = ["process"] }
 rustix = { version = "1.1", features = ["net", "process", "thread", "time"] }
 vibeshine-audio = { path = "../../sdk/modules/host/audio" }
 
-[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
 mdns-sd = { version = "0.21", default-features = false }
 
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+[target.'cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
 socket2 = "0.6"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["software-av1"] }
 vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
 vibeshine-audio = { path = "../../sdk/modules/host/audio" }

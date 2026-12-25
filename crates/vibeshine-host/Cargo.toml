@@ -3,6 +3,7 @@ name = "vibeshine-host"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "../host-platform.rs"
 
 [[bin]]
 name = "vibeshine-core"
@@ -28,7 +29,7 @@ vibeshine-network-reporting = { path = "../../sdk/host-plugins/reporting" }
 serde_json = "1"
 zeroize = "1"
 
-[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
 
 [lints]

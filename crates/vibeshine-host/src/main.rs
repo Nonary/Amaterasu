@@ -445,9 +445,30 @@ fn start_installed_bundle(config: &Path) -> Result<(), Error> {
 }
 
 fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
+    serve_with_operator(
+        database,
+        devices,
+        |request| {
+            eprintln!(
+                "Moonlight pairing request {} from {}. Approve it in the web console.",
+                request.ticket, request.peer
+            )
+        },
+        |_, _| Ok(()),
+    )
+}
+
+// A desktop operator window can share the regular service's lifecycle,
+// resource grants and pairing state. Only the local approval UI changes.
+fn serve_with_operator(
+    database: &Path,
+    devices: &[String],
+    notify: impl Fn(vibeshine_core::ApprovalRequest) + Send + Sync + 'static,
+    ready: impl Fn(&Arc<Pairing>, SocketAddr) -> Result<(), Error>,
+) -> Result<(), Error> {
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     use vibeshine_core::discovery::Advertisement;
     let bundle = std::env::var_os("VIBESHINE_BUNDLE_UPDATES").map(PathBuf::from);
     if let Some(config) = &bundle
@@ -499,13 +520,8 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
     let protected = vibeshine_module_state::protected::core_store()?;
     let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(1024).unwrap()));
     let host = NetworkHost::new(audit.clone(), Arc::new(StderrEmergencyLog));
-    let pairing = Pairing::open_with_protected(database, protected.as_ref(), |request| {
-        eprintln!(
-            "Moonlight pairing request {} from {}. Approve it in the web console.",
-            request.ticket, request.peer
-        )
-    })?
-    .with_steam_artwork_network(host.clone());
+    let pairing = Pairing::open_with_protected(database, protected.as_ref(), notify)?
+        .with_steam_artwork_network(host.clone());
     let pairing = Arc::new(configure_clients(pairing, &host)?);
     pairing.apply_log_settings(&logs)?;
     let mut sessions = Vec::new();
@@ -536,11 +552,11 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
         pairing.initialize_port(port)?;
     }
     let port_logger = vibeshine_module_state::diagnostic_logger("vibeshine-core");
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     let discovery_logger = vibeshine_module_state::diagnostic_logger("moonlight-discovery");
     let stopping = Arc::new(AtomicBool::new(false));
     let (restart, wait) = std::sync::mpsc::sync_channel(1);
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     if let Err(error) = ctrlc::try_set_handler({
         let stopping = stopping.clone();
         let wake = restart.clone();
@@ -567,10 +583,7 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
                     grants.allow_tcp_listen(addr, peers.iter().copied());
                 }
                 grants.allow_tcp_listen(admin, [loopback.into()]);
-                let rtsp = (cfg!(any(
-                    target_os = "linux",
-                    all(windows, target_arch = "x86_64")
-                )) && streaming)
+                let rtsp = (cfg!(moonlight_host) && streaming)
                     .then(|| SocketAddr::from((bind, port + 21)));
                 if let Some(rtsp) = rtsp {
                     grants.allow_rtsp(rtsp, peers.iter().copied());
@@ -593,19 +606,20 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
                         logs: Some(logs.clone()),
                     },
                 )?;
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let (moonlight, stream_error) = {
                     let mut service = moonlight;
                     let error = rtsp
                         .and_then(|rtsp| service.enable_desktop_streaming(&network, rtsp).err());
                     (service, error)
                 };
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let stream_error = None;
                 Ok(((moonlight, console), stream_error))
             })?;
         let moonlight = moonlight.start()?;
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        ready(&pairing, moonlight.http_addr())?;
+        #[cfg(moonlight_host)]
         let (mut discovery, mut discovery_failed): (Option<Advertisement>, _) = (None, false);
         eprintln!(
             "Web console https://{}/  |  Moonlight HTTP {} and HTTPS {}",
@@ -614,7 +628,7 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
             moonlight.https_addr(),
         );
         while !stopping.load(Ordering::Acquire) {
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             if !bind.is_loopback() {
                 let port = moonlight.http_addr().port();
                 let result = match &mut discovery {
@@ -694,10 +708,7 @@ fn select_service_ports<T>(
     mut bind: impl FnMut(u16, bool) -> Result<(T, Option<Error>), Error>,
 ) -> Result<T, Error> {
     const PAIRING_MAX: u16 = u16::MAX - 1;
-    let maximum = if cfg!(any(
-        target_os = "linux",
-        all(windows, target_arch = "x86_64")
-    )) {
+    let maximum = if cfg!(moonlight_host) {
         u16::MAX - 21
     } else {
         PAIRING_MAX

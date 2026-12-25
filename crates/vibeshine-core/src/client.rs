@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 pub(crate) mod access;
 pub(crate) mod actions;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) mod channels;
 mod controls;
 pub(crate) use controls::SessionControls;
@@ -29,11 +29,11 @@ mod provider;
 mod registry;
 use registry::Role;
 pub(crate) mod routes;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) mod stream;
-#[cfg(all(test, any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+#[cfg(all(test, moonlight_host))]
 mod tests;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) mod tuning;
 pub(crate) mod validation;
 
@@ -52,7 +52,7 @@ pub(crate) struct Adapter {
     pub(crate) hooks: hooks::Listeners,
     pub(crate) logger: Logger,
     otp: Mutex<Option<Invitation>>,
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     pub(crate) actions: stream::Actions,
 }
 
@@ -175,7 +175,7 @@ impl Default for Adapter {
             hooks: Default::default(),
             logger: vibeshine_module_state::diagnostic_logger("vibeshine-core.clients"),
             otp: Mutex::default(),
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             actions: Default::default(),
         }
     }

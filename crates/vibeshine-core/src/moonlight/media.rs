@@ -10,19 +10,24 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use vibeshine::desktop_session;
 use vibeshine::encoder::{EncoderRegistry, EncoderVideo};
-use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, Pending, VideoLayer};
+#[cfg(any(test, target_os = "linux", windows))]
+use vibeshine::stream_layers::VideoLayer;
+use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, Pending};
 use vibeshine::{
     FallbackAssessment, FallbackCandidate, FallbackStatus, HostEvidence, ManagedTarget,
     NetworkHost, Origin,
 };
 use vibeshine_network_reporting::{Condition, ReasonCode};
 use vibeshine_sdk::application::ApplicationExit;
+#[cfg(any(target_os = "linux", windows))]
+use vibeshine_sdk::encoder::ColorSpace;
 #[cfg(target_os = "linux")]
 use vibeshine_sdk::encoder::HdrMetadata;
 use vibeshine_sdk::encoder::{
-    AccessUnit, Codec, ColorSpace, DrainResult, EncoderConfig, EncoderControl, EncoderFrame,
-    FrameKind, FrameRate, PyroWaveConfig,
+    AccessUnit, Codec, EncoderConfig, EncoderControl, EncoderFrame, FrameKind, FrameRate,
+    PyroWaveConfig,
 };
 use vibeshine_sdk::logging::{FailureAction, Logger, Warning};
 use vibeshine_sdk::stream::{GamepadFeedback, InputEvent};
@@ -51,6 +56,14 @@ use crate::{
     capture::{FrameColor, VirtualFrame, VirtualScreenSource},
     encoder::KeepFrame,
 };
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{
+    CaptureRetention, SessionFrame, from_encoder_frame, into_encoder_frame, matching_frame,
+};
+#[cfg(target_os = "macos")]
+pub(super) use macos::{DisplayHold, prepare};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -64,6 +77,10 @@ type CaptureRetention = VideoLayer<VirtualFrame, VirtualFrame>;
 use audio::{AudioEndpoint, AudioTransport};
 use feedback::Feedback;
 
+#[cfg(target_os = "macos")]
+const CAPTURE_ROUTE: &str = "macOS desktop capture";
+#[cfg(target_os = "macos")]
+const INPUT_ROUTE: &str = "macOS desktop input";
 const SETUP: Duration = Duration::from_secs(8);
 // Moonlight sends its video probe every 500 ms. A late control handshake
 // should still leave time for two probes, without renewing the setup budget.
@@ -787,7 +804,7 @@ pub(super) fn prepare(
 
 /// A prior route that never produced a usable input remains unverified, even
 /// when the final route reached its encoder probe.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, target_os = "linux")))]
 fn other_capture_input_pending(routes: &[FallbackCandidate], current: usize) -> bool {
     routes
         .iter()
@@ -795,6 +812,7 @@ fn other_capture_input_pending(routes: &[FallbackCandidate], current: usize) -> 
         .any(|(index, candidate)| index != current && candidate.status == FallbackStatus::Untested)
 }
 
+#[cfg(any(target_os = "linux", windows))]
 fn prepare_pyrowave(
     ctx: &Context<'_>,
     config: &mut Config,
@@ -987,77 +1005,70 @@ fn qualify_capture_encoder(
     deadline: Instant,
     (hdr_states, video_traces): (&mut VecDeque<(u64, u64, HdrState)>, &mut trace::Frames),
 ) -> Result<Vec<AccessUnit>, Error> {
+    use desktop_session::QualificationError;
     let deadline = deadline.min(Instant::now() + Duration::from_secs(4));
-    let mut first = Some(first);
     let mut mismatched = false;
-    while !ctx.stopped() && Instant::now() < deadline {
-        let frame =
-            match first.take() {
-                Some(frame) => Some(frame),
-                None => match capture.request_frame().and_then(|pending| {
-                    pending.wait_timeout(deadline.saturating_duration_since(Instant::now()))
-                }) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        if !ctx.stopped() {
-                            let (cause, evidence) = route_failure(CAPTURE_ROUTE, &error);
-                            let receipt = encoder.assess_target(
-                                Condition::new(ReasonCode::CaptureNoViableBackend)
-                                    .with_error(&cause),
-                                evidence,
-                            )?;
-                            ctx.log_assessment(CAPTURE_ROUTE, &cause,
-                            "The host applies the capture decision to the pending PLAY exchange",
-                            receipt.audit_id.get());
-                        }
-                        return Err(error.into());
-                    }
-                },
-            };
-        if let Some(frame) = frame {
+    let result = desktop_session::qualify_with(
+        capture,
+        encoder,
+        first,
+        deadline,
+        || ctx.stopped(),
+        |frame| {
             if !matching_frame(&frame, config) {
                 if !mismatched {
                     warn_capture_mismatch(ctx);
                     mismatched = true;
                 }
-                thread::sleep(Duration::from_millis(2));
-                continue;
+                return Ok(None);
             }
+            let stamp = frame_stamp(&frame);
             if config.pyrowave.is_some()
                 && let Some(state) = picture_hdr_state(&frame, config)
             {
-                hdr_states.push_back((frame.sequence, frame.timestamp_ns, state));
+                hdr_states.push_back((stamp.0, stamp.1, state));
                 if hdr_states.len() > 256 {
                     hdr_states.pop_front();
                 }
             }
-            let stamp = (frame.sequence, frame.timestamp_ns);
-            let flow = video_traces.captured(frame.timestamp_ns);
+            let flow = video_traces.captured(stamp.1);
             let _scope = flow.context();
-            let receipt = encoder.video().encode(into_encoder_frame(frame))?;
+            let receipt = desktop_session::submit(encoder, into_encoder_frame(frame), deadline)?;
             video_traces.submitted(stamp, flow);
-            if let Some(units) =
-                receipt.wait_timeout(deadline.saturating_duration_since(Instant::now()))?
-                && !units.is_empty()
-            {
-                video_traces.await_transport(&units);
-                return Ok(units);
+            Ok(Some(receipt))
+        },
+    );
+    match result {
+        Ok(units) => {
+            video_traces.await_transport(&units);
+            Ok(units)
+        }
+        Err(QualificationError::Capture(error)) => {
+            if !ctx.stopped() {
+                let (cause, evidence) = route_failure(CAPTURE_ROUTE, &error);
+                let receipt = encoder.assess_target(
+                    Condition::new(ReasonCode::CaptureNoViableBackend).with_error(&cause),
+                    evidence,
+                )?;
+                ctx.log_assessment(
+                    CAPTURE_ROUTE,
+                    &cause,
+                    "The host applies the capture decision to the pending PLAY exchange",
+                    receipt.audit_id.get(),
+                );
             }
+            Err(error.into())
         }
-        let ready = encoder
-            .request_output()?
-            .wait_timeout(deadline.saturating_duration_since(Instant::now()))?;
-        if !ready.is_empty() {
-            video_traces.await_transport(&ready);
-            return Ok(ready);
+        Err(QualificationError::Encoder(error)) => Err(error.into()),
+        Err(QualificationError::Interrupted) => {
+            Err(io::Error::from(io::ErrorKind::Interrupted).into())
         }
-        thread::sleep(Duration::from_millis(2));
+        Err(QualificationError::TimedOut) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "No coded picture arrived during Moonlight admission",
+        )
+        .into()),
     }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "No coded picture arrived during Moonlight admission",
-    )
-    .into())
 }
 
 /// The encoder must accept its session binding before PLAY can commit.
@@ -1213,7 +1224,7 @@ fn stream(
     }
     let media_thread = thread::current();
     let mut capture_retry = Instant::now();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let mut next_capture = Instant::now();
     #[cfg(target_os = "linux")]
     let mut next_sdr_repair = Instant::now();
@@ -1572,7 +1583,7 @@ fn stream(
                 match result {
                     Ok(frame) => {
                         first = frame.map(|frame| {
-                            let flow = video_output.traces.captured(frame.timestamp_ns);
+                            let flow = video_output.traces.captured(frame_stamp(&frame).1);
                             (frame, flow)
                         });
                     }
@@ -1587,7 +1598,7 @@ fn stream(
                     let _scope = flow.context();
                     #[cfg(target_os = "linux")]
                     let expected = capture_config(config, desktop.display.render);
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     let expected = config;
                     if !matching_frame(&frame, expected) {
                         #[cfg(target_os = "linux")]
@@ -1626,8 +1637,7 @@ fn stream(
                         }
                         missing_mastering = missing;
                     }
-                    let sequence = frame.sequence;
-                    let timestamp = frame.timestamp_ns;
+                    let (sequence, timestamp) = frame_stamp(&frame);
                     match encoder
                         .video()
                         .try_encode_and_wake(into_encoder_frame(frame), &media_thread)
@@ -1666,14 +1676,14 @@ fn stream(
             // as soon as the staging slot is free.
             #[cfg(target_os = "linux")]
             let capture_due = true;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let capture_due = now >= next_capture;
             if first.is_none() && capture_pending.is_none() && capture_due {
                 if let Some(layer) = &capture {
                     match layer.request_frame_and_wake(&media_thread) {
                         Ok(receipt) => {
                             capture_pending = Some(receipt);
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "macos"))]
                             {
                                 next_capture = now + cadence;
                             }
@@ -1692,6 +1702,8 @@ fn stream(
                         desktop.observers.as_deref(),
                         ctx.hooks.clone(),
                     );
+                    #[cfg(target_os = "macos")]
+                    let reopened = desktop.display.open(ctx, &desktop.retained);
                     #[cfg(windows)]
                     let reopened = desktop.windows_route.reopen(
                         ctx.logger,
@@ -1767,7 +1779,7 @@ fn stream(
         } else {
             display.for_pause(application.is_some() || claim.has_guests(), ctx.logger)
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let paused_display = display.clone();
         claim.retain_game(&mut application, paused_display, player_one);
     }
@@ -1788,15 +1800,8 @@ fn stream(
         drop(keyframe_control);
         drop(tuning);
         let deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < deadline {
-            match encoder.request_drain().and_then(|receipt| {
-                receipt.wait_timeout(deadline.saturating_duration_since(Instant::now()))
-            }) {
-                Ok(DrainResult::Complete) => return,
-                Ok(DrainResult::Output(_)) => {}
-                Ok(DrainResult::Pending) => thread::sleep(Duration::from_millis(1)),
-                Err(_) => break,
-            }
+        if desktop_session::drain(&encoder, deadline, drop).is_ok() {
+            return;
         }
         let _ = logger.log_warning(
             "Moonlight stream operation",
@@ -1950,7 +1955,7 @@ fn route_failure(route: &str, error: &LayerError) -> (String, HostEvidence) {
     (cause, one_route(route, status))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn route_failure(route: &str, error: &LayerError) -> (String, HostEvidence) {
     let cause = match error {
         LayerError::Provider(..) => format!("{route} could not complete this operation"),
@@ -2033,6 +2038,11 @@ fn attach_player_one(pad: PlayerOne, logger: &Logger) -> Option<PlayerOneRoute> 
     {
         PlayerOneRoute::open(pad, logger)
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = logger;
+        match pad {}
+    }
 }
 
 fn open_input(
@@ -2061,8 +2071,10 @@ fn open_input(
         let provider = LinuxInput::open(context.logger().clone(), haptics_pcm)?
             .with_player_one(player_one)
             .with_gamepad(hooks.client.as_ref().map(|s| s.gamepad).unwrap_or_default());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let provider = {
+            #[cfg(target_os = "macos")]
+            let _ = player_one;
             let _ = haptics_pcm;
             let member = hooks
                 .client
@@ -2110,7 +2122,19 @@ fn from_encoder_frame(frame: EncoderFrame) -> Option<SessionFrame> {
     }
 }
 
+fn frame_stamp(frame: &SessionFrame) -> (u64, u64) {
+    #[cfg(target_os = "macos")]
+    return (frame.sequence(), frame.timestamp_ns());
+    #[cfg(any(target_os = "linux", windows))]
+    return (frame.sequence, frame.timestamp_ns);
+}
+
 fn picture_hdr_state(frame: &SessionFrame, config: Config) -> Option<HdrState> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (frame, config);
+        Some(HdrState::disabled())
+    }
     #[cfg(target_os = "linux")]
     return super::rtx_hdr::state(frame.color, config.hdr_requested, config.rtx_hdr);
     #[cfg(windows)]
@@ -2740,7 +2764,7 @@ impl InputDelivery {
             {
                 // Revoke the retiring worker without reattaching a device
                 // for a client that no longer has controller access.
-                drop(route.park());
+                let _ = route.park();
             }
             self.release_input(ctx.logger);
         }
@@ -3539,7 +3563,7 @@ mod tests {
     mod capture_color;
     mod dialect;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const NO_BUFFERS: i32 = rustix::io::Errno::NOBUFS.raw_os_error();
     #[cfg(windows)]
     const NO_BUFFERS: i32 = windows_sys::Win32::Networking::WinSock::WSAENOBUFS;
@@ -4404,6 +4428,20 @@ mod tests {
         );
     }
 
+    // Even loopback delivery can complete after send_to returns. The tests
+    // below intentionally give the nonblocking receiver exactly one tick.
+    fn deliver_datagram(peer: &UdpSocket, host: &UdpSocket, payload: &[u8]) {
+        assert_eq!(
+            peer.send_to(payload, host.local_addr().unwrap()).unwrap(),
+            payload.len()
+        );
+        host.set_nonblocking(false).unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (size, sender) = host.peek_from(&mut [0; 4096]).unwrap();
+        host.set_nonblocking(true).unwrap();
+        assert_eq!((size, sender), (payload.len(), peer.local_addr().unwrap()));
+    }
+
     fn connected_control() -> (Control, UdpSocket, UdpSocket) {
         use super::super::enet::{
             self, CONTROL_CHANNEL, Command, CommandBody, Connect, Datagram, FLAG_ACKNOWLEDGE,
@@ -4573,6 +4611,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let route = ControlRoute {
             socket: &host,
@@ -4632,11 +4672,11 @@ mod tests {
         assert!(control.hdr_ready());
     }
 
-    fn fill_control_queue(control: &mut Control, now: u64) {
-        for _ in 0..1024 {
+    fn fill_control_queue(control: &mut Control, now: u64) -> usize {
+        for count in 0..1024 {
             match control.peer.send(0, b"queued", Delivery::Unsequenced, now) {
                 Ok(()) => {}
-                Err(PeerError::Busy) => return,
+                Err(PeerError::Busy) => return count,
                 Err(error) => panic!("unexpected send error {error}"),
             }
         }
@@ -4656,6 +4696,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let route = ControlRoute {
             socket: &host,
@@ -4672,9 +4714,11 @@ mod tests {
             (4, true, request.as_slice()),
         ] {
             control.capture_timing = enabled;
-            if group == 3 {
-                fill_control_queue(&mut control, route.started.elapsed().as_millis() as u64);
-            }
+            let queued = if group == 3 {
+                fill_control_queue(&mut control, route.started.elapsed().as_millis() as u64)
+            } else {
+                0
+            };
             let data = sealer.seal(0x5510, payload).unwrap();
             let datagram = Datagram {
                 header: Header {
@@ -4689,12 +4733,11 @@ mod tests {
                     body: CommandBody::SendUnsequenced { group, data },
                 }],
             };
-            client
-                .send_to(
-                    &enet::encode(&datagram, &Limits::default()).unwrap(),
-                    host.local_addr().unwrap(),
-                )
-                .unwrap();
+            deliver_datagram(
+                &client,
+                &host,
+                &enet::encode(&datagram, &Limits::default()).unwrap(),
+            );
             assert!(
                 control
                     .tick(None, route, 0, &settings, false)
@@ -4704,11 +4747,21 @@ mod tests {
             );
             assert_eq!(control.warned_timing, group == 3);
             if group == 3 {
-                // Discard the fixture traffic before checking the next actual reply.
-                while control.peer.pop_datagram().is_some() {}
-                client.set_nonblocking(true).unwrap();
-                while client.recv_from(&mut [0; 2048]).is_ok() {}
-                client.set_nonblocking(false).unwrap();
+                // A temporary WouldBlock does not mean loopback delivery has
+                // finished. Account for every pressure packet before testing
+                // the real reply, using the fixture's bounded receive timeout.
+                let unsent = std::iter::from_fn(|| control.peer.pop_datagram()).count();
+                assert!(unsent <= queued);
+                for _ in unsent..queued {
+                    let mut bytes = [0; 2048];
+                    let (size, _) = client.recv_from(&mut bytes).unwrap();
+                    let datagram = enet::decode(&bytes[..size], &Limits::default()).unwrap();
+                    assert!(matches!(
+                        datagram.commands.as_slice(),
+                        [Command { body: CommandBody::SendUnsequenced { data, .. }, .. }]
+                            if data == b"queued"
+                    ));
+                }
             }
         }
         let mut bytes = [0; 2048];
@@ -4780,6 +4833,8 @@ mod tests {
                 controller: false,
                 sink: None,
                 local_audio: true,
+                #[cfg(target_os = "macos")]
+                macos_output: None,
             };
             let route = ControlRoute {
                 socket: &host,
@@ -4832,6 +4887,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let route = ControlRoute {
             socket: &host,
@@ -4852,12 +4909,11 @@ mod tests {
                 body: CommandBody::Disconnect { data: 0 },
             }],
         };
-        client
-            .send_to(
-                &enet::encode(&disconnect, &Limits::default()).unwrap(),
-                host.local_addr().unwrap(),
-            )
-            .unwrap();
+        deliver_datagram(
+            &client,
+            &host,
+            &enet::encode(&disconnect, &Limits::default()).unwrap(),
+        );
         let actions = control.tick(None, route, 0, &settings, false).unwrap();
         assert_eq!(control.peer.state(), State::Disconnected);
         assert!(matches!(actions.exit, Some(ControlExit::Closed)));
@@ -4873,6 +4929,8 @@ mod tests {
                 controller: false,
                 sink: None,
                 local_audio: true,
+                #[cfg(target_os = "macos")]
+                macos_output: None,
             };
             let mut route = ControlRoute {
                 socket: &host,
@@ -4901,6 +4959,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let route = ControlRoute {
             socket: &host,
@@ -4946,6 +5006,8 @@ mod tests {
                     controller: false,
                     sink: None,
                     local_audio: true,
+                    #[cfg(target_os = "macos")]
+                    macos_output: None,
                 };
                 let mut control = Control::new(&key, 0x11223344).unwrap();
                 control
@@ -5094,6 +5156,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let mut control = Control::new(&[42; 16], 1).unwrap();
         let now = Instant::now();
@@ -5137,6 +5201,8 @@ mod tests {
             controller: false,
             sink: None,
             local_audio: true,
+            #[cfg(target_os = "macos")]
+            macos_output: None,
         };
         let mut actions = Actions::default();
         actions.queue_input(
@@ -5262,11 +5328,7 @@ mod tests {
         let socket = Sockets::bind(IpAddr::from([127, 0, 0, 1]), [0; 3]).unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         let source = client.local_addr().unwrap();
-        let send = |bytes| {
-            client
-                .send_to(bytes, socket.video.local_addr().unwrap())
-                .unwrap()
-        };
+        let send = |bytes: &[u8]| deliver_datagram(&client, &socket.video, bytes);
         let mut peer = None;
         send(&[2; 20]);
         receive_probe(&socket.video, source.ip(), &[1; 16], &mut peer).unwrap();
@@ -5423,8 +5485,8 @@ mod tests {
         };
         #[cfg(target_os = "linux")]
         assert!(matches!(routes[0].status, FallbackStatus::Failed(_)));
-        // Losing access to the Windows desktop can be temporary.
-        #[cfg(windows)]
+        // Losing access to the desktop can be temporary.
+        #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(routes[0].status, FallbackStatus::Untested);
         input.reopen(&logger, |logger| open(false, logger)).unwrap();
         input.deliver(&logger);

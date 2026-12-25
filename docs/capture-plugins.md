@@ -16,7 +16,7 @@ existing `PluginManager` instead. Register once per manager.
 | --- | --- | --- |
 | Linux | Pinned `VirtualScreenSource` | Virtual Screen worker with its existing DMA-BUF handoff and observers |
 | Windows x64 | Pinned `CaptureRequest` with monitor, route, size, frame rate and `input()` | Moonlight startup, fallback and reopen, or `DesktopCapture` |
-| macOS | Pinned `CaptureRequest` with display, size, frame rate and `input()` | `DesktopCapture` with a custom provider or ScreenCaptureKit |
+| macOS | Pinned `CaptureRequest` with display, size, frame rate and `input()` | Moonlight startup and reopen, or `DesktopCapture` with an app provider or ScreenCaptureKit |
 
 For Windows and macOS, start with the existing manager and video layer.
 The example uses Amaterasu’s Rust dependencies. The module state crate
@@ -69,9 +69,10 @@ another compatible route on the pinned output.
   [ScreenCaptureKit](../sdk/modules/host/README.md#macos-desktop-capture)
   supplies native NV12. Use `with_input` for a different owner contract.
   `check_macos_desktop` tests the supplied handle through the encoder.
-  The Mac integration supports embedded hosts and `vibeshine-core encode-check`.
-  The bundled `serve` daemon still needs a protected identity backend and
-  a Mac Moonlight session implementation.
+  The [Mac host](macos.md) runs the same selector for `serve` and embedded
+  sessions. The SDK repeats a retained idle image inside the built-in source
+  while VideoToolbox warms up. A replacement controls its own cadence.
+  A blank, suspended or failed source invalidates the retained image.
 
 The command-line encoder check uses the built-in sources when no plugins
 are registered. Signed out-of-process capture observers remain Linux-only.
@@ -97,6 +98,7 @@ loopback, with the replacement selected first and the original restored on relau
 # Windows x64
 cargo test --locked -p vibeshine-core --lib windows_capture_plugins_ -- --ignored --test-threads=1
 # macOS
+cargo test --locked -p vibeshine-core --lib macos_streaming:: -- --ignored --test-threads=1
 cargo test --locked -p vibeshine-core --lib macos_capture_plugins_encode_ -- --ignored --test-threads=1
 cargo test --locked -p vibeshine-core --lib macos_capture_plugins_live_desktop -- --ignored --test-threads=1
 ```

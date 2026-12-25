@@ -981,10 +981,12 @@ fn console_requires_login_validates_commands_and_preserves_grants_on_legacy_edit
     assert_eq!(apps["apps"][0]["uuid"], "Red");
     assert_eq!(apps["host_uuid"], s.pairing.host.id);
     assert_eq!(apps["current_app"], "");
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let record = r#"echo "$APOLLO_APP_STATUS.$APOLLO_CLIENT_WIDTH" >> phases"#;
     #[cfg(windows)]
     let record = "echo %APOLLO_APP_STATUS%.%APOLLO_CLIENT_WIDTH%>>phases";
+    #[cfg(unix)]
+    let _serial = crate::moonlight::lock_test_preparation();
     let preset = json!({"uuid":APP,"name":"Local desktop","working-dir":assets,
         "prep-cmd":[{"do":record,"undo":record,"resource":"test.apollo.local-desktop"}]});
     client.json("POST", "/api/apps", Some(preset));
@@ -1032,6 +1034,8 @@ fn console_requires_login_validates_commands_and_preserves_grants_on_legacy_edit
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(phases(), ["STARTING.1280", "TERMINATING.1280"]);
+    #[cfg(unix)]
+    crate::moonlight::wait_for_test_preparation_cleanup();
     for removed in [1, 0] {
         assert_eq!(
             client.json("POST", "/api/apps/delete", Some(json!({"uuid":APP})))["removed"],
@@ -1142,6 +1146,16 @@ fn remote_input_leaves_the_game_resumable_and_terminate_is_idempotent() {
     assert_eq!(field(&tls(&s, &viewer, &game), "gamesession"), "1");
     sessions.pause_fixture(false);
     let resume = format!("/resume?appid=0&mode=640x480x59.94&virtualDisplay=1&{CREDENTIALS}");
+    #[cfg(target_os = "macos")]
+    let resume = {
+        assert_audited(
+            &s,
+            &tls(&s, &owner, &resume),
+            404,
+            ReasonCode::StreamTargetUnavailable,
+        );
+        resume.replace("virtualDisplay=1", "virtualDisplay=0")
+    };
     assert_eq!(field(&tls(&s, &owner, &resume), "resume"), "1");
     let resumed = sessions.connect_fixture();
     assert_eq!(
@@ -1253,12 +1267,25 @@ fn operator_can_select_apollo_pairing_defaults_without_replacing_existing_permis
         403,
         ReasonCode::AuthorizationDenied,
     );
+    #[cfg(target_os = "macos")]
+    {
+        assert_audited(
+            &s,
+            &tls(&s, &first, &launch),
+            404,
+            ReasonCode::StreamTargetUnavailable,
+        );
+        settings(&s, json!({"headless_mode":false}));
+    }
     assert_eq!(field(&tls(&s, &first, &launch), "gamesession"), "1");
     let sessions = s.server.handler.sessions.as_ref().unwrap();
     let live = sessions.connect_fixture();
     let session = sessions.connected(&first.cert).unwrap();
     let plan = session.plan.as_ref().unwrap();
-    assert_eq!(plan.virtual_display, Some(true));
+    assert_eq!(
+        plan.virtual_display,
+        (!cfg!(target_os = "macos")).then_some(true)
+    );
     assert_eq!(plan.virtual_mode().refresh_millihz, 119_880);
     assert_eq!(plan.display.refresh_millihz, 59_940);
     assert!(session.client.profile.suppress_rumble);
@@ -1404,6 +1431,16 @@ fn simultaneous_viewer_and_remote_input_keep_the_owners_display_and_authority() 
     assert_eq!(field(&reply, "gamesession"), "1");
     let primary = sessions.connect_fixture();
     let owner_session = sessions.connected(&owner.cert).unwrap();
+    #[cfg(target_os = "macos")]
+    let join = {
+        assert_audited(
+            &s,
+            &tls(&s, &viewer, &join),
+            404,
+            ReasonCode::StreamTargetUnavailable,
+        );
+        join.replace("virtualDisplay=1", "virtualDisplay=0")
+    };
     let viewer_reply = tls(&s, &viewer, &join);
     assert_eq!(field(&viewer_reply, "resume"), "1", "{viewer_reply}");
     // Same IP and a pending encrypted exchange. A third request cannot

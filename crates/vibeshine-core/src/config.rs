@@ -50,8 +50,15 @@ fn deserialize_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 fn catalog() -> &'static BTreeMap<String, Value> {
     static CATALOG: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!("settings-catalog.json"))
-            .expect("valid bundled settings catalog")
+        let mut catalog: BTreeMap<String, Value> =
+            serde_json::from_str(include_str!("settings-catalog.json"))
+                .expect("valid bundled settings catalog");
+        if cfg!(target_os = "macos") {
+            // A round trip through the console must not turn the physical
+            // desktop into a request for an unavailable private monitor.
+            catalog.get_mut("virtual_display_mode").unwrap()["default"] = "disabled".into();
+        }
+        catalog
     })
 }
 

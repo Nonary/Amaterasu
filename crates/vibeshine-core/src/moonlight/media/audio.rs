@@ -474,11 +474,15 @@ fn open_desktop_audio(
             let provider = vibeshine_audio::LinuxDesktopAudioProvider { duration_ms, sink };
             #[cfg(windows)]
             let provider = vibeshine_audio::WindowsDesktopAudioProvider { duration_ms, sink };
+            #[cfg(target_os = "macos")]
+            let provider = vibeshine_audio::MacDesktopAudioProvider { duration_ms, sink };
             let mut decision = vibeshine_sdk::outcome::Decision::default();
             #[cfg(target_os = "linux")]
             let result = provider.open(&mut decision);
             #[cfg(windows)]
             let result = provider.open_with_logger(context.logger(), &mut decision);
+            #[cfg(target_os = "macos")]
+            let result = provider.open_with_context(&context, &mut decision);
             if let Err(cause) = decision.check_result(result.is_ok()) {
                 vibeshine_sdk::outcome::report_violation(
                     context.logger(),
@@ -663,6 +667,56 @@ mod tests {
         assert_eq!(sequences, [0, 1]);
     }
 
+    #[derive(Default)]
+    struct AudioGroups {
+        data: Vec<(u16, u32)>,
+        parity: Vec<(u8, u16)>,
+    }
+
+    // Bound production by completed groups, not by how fast the loopback
+    // receiver sees each datagram. On macOS even the last two FEC packets
+    // can arrive on separate ticks, after the next group has already begun.
+    fn collect_audio_groups(
+        transport: &mut AudioTransport,
+        receive: &UdpSocket,
+        count: usize,
+        mut tick: impl FnMut(&mut AudioTransport),
+    ) -> AudioGroups {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut queued = 0;
+        while queued < count && Instant::now() < deadline {
+            let before = transport.packetizer.next_sequence();
+            let finishing = transport.packetizer.required_datagrams() == 3;
+            tick(transport);
+            if finishing && transport.packetizer.next_sequence() == before.wrapping_add(1) {
+                queued += 1;
+            }
+            thread::yield_now();
+        }
+        assert_eq!(queued, count);
+        let mut groups = AudioGroups::default();
+        let mut packet = [0; 128];
+        for _ in 0..count * 6 {
+            receive
+                .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))
+                .unwrap();
+            let (size, _) = receive.recv_from(&mut packet).unwrap();
+            if size >= 12 && packet[1] == 97 {
+                groups.data.push((
+                    u16::from_be_bytes([packet[2], packet[3]]),
+                    u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
+                ));
+            } else if size >= 24 && packet[1] == 127 {
+                groups
+                    .parity
+                    .push((packet[12], u16::from_be_bytes([packet[14], packet[15]])));
+            } else {
+                panic!("unexpected audio datagram");
+            }
+        }
+        groups
+    }
+
     #[test]
     fn empty_reopens_do_not_advance_clock_until_audio_arrives() {
         use std::sync::{
@@ -706,43 +760,28 @@ mod tests {
             transport.last_packet = Some(prior);
             let opens = Arc::new(AtomicUsize::new(0));
             let receive = UdpSocket::bind("127.0.0.1:0").unwrap();
-            receive.set_nonblocking(true).unwrap();
             let send = UdpSocket::bind("127.0.0.1:0").unwrap();
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut data = Vec::new();
-            let mut parity = Vec::new();
-            while data.len() < 4 && Instant::now() < deadline {
-                transport.next_send = Instant::now();
-                transport.retry_at = Instant::now();
-                let attempts = opens.clone();
-                transport.tick_with(
-                    &send,
-                    receive.local_addr().unwrap(),
-                    |_, _| {},
-                    move |logger, _, _, _| {
-                        let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                        AudioLayer::start_with_context(logger.clone(), move |_| {
-                            Ok(Fixture {
-                                empty: attempt < 2,
-                                sequence: 7,
-                                toc: if duration == 5 { 0x8c } else { 0x94 },
+            let AudioGroups { data, parity } =
+                collect_audio_groups(&mut transport, &receive, 1, |transport| {
+                    transport.next_send = Instant::now();
+                    transport.retry_at = Instant::now();
+                    let attempts = opens.clone();
+                    transport.tick_with(
+                        &send,
+                        receive.local_addr().unwrap(),
+                        |_, _| {},
+                        move |logger, _, _, _| {
+                            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                            AudioLayer::start_with_context(logger.clone(), move |_| {
+                                Ok(Fixture {
+                                    empty: attempt < 2,
+                                    sequence: 7,
+                                    toc: if duration == 5 { 0x8c } else { 0x94 },
+                                })
                             })
-                        })
-                    },
-                );
-                let mut packet = [0; 128];
-                while let Ok((size, _)) = receive.recv_from(&mut packet) {
-                    if size >= 12 && packet[1] == 97 {
-                        data.push((
-                            u16::from_be_bytes([packet[2], packet[3]]),
-                            u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
-                        ));
-                    } else if size >= 24 && packet[1] == 127 {
-                        parity.push((packet[12], u16::from_be_bytes([packet[14], packet[15]])));
-                    }
-                }
-                thread::yield_now();
-            }
+                        },
+                    );
+                });
             assert_eq!(opens.load(Ordering::SeqCst), 3);
             assert_eq!(data.len(), 4);
             let first = data[0].0;
@@ -808,48 +847,33 @@ mod tests {
             for (initial, expected) in [(1, 8), (3, 12)] {
                 let mut transport = test_transport(duration);
                 let receive = UdpSocket::bind("127.0.0.1:0").unwrap();
-                receive.set_nonblocking(true).unwrap();
                 let send = UdpSocket::bind("127.0.0.1:0").unwrap();
                 let opens = Arc::new(AtomicUsize::new(0));
-                let deadline = Instant::now() + Duration::from_secs(2);
-                let mut data = Vec::new();
-                let mut parity = Vec::new();
-                while (data.len() < 8 || parity.len() < 4) && Instant::now() < deadline {
-                    transport.next_send = Instant::now();
-                    transport.retry_at = Instant::now();
-                    if transport.source_sequence.is_none() && transport.last_packet.is_some() {
-                        transport.last_packet = Some(Instant::now());
-                    }
-                    let attempts = opens.clone();
-                    transport.tick_with(
-                        &send,
-                        receive.local_addr().unwrap(),
-                        |_, _| {},
-                        move |logger, _, _, _| {
-                            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                            AudioLayer::start_with_context(logger.clone(), move |_| {
-                                Ok(Fixture {
-                                    attempt,
-                                    call: 0,
-                                    initial,
-                                    toc: if duration == 5 { 0x8c } else { 0x94 },
-                                })
-                            })
-                        },
-                    );
-                    let mut packet = [0; 128];
-                    while let Ok((size, _)) = receive.recv_from(&mut packet) {
-                        if size >= 12 && packet[1] == 97 {
-                            data.push((
-                                u16::from_be_bytes([packet[2], packet[3]]),
-                                u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
-                            ));
-                        } else if size >= 24 && packet[1] == 127 {
-                            parity.push((packet[12], u16::from_be_bytes([packet[14], packet[15]])));
+                let AudioGroups { data, parity } =
+                    collect_audio_groups(&mut transport, &receive, 2, |transport| {
+                        transport.next_send = Instant::now();
+                        transport.retry_at = Instant::now();
+                        if transport.source_sequence.is_none() && transport.last_packet.is_some() {
+                            transport.last_packet = Some(Instant::now());
                         }
-                    }
-                    thread::yield_now();
-                }
+                        let attempts = opens.clone();
+                        transport.tick_with(
+                            &send,
+                            receive.local_addr().unwrap(),
+                            |_, _| {},
+                            move |logger, _, _, _| {
+                                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                                AudioLayer::start_with_context(logger.clone(), move |_| {
+                                    Ok(Fixture {
+                                        attempt,
+                                        call: 0,
+                                        initial,
+                                        toc: if duration == 5 { 0x8c } else { 0x94 },
+                                    })
+                                })
+                            },
+                        );
+                    });
                 assert_eq!(opens.load(Ordering::SeqCst), 3);
                 let expected_sequences = [
                     0,

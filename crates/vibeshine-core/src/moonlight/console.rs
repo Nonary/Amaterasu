@@ -154,6 +154,20 @@ impl Sessions {
             .config
             .snapshot()
             .map_err(|_| StartError::Unavailable)?;
+        #[cfg(target_os = "macos")]
+        display_request::macos_output(
+            &snapshot.value,
+            Some(&app.display),
+            display_request::needs_virtual(&facts, &plan),
+        )
+        .map_err(|_| {
+            let _ = self.logger.log_warning(
+                "Console launch has no usable macOS display",
+                "The application requests a virtual display or an invalid physical output",
+                "The host keeps the application stopped so it can be retried with a valid physical display",
+            );
+            StartError::Unavailable
+        })?;
         let prep = if app.exclude_global {
             Vec::new()
         } else {
@@ -166,9 +180,12 @@ impl Sessions {
         // has actually released it. Never retry a command once started.
         let running = application::launch_for_play_with_hooks(
             || {
-                library::Provider::new(app.clone(), prep.clone(), self.logger.clone(), None)
-                    .with_limiter(limiter.clone(), mode.fps, Arc::clone(&limiter_backend))
-                    .with_pairing(pairing.clone())
+                let provider =
+                    library::Provider::new(app.clone(), prep.clone(), self.logger.clone(), None)
+                        .with_limiter(limiter.clone(), mode.fps, Arc::clone(&limiter_backend));
+                #[cfg(not(target_os = "macos"))]
+                let provider = provider.with_pairing(pairing.clone());
+                provider
             },
             LaunchRequest::new(app.id, start.cancelled.clone())
                 .with_stopping(self.stopping.clone()),

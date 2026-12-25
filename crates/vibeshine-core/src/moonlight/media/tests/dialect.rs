@@ -211,6 +211,8 @@ fn negotiated_control_preserves_clock_and_delivers_scoped_encrypted_reply() {
         controller: true,
         sink: None,
         local_audio: false,
+        #[cfg(target_os = "macos")]
+        macos_output: None,
     };
     let scoped = pairing
         .extensions

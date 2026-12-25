@@ -28,6 +28,9 @@ pub(super) fn capture_clock_ns() -> u64 {
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use vibeshine_display_engine::macos::capture_clock_ns;
+
 #[cfg(windows)]
 pub(super) fn capture_clock_ns() -> u64 {
     crate::capture::monotonic_us().map_or(0, |time| time.saturating_mul(1_000))
@@ -162,6 +165,7 @@ impl VideoPacketizer {
     }
 
     /// A PyroWave session may explicitly disable critical parity.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub fn new_pyrowave(config: VideoConfig) -> Result<Self, VideoError> {
         if !(256..=1392).contains(&config.packet_size) {
             return Err(VideoError::InvalidPacketSize);

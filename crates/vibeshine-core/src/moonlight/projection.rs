@@ -151,9 +151,13 @@ impl Pairing {
             grants.0 &= !(access::TOUCH | access::PEN);
         }
         let snapshot = self.config.snapshot().ok();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             grants.0 &= !access::disabled_desktop_inputs(snapshot.as_ref().map(|s| &s.value));
+        }
+        #[cfg(target_os = "macos")]
+        if !vibeshine_input_devices::desktop_input_available() {
+            grants.0 &= !(access::KEYBOARD | access::MOUSE);
         }
         if !snapshot
             .is_some_and(|s| s.value.option("controller") == Some(&serde_json::Value::Bool(true)))

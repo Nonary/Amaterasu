@@ -192,9 +192,14 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - run: brew install ffmpeg pkgconf
-      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
-      - run: cargo check --locked -p vibeshine-core -p vibeshine-host
+      - run: brew install ffmpeg pkgconf opus
+      - run: cargo check --locked -p vibeshine-core -p vibeshine-host --all-targets
+      - run: cargo check --locked -p vibeshine-host --no-default-features
+      - name: Verify SDK desktop sessions and native adapters without prompting for access
+        run: |
+          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode -p vibeshine-input-devices -p vibeshine-audio
+          cargo test --manifest-path sdk/host-plugins/Cargo.toml --workspace --all-features --locked
+          cargo run --manifest-path sdk/examples/host-plugins/Cargo.toml --example desktop --locked
       - name: Verify desktop capture without screen recording access
         run: |
           cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-display-engine --features capture --lib

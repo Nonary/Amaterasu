@@ -28,7 +28,7 @@ fn configure_send_buffer(socket: &UdpSocket) -> bool {
         rustix::net::sockopt::set_socket_send_buffer_size(socket, SEND_BUFFER).is_ok()
             && !send_buffer_limited(rustix::net::sockopt::socket_send_buffer_size(socket).ok())
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let socket = socket2::SockRef::from(socket);
         socket.set_send_buffer_size(SEND_BUFFER).is_ok()
@@ -37,7 +37,7 @@ fn configure_send_buffer(socket: &UdpSocket) -> bool {
 }
 
 pub(super) fn is_no_buffers(error: &io::Error) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let code = rustix::io::Errno::NOBUFS.raw_os_error();
     #[cfg(windows)]
     let code = windows_sys::Win32::Networking::WinSock::WSAENOBUFS;

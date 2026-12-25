@@ -15,7 +15,7 @@ impl Console {
         )?;
         let clients = self.clients()?;
         let known: BTreeSet<_> = clients.iter().filter_map(|c| c["uuid"].as_str()).collect();
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let usage = if let Some(service) = self.pairing.desktop_service() {
             Some(service.display_usage(&self.pairing.config.snapshot()?.value))
         } else {
@@ -38,7 +38,7 @@ impl Console {
             "layout":{"version":1,"revision":snapshot.revision,"placements":snapshot.value},
             "clients":clients,"nodes":[],"runtime":{},"warnings":[]
         });
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         if let Some(usage) = usage {
             let mut response = response;
             response["capacity"] = json!({"max":usage.max,"used":usage.used});

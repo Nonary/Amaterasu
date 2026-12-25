@@ -126,7 +126,7 @@ impl Extensions {
 #[derive(Clone, Default)]
 pub(crate) struct Bindings {
     sdk: sdk::Bindings,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) desktop_input: super::input::DesktopInput,
     pub(super) client: Option<Arc<crate::client::stream::Session>>,
 }
@@ -171,6 +171,7 @@ impl Bindings {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn virtual_mode(&self, mode: super::Mode) -> vibeshine_display_engine::Mode {
         let plan = self.client.as_ref().and_then(|s| s.plan.as_ref());
         super::compatibility::display_mode(
@@ -179,6 +180,7 @@ impl Bindings {
         )
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn base_display_mode(&self, mode: super::Mode) -> vibeshine_display_engine::Mode {
         let plan = self.client.as_ref().and_then(|s| s.plan.as_ref());
         super::compatibility::display_mode(mode, plan.map(|p| p.display))

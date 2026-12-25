@@ -108,7 +108,7 @@ fn remote_input_reaches_an_independent_receiver_without_a_display() {
     // A clipboard-only desktop client has no native input. On Linux this
     // must also work without a /dev/uinput device. Exercise Windows desktop
     // input with both independent keyboard and pointer providers instead.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let access = compat::LIST | compat::LAUNCH;
     #[cfg(windows)]
     let access = compat::NATIVE;

@@ -403,6 +403,7 @@ impl Negotiator {
     }
 
     /// Only profiles verified by the trusted encoder preflight may be offered.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub fn set_pyrowave_profiles(&mut self, profiles: u32) {
         self.pyrowave_profiles =
             profiles & (PYROWAVE_420 | PYROWAVE_444 | PYROWAVE_10_420 | PYROWAVE_10_444);

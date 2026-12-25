@@ -14,9 +14,15 @@ pub const LIST: u32 = 1 << 5;
 pub const VIEW: u32 = 1 << 6;
 pub const LAUNCH: u32 = 1 << 7;
 
+// macOS has no bundled virtual controller, touch or pen device.
+#[cfg(target_os = "macos")]
+pub(crate) const UNSUPPORTED_DESKTOP_INPUTS: u32 = CONTROLLER | TOUCH | PEN;
+#[cfg(windows)]
+pub(crate) const UNSUPPORTED_DESKTOP_INPUTS: u32 = 0;
+
 /// Mask the operator's desktop device switches after every pairing update.
 /// Controller policy also has application overrides and is resolved separately.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn disabled_desktop_inputs(settings: Option<&crate::config::Settings>) -> u32 {
     [
         ("keyboard", KEYBOARD),
@@ -30,7 +36,7 @@ pub(crate) fn disabled_desktop_inputs(settings: Option<&crate::config::Settings>
             .and_then(|v| v.as_bool())
             != Some(true)
     })
-    .fold(0, |mask, (_, bits)| mask | bits)
+    .fold(UNSUPPORTED_DESKTOP_INPUTS, |mask, (_, bits)| mask | bits)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +54,7 @@ impl Grants {
     }
     pub fn input(self, event: &InputEvent) -> bool {
         match event {
-            InputEvent::Key { .. } => self.allows(KEYBOARD),
+            InputEvent::Key { .. } | InputEvent::Text(_) => self.allows(KEYBOARD),
             InputEvent::PointerButton { .. }
             | InputEvent::PointerMove { .. }
             | InputEvent::Scroll { .. } => self.allows(MOUSE),

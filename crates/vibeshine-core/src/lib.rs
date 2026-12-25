@@ -14,19 +14,19 @@ mod capture_plugins;
 mod catalog_store;
 mod client;
 mod config;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub mod discovery;
 #[cfg(target_os = "linux")]
 mod display;
 pub mod drivers;
 pub mod encoder;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 mod frame_limiter;
 mod http;
 mod https;
 mod identity;
 mod library_provider;
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 mod moonlight;
 pub use vibeshine_module_state::logging;
 mod pairing;

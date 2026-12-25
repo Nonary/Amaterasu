@@ -1,4 +1,5 @@
 //! Built-in Linux frame limiter. All effects belong to the child process tree.
+use super::{is_application_option, rate};
 use crate::config::Settings;
 use std::{
     ffi::OsString,
@@ -133,24 +134,6 @@ impl Policy {
         };
         apply_plan(&provider, rate, command, logger).then_some(backend)
     }
-}
-
-pub(crate) fn is_application_option(key: &str) -> bool {
-    matches!(
-        key,
-        "frame_limiter_enable"
-            | "frame_limiter_provider"
-            | "frame_limiter_fps_limit"
-            | "frame_limiter_disable_vsync"
-            | "frame_limiter_auto_virtual_framegen"
-    )
-}
-
-pub(crate) fn rate(fps: f64) -> Option<FrameRate> {
-    if !(0.0..=1000.0).contains(&fps) {
-        return None;
-    }
-    FrameRate::from_millihertz((fps * 1000.0).round() as u32)
 }
 
 fn apply_plan(

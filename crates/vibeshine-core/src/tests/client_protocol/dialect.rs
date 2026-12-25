@@ -153,7 +153,7 @@ pub(super) fn exercise(install: impl FnOnce(Pairing) -> Pairing) {
         &format!("{start}&appKey={}&pane=1&deskMode=0", workshop::DESK_UUID),
     );
     assert_eq!(field(&result, "gamesession"), "1", "{result}");
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     check_receipts(&server, &a, &b);
 }
 
@@ -186,7 +186,7 @@ fn prepared_video(rate: u32, hdr: bool) -> api::LiveVideo {
     }
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 fn check_receipts(server: &Service, client: &Device, other: &Device) {
     let sessions = server.server.handler.sessions.as_ref().unwrap();
     assert_raw_denial(
@@ -319,7 +319,7 @@ fn check_receipts(server: &Service, client: &Device, other: &Device) {
     assert_eq!(stream_report(server, client), empty_report());
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 #[test]
 fn adjustment_rechecks_tuning_after_callback() {
     use crate::client::{routes::Connection, stream::Session};
@@ -997,7 +997,7 @@ fn a_catalog_guard_also_protects_protocol_pages_and_covers() {
     assert!(get(&s, &a, "/workshop/v1/profiles/demo").starts_with("HTTP/1.1 200"));
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 #[test]
 fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
     use crate::client::routes::{Connection, Queued, Request, SessionView};
@@ -1018,21 +1018,32 @@ fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
         &a,
         json!({"inspect_play":true,"feedback":true,"protection":true,"adjust":true}),
     );
-    let launch = |device: &Device| {
+    let launch = |device: &Device, _desktop: bool| {
         let url = START.replace("appid=1", &format!("appid={}", Control::Monitor.id()));
         let reply = get(&s, device, &format!("{url}&workshop=1"));
+        #[cfg(target_os = "macos")]
+        let reply = {
+            // A remote monitor must never silently substitute the real screen.
+            assert!(reply.contains("STREAM_TARGET_UNAVAILABLE"), "{reply}");
+            let url = if _desktop {
+                START.to_owned()
+            } else {
+                START.replace("appid=1", &format!("appid={}", Control::Input.id()))
+            };
+            get(&s, device, &format!("{url}&workshop=1"))
+        };
         assert_eq!(field(&reply, "gamesession"), "1", "{reply}");
         sessions.connect_fixture()
     };
-    let first = launch(&a);
+    let first = launch(&a, true);
     let one = first.session();
     // Missing format information cannot be mistaken for an empty snapshot.
     assert!(get(&s, &a, STREAMS).starts_with("HTTP/1.1 503"));
     let video = prepared_video(60_000, false);
     one.video.set(video).unwrap();
-    let second = launch(&a);
+    let second = launch(&a, false);
     let two = second.session();
-    let other = launch(&b);
+    let other = launch(&b, false);
     let third = other.session();
     // Identical 10-bit formats can have different effective HDR choices.
     let hdr = api::LiveVideo { hdr: true, ..video };
@@ -1068,7 +1079,14 @@ fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
         wrong.starts_with("HTTP/1.1 409") && wrong.contains("play_changed"),
         "{wrong}"
     );
-    for (play, repair) in [(selected, 30), (other_play, 10)] {
+    // The Mac's second stream is native Remote Input. It may be inspected
+    // but has no negotiated workshop timer. Test the grant on the desktop.
+    let (unchanged, adjusted) = if cfg!(target_os = "macos") {
+        (&two, &one)
+    } else {
+        (selected, other_play)
+    };
+    for (play, repair) in [(unchanged, 30), (adjusted, 10)] {
         assert!(play.tuning.take().is_none());
         play.tuning.initialize(8_000_000, Some(repair));
         play.channels.accept(
@@ -1076,28 +1094,34 @@ fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
             false,
             &Logger::stderr("interval"),
         );
-        s.pairing
-            .action(Request {
-                context: &crate::client::hooks::RequestContext::new(),
-                cert: &a.cert,
-                source: api::Source::Interval {
-                    channel: workshop::CHANNEL.into(),
-                    milliseconds: 500,
-                },
-                metadata: Default::default(),
-                body: &[],
-                fields: Default::default(),
-                queued: Some(Queued::Interval {
-                    epoch: play.channels.epoch(),
-                    deadline: std::time::Instant::now() + Duration::from_secs(1),
-                }),
-                session: Some(play.as_ref()),
-            })
-            .unwrap_or_else(|_| panic!("granted per-PLAY timer failed"));
+        let result = s.pairing.action(Request {
+            context: &crate::client::hooks::RequestContext::new(),
+            cert: &a.cert,
+            source: api::Source::Interval {
+                channel: workshop::CHANNEL.into(),
+                milliseconds: 500,
+            },
+            metadata: Default::default(),
+            body: &[],
+            fields: Default::default(),
+            queued: Some(Queued::Interval {
+                epoch: play.channels.epoch(),
+                deadline: std::time::Instant::now() + Duration::from_secs(1),
+            }),
+            session: Some(play.as_ref()),
+        });
+        if cfg!(target_os = "macos") && play.handle() == two.handle() {
+            assert!(matches!(
+                result,
+                Err(crate::client::routes::ActionError::Disabled)
+            ));
+        } else {
+            result.unwrap_or_else(|_| panic!("granted per-PLAY timer failed"));
+        }
     }
-    assert!(selected.tuning.take().is_none());
+    assert!(unchanged.tuning.take().is_none());
     assert_eq!(
-        other_play.tuning.take().unwrap().adjustment,
+        adjusted.tuning.take().unwrap().adjustment,
         api::Adjustment::Fec(20)
     );
     assert!(third.tuning.take().is_none());
@@ -1113,7 +1137,7 @@ fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
         stream_report(&s, &a),
         json!({"active":1,"streams":{(two.handle()):hdr}})
     );
-    let replacement = launch(&a);
+    let replacement = launch(&a, true);
     let next = replacement.session();
     next.video.set(video).unwrap();
     assert_ne!(next.handle(), one.handle());
@@ -1127,7 +1151,7 @@ fn live_streams_reconcile_concurrent_channels_and_exclude_other_callers() {
     assert!(third.live());
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 #[test]
 fn live_streams_recheck_permissions_and_membership_after_callback() {
     // Pause a reader after intake. No host session lock may be held here.

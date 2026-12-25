@@ -132,8 +132,14 @@ The brokers keep `/var/lib/vibeshine-protected/protected.sqlite` root-owned at m
 
 Run pairing as LocalSystem or an elevated administrator. The host creates `Vibeshine.ProtectedState` under the system ProgramData folder with a protected, inheritable DACL. SYSTEM and built-in Administrators have data access. An owner-rights entry limits the implicit privileges of the account that creates each journal. Startup checks the directory and existing files before opening SQLite and fails if an ACL grants broader access. [Windows owner rights](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers)
 
+### macOS provisioning
+
+Launch the desktop host from the signed-in user's unlocked Mac desktop. A separate SSH session may lack access to that user's Keychain. The SDK uses the user's default local [macOS Keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) for the host identity and, once configured, the web console account. Keychain access controls apply to the host application. Use the same account, Keychain and application signing identity after upgrades. If macOS requests access, verify the requesting application before granting it.
+
+The SDK serializes credential changes across processes with an empty private file at `~/Library/Application Support/org.streaming-sdk.host.protected.lock`. The file contains no credentials. This macOS backend serves the built-in host only.
+
 ## Pairing database upgrades
 
 Stop the old pairing process before upgrading. Core keeps paired client certificates in its ordinary private SDK namespace under `devices/<sha256-of-certificate>`. The host ID, TLS certificate and private key form one protected record. Only its locator and public fingerprint are kept alongside the device records.
 
-On first startup, core validates the legacy key and its certificate, writes the protected record, reads it back, then retires the legacy table in a transaction. A retry after interruption reuses the same locator and identity. A missing committed identity, a mismatched certificate, or an unavailable protected store fails startup. Existing Moonlight clients keep their certificate pin. Back up the ordinary pairing database and the protected database together with appropriate permissions. Protect any pre-upgrade backups that still contain the old key. [Core migration](../crates/vibeshine-core/src/identity.rs)
+On first startup, core validates the legacy key and its certificate, writes the protected record, reads it back, then retires the legacy table in a transaction. A retry after interruption reuses the same locator and identity. A missing committed identity, a mismatched certificate, or an unavailable protected store fails startup. Existing Moonlight clients keep their certificate pin. Back up the ordinary pairing database and the corresponding protected store together. On macOS, use a system backup that preserves the user's Keychain. Protect any pre-upgrade backups that still contain the old key. [Core migration](../crates/vibeshine-core/src/identity.rs)

@@ -1,4 +1,5 @@
 //! Windows frame limiter providers and application-owned native state.
+use super::{is_application_option, rate};
 use crate::config::Settings;
 use serde_json::{Map, Value};
 #[cfg(windows)]
@@ -140,24 +141,6 @@ impl WindowsPolicy {
             sync_limiter,
         })
     }
-}
-
-pub(crate) fn is_application_option(key: &str) -> bool {
-    matches!(
-        key,
-        "frame_limiter_enable"
-            | "frame_limiter_provider"
-            | "frame_limiter_fps_limit"
-            | "frame_limiter_disable_vsync"
-            | "frame_limiter_auto_virtual_framegen"
-    )
-}
-
-pub(crate) fn rate(fps: f64) -> Option<FrameRate> {
-    if !(0.0..=1000.0).contains(&fps) {
-        return None;
-    }
-    FrameRate::from_millihertz((fps * 1000.0).round() as u32)
 }
 
 pub(crate) fn warn(logger: &Logger, reason: &str) {

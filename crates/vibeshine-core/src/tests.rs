@@ -89,7 +89,7 @@ impl Drop for Database {
     }
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(super) fn moonlight_pairing_fixture() -> (Database, Arc<Pairing>) {
     let database = Database::new();
     let pairing = Arc::new(apollo::install(
@@ -152,7 +152,7 @@ impl Service {
         }
     }
 
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     fn enable_streaming(&mut self) {
         self.pairing
             .config
@@ -247,7 +247,7 @@ impl Device {
     }
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 fn assert_audited(s: &Service, reply: &str, status: u16, reason: ReasonCode) {
     let audit = if let Some((_, header)) = reply.split_once("X-Vibeshine-Audit: ") {
         assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
@@ -774,6 +774,25 @@ fn replacement_requires_a_fresh_pin_and_other_clients_keep_their_tickets() {
         ),
         "1"
     );
+}
+
+#[test]
+fn local_pairing_pin_matches_the_served_certificate_across_restarts() {
+    let database = Database::new();
+    let service = Service::open(&database);
+    let id = service.pairing.host_id().to_owned();
+    let pin = service.pairing.certificate_sha256();
+    assert_eq!(pin, identity::hash(&[&service.pairing.host.cert]));
+    let info = http(&service.server, "/serverinfo");
+    assert_eq!(field(&info, "uniqueid"), id);
+    drop(service);
+    let reopened = Service::open(&database);
+    assert_eq!(reopened.pairing.host_id(), id);
+    assert_eq!(reopened.pairing.certificate_sha256(), pin);
+    let separate = Database::new();
+    let other = Service::open(&separate);
+    assert_ne!(other.pairing.host_id(), id);
+    assert_ne!(other.pairing.certificate_sha256(), pin);
 }
 
 #[test]
@@ -2372,7 +2391,7 @@ fn moonlight_encrypted_launch_audits_unavailable_capture_and_releases_reservatio
     assert!(response.is_empty());
 }
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) mod apollo;
 #[cfg(target_os = "linux")]
 mod calibration_integration;
@@ -2443,16 +2462,23 @@ fn steam_user_grid_wins_over_remote_even_at_low_resolution() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(moonlight_host)]
+#[path = "../../../tests/support/rtsp.rs"]
+pub(crate) mod rtsp_fixture;
+
+#[cfg(target_os = "macos")]
+mod macos_streaming;
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_streaming;
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) mod client_protocol;
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 mod remote_sessions;
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 fn encrypted_h264_play(xml: &str, key: &[u8; 16]) -> String {
     use crate::moonlight::{TestDirection, TestOpener, TestSealer};
     assert_eq!(field(xml, "gamesession"), "1", "{xml}");

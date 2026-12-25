@@ -78,10 +78,10 @@ impl PairingHandler {
         })();
         let outcome = match &result {
             Ok(_) => Outcome::Completed,
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             Err(Failure::Terminated(_)) => Outcome::Completed,
             Err(Failure::Deny(..) | Failure::PairingDisabled) => Outcome::Denied,
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             Err(Failure::Forbidden(_)) => Outcome::Denied,
             Err(_) => Outcome::Failed,
         };
@@ -110,7 +110,7 @@ impl PairingHandler {
             Failure::Deny(code, detail) => ActionError::Denied(401, code, detail),
             _ => ActionError::Unavailable,
         };
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         let stream = wire
             .leaf()
             .ok()
@@ -139,11 +139,11 @@ impl PairingHandler {
                     return Err(ActionError::BadRequest);
                 }
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             let session = stream
                 .as_deref()
                 .map(|s| s as &dyn crate::client::routes::Connection);
-            #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+            #[cfg(not(moonlight_host))]
             let session = None;
             let request = Request {
                 queued: None,
@@ -191,7 +191,7 @@ impl PairingHandler {
                 ),
                 _ => return self.pairing.action_on(request, provider, route, None),
             };
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             if self.sessions.is_none() {
                 return Err(ActionError::Disabled);
             }
@@ -204,12 +204,12 @@ impl PairingHandler {
                     entered = true;
                     resource.check(before, None).map_err(map)?;
                 }
-                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                #[cfg(moonlight_host)]
                 let sessions = self
                     .sessions
                     .as_deref()
                     .map(|s| s as &dyn crate::client::routes::SessionView);
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+                #[cfg(not(moonlight_host))]
                 let sessions = None;
                 self.pairing.action_on(request, provider, route, sessions)
             })();

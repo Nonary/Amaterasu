@@ -165,7 +165,7 @@ impl EncoderModule {
         Ok(limited.as_ref().unwrap_or(registry).start_for_request(config, request, selection, logger, hooks)?)
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(moonlight_host)]
     pub(crate) fn qualifies_offer(
         registry: &EncoderRegistry,
         settings: &Settings,

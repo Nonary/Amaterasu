@@ -14,6 +14,7 @@ pub(super) struct HdrState {
 }
 
 impl HdrState {
+    #[cfg(not(target_os = "macos"))]
     pub fn enabled(metadata: HdrMetadata) -> Self {
         Self {
             enabled: true,
@@ -23,6 +24,7 @@ impl HdrState {
 
     /// Native PQ remains HDR even when mastering metadata is unavailable.
     /// Zero metadata fields indicate unspecified mastering information.
+    #[cfg(any(test, not(target_os = "macos")))]
     pub fn enabled_unknown() -> Self {
         Self {
             enabled: true,

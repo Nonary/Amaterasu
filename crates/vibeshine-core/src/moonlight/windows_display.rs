@@ -1,31 +1,9 @@
 //! Resolve one trusted Windows output selection for a launch. An explicit
 //! virtual selection is never a grant to capture the physical desktop.
+use super::display_request::{AppDisplay, enabled, text, virtual_marker};
 use crate::config::Settings;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use vibeshine_display_engine::windows::virtual_display::Selection;
-
-#[derive(Clone, Default, Debug)]
-pub(super) struct AppDisplay {
-    output: Option<String>,
-    mode: Option<String>,
-    layout: Option<String>,
-    virtual_screen: bool,
-}
-
-impl AppDisplay {
-    pub fn from_record(record: &Value, overrides: Option<&Map<String, Value>>) -> Self {
-        let selected = |field: &str, option: &str| {
-            text(record.get(field))
-                .or_else(|| text(overrides.and_then(|values| values.get(option))))
-        };
-        Self {
-            output: selected("display-output", "output_name").map(str::to_owned),
-            mode: selected("virtual-display-mode", "virtual_display_mode").map(str::to_owned),
-            layout: selected("virtual-display-layout", "virtual_display_layout").map(str::to_owned),
-            virtual_screen: record["virtual-screen"] == true,
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct Policy {
@@ -142,22 +120,6 @@ pub(super) fn may_prepare_hdr(settings: &Settings) -> bool {
         && !policy.unsupported_driver
         && matches!(policy.virtual_route, Some(Selection::Create))
         && crate::drivers::windows::display_ready()
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|choice| !choice.is_empty())
-}
-
-fn enabled(mode: &str) -> bool {
-    matches!(mode, "per_client" | "shared")
-}
-
-fn virtual_marker(choice: &str) -> bool {
-    choice.eq_ignore_ascii_case("sunshine:virtual_display")
-        || choice.eq_ignore_ascii_case("sunshine:sudovda_virtual_display")
 }
 
 #[cfg(test)]

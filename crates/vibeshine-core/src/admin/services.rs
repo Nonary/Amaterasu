@@ -24,7 +24,7 @@ impl Console {
                 {
                     list["host_uuid"] = json!(self.pairing.host.id);
                     list["host_name"] = json!(self.pairing.config.snapshot()?.value.sunshine_name);
-                    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                    #[cfg(moonlight_host)]
                     if features.launch
                         && let Some(service) = self.pairing.desktop_service()
                     {
@@ -33,7 +33,7 @@ impl Console {
                 }
                 list
             }
-            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            #[cfg(moonlight_host)]
             ("POST", "/api/apps/launch") => {
                 use crate::moonlight::console::StartError;
                 let body = req.json()?;
@@ -332,22 +332,17 @@ impl Console {
             }
             ("GET", "/api/frame-limiter/status") => {
                 let config = self.pairing.config.snapshot()?.value;
+                #[cfg(moonlight_host)]
+                let active = self
+                    .pairing
+                    .frame_limiter_backend()
+                    .map_or("none", |backend| backend.name());
+                #[cfg(not(moonlight_host))]
+                let active = "none";
                 #[cfg(target_os = "linux")]
-                let (active, available) = (
-                    self.pairing
-                        .frame_limiter_backend()
-                        .map_or("none", |backend| backend.name()),
-                    crate::frame_limiter::mangohud_available(),
-                );
-                #[cfg(all(windows, target_arch = "x86_64"))]
-                let (active, available) = (
-                    self.pairing
-                        .frame_limiter_backend()
-                        .map_or("none", |backend| backend.name()),
-                    false,
-                );
-                #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
-                let (active, available) = ("none", false);
+                let available = crate::frame_limiter::mangohud_available();
+                #[cfg(not(target_os = "linux"))]
+                let available = false;
                 json!({
                     "enabled": config.option("frame_limiter_enable"),
                     "configured_provider": config.option("frame_limiter_provider"),
@@ -639,7 +634,40 @@ fn display_devices() -> Value {
     )
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(target_os = "macos")]
+fn display_devices() -> Value {
+    let outputs = match vibeshine_display_engine::macos::active_outputs() {
+        Ok(outputs) => outputs,
+        Err(error) => {
+            let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.display");
+            let _ = logger.log_warning(
+                "macOS display inventory is unavailable",
+                &error.to_string(),
+                "The console cannot list verified physical outputs for selection",
+            );
+            return json!([]);
+        }
+    };
+    Value::Array(
+        outputs
+            .into_iter()
+            .map(|output| {
+                let id = output.display_id.to_string();
+                json!({
+                    "device_id": id,
+                    "display_name": id,
+                    "friendly_name": format!("Display {id}"),
+                    "info": {
+                        "active": true,
+                        "resolution": {"width": output.width, "height": output.height},
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", all(windows, target_arch = "x86_64"))))]
 fn display_devices() -> Value {
     let mut displays = vec![];
     if let Ok(entries) = fs::read_dir("/sys/class/drm") {

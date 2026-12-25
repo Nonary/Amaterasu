@@ -1,21 +1,36 @@
+#[cfg(target_os = "macos")]
+use super::macos::{anchor, group_has_members};
 use super::{App, GLOBAL_PREP, PREP_GATE, Prep, local_prep};
 #[cfg(test)]
 use super::{catalog_records, global_prep, resource, xml};
-use crate::frame_limiter::proton::{LaunchColor, Limiter};
+use crate::frame_limiter;
+#[cfg(target_os = "linux")]
 use crate::{
-    frame_limiter,
+    frame_limiter::proton::{LaunchColor, Limiter},
     moonlight::steam_tracking::{Retirement, Tracker},
 };
+#[cfg(target_os = "macos")]
+type Placement = std::convert::Infallible;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::{
     collections::{BTreeMap, BTreeSet},
     os::unix::process::CommandExt,
-    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, OnceLock},
     thread,
     time::{Duration, Instant},
 };
-use vibeshine_sdk::{application::ApplicationExit, library::LibraryEntryKind, logging::Logger};
+#[cfg(target_os = "linux")]
+use vibeshine_display_engine::linux::placement::Placement;
+#[cfg(target_os = "linux")]
+use vibeshine_sdk::library::LibraryEntryKind;
+use vibeshine_sdk::{application::ApplicationExit, logging::Logger};
+
+#[cfg(target_os = "linux")]
+fn anchor() -> std::io::Result<Child> {
+    shell("trap '' TERM; exec sleep infinity", None).spawn()
+}
 
 fn shell(command: &str, dir: Option<&str>) -> Command {
     let mut c = Command::new("/bin/sh");
@@ -43,7 +58,7 @@ static PREP_INSPECTION_HOLD: std::sync::Mutex<Option<Arc<std::sync::atomic::Atom
 impl PrepGroup {
     fn new() -> std::io::Result<Self> {
         Ok(Self {
-            anchor: Some(shell("exec sleep infinity", None).spawn()?),
+            anchor: Some(anchor()?),
             #[cfg(test)]
             inspection_hold: PREP_INSPECTION_HOLD.lock().unwrap().clone(),
         })
@@ -133,6 +148,7 @@ fn terminate(child: &mut Child) {
 }
 // The sentinel keeps the group ID reserved while we inspect it. Unknown proc
 // entries make release unconfirmed, so wait until the grace deadline.
+#[cfg(target_os = "linux")]
 fn group_has_members(group: u32) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return true;
@@ -239,7 +255,9 @@ pub(super) struct Running {
     undo_environment: crate::client::actions::Environment,
     logger: Logger,
     external: bool,
+    #[cfg(target_os = "linux")]
     tracking_directory: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
     tracker: Option<Tracker>,
     observe_steam_launcher: bool,
     launcher_rejected: bool,
@@ -248,8 +266,11 @@ pub(super) struct Running {
     wait_all: bool,
     started: Option<Instant>,
     detached: bool,
+    #[cfg(target_os = "linux")]
     limiter: Option<Limiter>,
+    #[cfg(target_os = "linux")]
     launch_color: Option<LaunchColor>,
+    #[cfg(target_os = "linux")]
     proton_policy: Option<frame_limiter::proton::Lease>,
 }
 impl Running {
@@ -267,7 +288,9 @@ impl Running {
             undo_environment: app.environment_at("TERMINATING"),
             logger: logger.clone(),
             external: app.external_launcher,
+            #[cfg(target_os = "linux")]
             tracking_directory: None,
+            #[cfg(target_os = "linux")]
             tracker: None,
             observe_steam_launcher: app.steam_id.is_some(),
             launcher_rejected: false,
@@ -276,8 +299,11 @@ impl Running {
             wait_all: app.wait_all,
             started: None,
             detached: false,
+            #[cfg(target_os = "linux")]
             limiter: None,
+            #[cfg(target_os = "linux")]
             launch_color: None,
+            #[cfg(target_os = "linux")]
             proton_policy: None,
         }
     }
@@ -286,9 +312,11 @@ impl Running {
         app: &App,
         global: &[Prep],
         cancelled: &dyn Fn() -> bool,
-        placement: &mut Option<vibeshine_display_engine::linux::placement::Placement>,
+        placement: &mut Option<Placement>,
     ) -> std::io::Result<()> {
         use vibeshine_sdk::lifecycle::ResourceReuse;
+        #[cfg(target_os = "macos")]
+        let _ = placement;
 
         let check_cancelled = || {
             if cancelled() {
@@ -422,8 +450,9 @@ impl Running {
         // Keep the group ID reserved even if the application leader exits first.
         // This prevents signalling an unrelated reused process group during cleanup.
         if !self.external {
-            self.anchor = Some(shell("trap '' TERM; exec sleep infinity", None).spawn()?);
+            self.anchor = Some(anchor()?);
         }
+        #[cfg(target_os = "linux")]
         let placement_group = self.anchor.as_ref().and_then(|anchor| {
             vibeshine_display_engine::linux::placement::Placement::group_identity(anchor.id()).ok()
         });
@@ -432,6 +461,7 @@ impl Running {
         if let Some(anchor) = self.anchor.as_ref() {
             command.process_group(anchor.id() as i32);
         }
+        #[cfg(target_os = "linux")]
         if let Some(watcher) = placement.as_mut()
             && watcher.arm().is_err()
         {
@@ -443,9 +473,11 @@ impl Running {
             *placement = None;
         }
         check_cancelled()?;
+        #[cfg(target_os = "linux")]
         let limiter = self.limiter.take();
         // Steam may already be running. Publish the game policy before the
         // handoff even when the operator has disabled frame limiting.
+        #[cfg(target_os = "linux")]
         if let Some(app_id) = app.steam_id.as_deref() {
             self.proton_policy = frame_limiter::proton::Lease::start(
                 limiter.as_ref(),
@@ -454,6 +486,7 @@ impl Running {
                 &self.logger,
             );
         }
+        #[cfg(target_os = "linux")]
         let backend = limiter
             .as_ref()
             .filter(|_| app.steam_id.is_none())
@@ -470,14 +503,19 @@ impl Running {
                     .apply(&mut command, limiter.context, &self.logger)
             });
         // Capture the baseline before the launcher can hand off to Steam or Lutris.
+        #[cfg(target_os = "linux")]
         let tracker = self
             .tracking_directory
             .take()
             .and_then(|directory| Tracker::begin(&directory, app.steam_id.as_deref()));
         check_cancelled()?;
         let child = command.spawn()?;
-        self.tracker = tracker;
+        #[cfg(target_os = "linux")]
+        {
+            self.tracker = tracker;
+        }
         self.started = Some(Instant::now());
+        #[cfg(target_os = "linux")]
         if let Some(watcher) = placement.as_mut()
             && watcher
                 .watch(
@@ -502,12 +540,14 @@ impl Running {
         {
             return Err(std::io::Error::other("application command failed"));
         }
+        #[cfg(target_os = "linux")]
         if let Some((limiter, backend)) = limiter.zip(backend) {
             let _ = limiter.backend.set(backend);
         }
         Ok(())
     }
     fn poll_exit(&mut self) -> std::io::Result<Option<ApplicationExit>> {
+        #[cfg(target_os = "linux")]
         if self.tracker.as_mut().is_some_and(Tracker::game_exited) {
             return Ok(Some(ApplicationExit::Success));
         }
@@ -563,12 +603,17 @@ impl Running {
     }
     fn cleanup(&mut self) -> bool {
         self.cleaning = true;
+        #[cfg(target_os = "linux")]
         self.proton_policy.take();
+        #[cfg(target_os = "linux")]
         let retirement = self
             .tracker
             .take()
             .map(|tracker| tracker.stop(Duration::from_secs(self.exit_timeout)));
+        #[cfg(target_os = "linux")]
         let mut success = !matches!(retirement, Some(Retirement::Unconfirmed));
+        #[cfg(target_os = "macos")]
+        let mut success = true;
         if let Some(mut anchor) = self.anchor.take() {
             if matches!(anchor.try_wait(), Ok(None)) {
                 if let Some(pid) = rustix::process::Pid::from_raw(anchor.id() as i32) {
@@ -605,6 +650,9 @@ impl Running {
         }
         if let Some(mut child) = self.child.take() {
             if self.external {
+                #[cfg(target_os = "macos")]
+                let cause = Some("The macOS host owns only the external launcher process");
+                #[cfg(target_os = "linux")]
                 let cause = match retirement {
                     None => Some(
                         "The provider could not establish a process baseline for the game's install directory",
@@ -728,29 +776,31 @@ pub(in crate::moonlight) struct Provider {
     global: Vec<Prep>,
     logger: Logger,
     running: Option<Running>,
+    #[cfg(target_os = "linux")]
     limiter: Option<Limiter>,
+    #[cfg(target_os = "linux")]
     launch_color: Option<LaunchColor>,
-    placement: Option<vibeshine_display_engine::linux::placement::Placement>,
+    placement: Option<Placement>,
+    #[cfg(target_os = "linux")]
     pairing: Option<Arc<crate::pairing::Pairing>>,
 }
 impl Provider {
-    pub fn new(
-        app: App,
-        global: Vec<Prep>,
-        logger: Logger,
-        placement: Option<vibeshine_display_engine::linux::placement::Placement>,
-    ) -> Self {
+    pub fn new(app: App, global: Vec<Prep>, logger: Logger, placement: Option<Placement>) -> Self {
         Self {
             app,
             global,
             logger,
             running: None,
+            #[cfg(target_os = "linux")]
             limiter: None,
+            #[cfg(target_os = "linux")]
             launch_color: None,
             placement,
+            #[cfg(target_os = "linux")]
             pairing: None,
         }
     }
+    #[cfg(target_os = "linux")]
     pub(in crate::moonlight) fn with_pairing(
         mut self,
         pairing: Arc<crate::pairing::Pairing>,
@@ -758,6 +808,7 @@ impl Provider {
         self.pairing = Some(pairing);
         self
     }
+    #[cfg(target_os = "linux")]
     pub(in crate::moonlight) fn with_launch_color(mut self, color: Option<LaunchColor>) -> Self {
         // Only the Proton hook knows the Steam game uses Proton. Direct
         // commands get the Vulkan WSI default without forcing a Wine driver.
@@ -778,6 +829,20 @@ impl Provider {
         self
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::moonlight) fn with_limiter(
+        self,
+        policy: Option<frame_limiter::Policy>,
+        fps: u32,
+        _: Arc<OnceLock<frame_limiter::Backend>>,
+    ) -> Self {
+        if policy.is_some_and(|policy| policy.requested(self.app.limiter_context(fps))) {
+            frame_limiter::warn(&self.logger);
+        }
+        self
+    }
+
+    #[cfg(target_os = "linux")]
     pub(in crate::moonlight) fn with_limiter(
         mut self,
         policy: Option<frame_limiter::Policy>,
@@ -803,8 +868,12 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
         decision: &mut vibeshine_sdk::outcome::Decision,
     ) -> vibeshine_sdk::stream::ProviderResult<()> {
         let running = self.running.insert(Running::new(&self.app, &self.logger));
-        running.limiter = self.limiter.take();
-        running.launch_color = self.launch_color;
+        #[cfg(target_os = "linux")]
+        {
+            running.limiter = self.limiter.take();
+            running.launch_color = self.launch_color;
+        }
+        #[cfg(target_os = "linux")]
         if let Some(pairing) = self.pairing.take().filter(|_| self.app.has_command()) {
             running.tracking_directory = if let Some(id) = &self.app.steam_id {
                 crate::library_provider::discover(pairing.library_source.as_ref(), &self.logger)
@@ -874,7 +943,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
                 vibeshine_sdk::logging::Warning::new(
                     "Some application overrides are unavailable",
                     &format!(
-                        "The Linux streaming provider does not implement the requested {}",
+                        "The streaming provider does not implement the requested {}",
                         skipped.join(", ")
                     ),
                     &format!("The application starts; {}", effects.join("; ")),
@@ -953,8 +1022,8 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
 }
 #[cfg(test)]
 mod tests {
+    use super::super::{lock_test_preparation, wait_for_test_preparation_cleanup};
     use super::*;
-    static PREP_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn frame_generation_activates_limiter_and_explicit_off_overrides_legacy_mode() {
@@ -981,6 +1050,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn direct_hdr_launch_preserves_explicit_values_and_skips_proton_defaults() {
         let logger = Logger::with_diagnostics(|_| Ok(()));
         for (steam, color, explicit, expected) in [
@@ -1008,6 +1078,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn frame_limiter_reaches_the_owned_child_and_recovers_after_soft_failure() {
         use std::sync::atomic::AtomicBool;
         use vibeshine_sdk::{
@@ -1296,7 +1367,7 @@ mod tests {
     }
     #[test]
     fn prep_ownership_tracks_retirement_and_explicit_shared_resources() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let logger = Logger::stderr("prep ownership test");
         let apps = catalog_records(&[
             json!({"uuid":"ownership-a", "name":"A", "cmd":"true", "prep-cmd":[{"do":"true", "undo":"false", "resource":"ownership-test-display"}]}),
@@ -1322,7 +1393,7 @@ mod tests {
 
     #[test]
     fn unspawned_preparation_does_not_run_undo_or_fence_retry() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = warnings.clone();
         let logger = Logger::with_diagnostics(move |event| {
@@ -1359,7 +1430,7 @@ mod tests {
     #[test]
     fn global_claim_releases_and_failed_acquisition_rolls_back() {
         use vibeshine_sdk::lifecycle::ResourceReuse;
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let logger = Logger::stderr("global prep claims");
         let apps = catalog_records(&[
             json!({"uuid":"global-claim-a", "name":"A", "cmd":"true", "prep-cmd":[{"do":"true", "undo":"false"}]}),
@@ -1392,7 +1463,7 @@ mod tests {
     fn adapter_fences_different_commands_until_async_undo_finishes() {
         use crate::moonlight::application;
         use vibeshine_sdk::{application::LaunchRequest, lifecycle::ResourceReuse};
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir =
             std::env::temp_dir().join(format!("vibeshine-prep-retire-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1438,14 +1509,14 @@ mod tests {
         assert!(attempts >= 2);
         assert_eq!(std::fs::read(dir.join("state")).unwrap(), b"new");
         drop(second);
-        thread::sleep(Duration::from_millis(200));
+        wait_for_test_preparation_cleanup();
         assert_eq!(std::fs::read(dir.join("state")).unwrap(), b"new");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn unavailable_group_inspection_does_not_block_retirement_caller() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let mut group = PrepGroup::new().unwrap();
         let start = Instant::now();
         assert!(!group.retire_with(Duration::from_millis(40), |_| true));
@@ -1456,7 +1527,7 @@ mod tests {
 
     #[test]
     fn pending_setup_only_defers_overlapping_undo_and_prior_unknown_work() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir =
             std::env::temp_dir().join(format!("vibeshine-setup-order-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1496,7 +1567,7 @@ mod tests {
 
     #[test]
     fn pending_undo_preserves_order_and_runs_independent_undo() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir = std::env::temp_dir().join(format!("vibeshine-undo-order-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let app = catalog_records(&[json!({"uuid":"undo-order", "name":"Order", "working-dir":dir, "cmd":"true", "prep-cmd":[
@@ -1530,7 +1601,7 @@ mod tests {
     fn delayed_retirement_allows_late_relaunch_and_independent_launch() {
         use crate::moonlight::application;
         use vibeshine_sdk::application::LaunchRequest;
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let apps = catalog_records(&[
             json!({"uuid":"delayed-inspection-a", "name":"A", "cmd":"true", "prep-cmd":[{"do":"true", "undo":"true", "resource":"display"}]}),
             json!({"uuid":"delayed-inspection-b", "name":"B", "cmd":"true"}),
@@ -1574,7 +1645,7 @@ mod tests {
             thread::sleep(Duration::from_millis(25));
         };
         drop(retry);
-        thread::sleep(Duration::from_millis(300));
+        wait_for_test_preparation_cleanup();
     }
 
     #[test]
@@ -1584,7 +1655,7 @@ mod tests {
             lifecycle::ProviderScope,
             outcome::Completion,
         };
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir =
             std::env::temp_dir().join(format!("vibeshine-cancel-start-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1634,7 +1705,7 @@ mod tests {
 
     #[test]
     fn cancelled_preparation_signals_its_owned_group() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir =
             std::env::temp_dir().join(format!("vibeshine-cancel-prep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1654,7 +1725,7 @@ mod tests {
 
     #[test]
     fn setup_background_helper_is_retired_before_undo() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir =
             std::env::temp_dir().join(format!("vibeshine-prep-helper-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1675,7 +1746,7 @@ mod tests {
 
     #[test]
     fn identical_relative_scripts_in_distinct_directories_do_not_share_failed_claims() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let logger = Logger::stderr("relative prep");
         let root =
             std::env::temp_dir().join(format!("vibeshine-relative-prep-{}", std::process::id()));
@@ -1703,7 +1774,7 @@ mod tests {
 
     #[test]
     fn panic_after_no_undo_spawn_fences_owner() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let logger = Logger::stderr("panic prep");
         let dir = std::env::temp_dir().join(format!("vibeshine-panic-prep-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -1745,7 +1816,7 @@ mod tests {
 
     #[test]
     fn provider_launch_completion_and_cleanup_restore_the_owned_setup() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         use crate::moonlight::application;
         use vibeshine_sdk::{application::LaunchRequest, lifecycle::ResourceReuse};
         let dir = std::env::temp_dir().join(format!(
@@ -1799,13 +1870,22 @@ mod tests {
             }
         };
         drop(retry);
-        // Retirement is asynchronous; let its owned undo finish before deleting the fixture.
-        thread::sleep(Duration::from_millis(300));
+        // Wait for actual retirement before deleting the directory or letting
+        // another test attempt to acquire the shared preparation gate.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            if let Ok(claim) = ResourceReuse::AfterRelease(key.clone()).claim(&logger) {
+                claim.confirm_release();
+                break;
+            }
+            assert!(Instant::now() < deadline, "retry cleanup remained fenced");
+            thread::sleep(Duration::from_millis(25));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn failed_preparation_runs_its_own_undo() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir = std::env::temp_dir().join(format!(
             "vibeshine-prep-test-{}-{:?}",
             std::process::id(),
@@ -1823,7 +1903,7 @@ mod tests {
 
     #[test]
     fn apollo_environment_reaches_only_the_launched_processes_for_each_phase() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir = std::env::temp_dir().join(format!(
             "vibeshine-apollo-env-{}-{:?}",
             std::process::id(),
@@ -1874,7 +1954,7 @@ mod tests {
 
     #[test]
     fn commandless_entries_keep_actions_and_undo_but_empty_entries_are_omitted() {
-        let _serial = PREP_TEST_LOCK.lock().unwrap();
+        let _serial = lock_test_preparation();
         let dir = std::env::temp_dir().join(format!(
             "vibeshine-commandless-{}-{:?}",
             std::process::id(),
@@ -1939,10 +2019,11 @@ mod tests {
             if result.is_ok() {
                 let explanation = decision.explanation().unwrap();
                 assert!(explanation.reason.contains("application output file"));
-                assert!(
+                assert_eq!(
                     explanation
                         .reason
-                        .contains("per-application display output")
+                        .contains("per-application display output"),
+                    cfg!(target_os = "linux")
                 );
                 assert!(explanation.reason.contains("streaming overrides"));
             }
@@ -1977,6 +2058,14 @@ mod tests {
                 "config-overrides":if other { json!({"test":true}) } else { json!({}) }
             })])
             .remove(0);
+            // macOS resolves the output when opening capture. The process
+            // provider must report only options it actually discarded.
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                app.display.output.as_deref(),
+                display.then_some("private-display")
+            );
+            let skipped_display = display && cfg!(target_os = "linux");
             let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
             let mut provider = Provider::new(app, vec![], logger.clone(), None);
             let scope = ProviderScope::new(logger);
@@ -1987,7 +2076,7 @@ mod tests {
                     .is_ok()
             );
             assert!(decision.check_result(true).is_ok());
-            if output || display || other {
+            if output || skipped_display || other {
                 assert_eq!(
                     decision.disposition(),
                     Disposition::Changed(FailureAction::Degrade)
@@ -2000,9 +2089,12 @@ mod tests {
                 );
                 assert_eq!(
                     warning.reason.contains("per-application display output"),
-                    display
+                    skipped_display
                 );
-                assert_eq!(warning.outcome.contains("host display selection"), display);
+                assert_eq!(
+                    warning.outcome.contains("host display selection"),
+                    skipped_display
+                );
                 assert_eq!(warning.reason.contains("streaming overrides"), other);
                 assert!(!warning.reason.contains("private"));
                 assert!(!warning.outcome.contains("private"));

@@ -18,6 +18,12 @@ use vibeshine_sdk::logging::{FailureAction, Warning};
 
 pub(super) type Fields<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
 
+#[cfg(target_os = "macos")]
+pub(super) fn virtual_ready(_: &Pairing) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn virtual_ready(pairing: &Pairing) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -448,6 +454,7 @@ pub(super) fn wire_mode(mode: DisplayMode) -> Option<Mode> {
     Mode::parse(&format!("{}x{}x{}", mode.width, mode.height, mode.fps()))
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn display_mode(
     mode: Mode,
     requested: Option<DisplayMode>,
@@ -514,7 +521,18 @@ impl Sessions {
             .manage_session(move |_| session.connected.store(false, Ordering::Release));
         claim.bind_authority(Arc::new(target.shared_session().unwrap()));
         let mode = Mode::parse("1280x720x60").unwrap();
-        let prior = channel.lock().as_ref().unwrap().display.clone();
+        // Match PLAY while holding the same channel -> paused lock order.
+        // A retained desktop can supply the original lease on resume.
+        let prior = {
+            let slot = channel.lock();
+            let launch = slot.as_ref().unwrap();
+            let paused = launch.resume.then(|| self.paused());
+            paused
+                .as_deref()
+                .and_then(Option::as_ref)
+                .and_then(|game| game.display.clone())
+                .or_else(|| launch.display.clone())
+        };
         let reused_display = prior.is_some();
         let mut display =
             prior.unwrap_or_else(|| super::media::DisplayHold::fixture(mode, self.logger.clone()));
@@ -525,7 +543,7 @@ impl Sessions {
             {
                 display.source = monitor.source;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let _ = monitor;
         }
         let running = claim.resume_application(Some(&display));

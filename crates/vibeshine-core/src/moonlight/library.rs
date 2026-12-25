@@ -9,10 +9,19 @@ use vibeshine_sdk::{frame_limiter::AutomaticPolicy, state::StateError};
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+// The Unix shell, prep claims, launch cancellation and rollback are shared.
+// Only group inspection and Linux-specific launcher integrations differ.
+#[cfg(target_os = "macos")]
+#[path = "library/linux.rs"]
+mod unix;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]
 pub(super) use linux::Provider;
+#[cfg(target_os = "macos")]
+pub(super) use unix::Provider;
 #[cfg(target_os = "windows")]
 pub(super) use windows::{Provider, WindowsPlacement};
 
@@ -84,11 +93,11 @@ pub(super) struct App {
     wait_all: bool,
     frame_generation: AutomaticPolicy,
     pub(super) limiter_overrides: Option<serde_json::Map<String, Value>>,
-    #[cfg(windows)]
-    pub(super) display: super::windows_display::AppDisplay,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) display: super::display_request::AppDisplay,
     unsupported_options: bool,
     output_requested: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     display_output_requested: bool,
 }
 
@@ -161,6 +170,40 @@ pub(super) fn resource(app: &App) -> vibeshine_sdk::lifecycle::ResourceReuse {
 const PREP_GATE: &str = "moonlight.preparation.in-flight";
 const GLOBAL_PREP: &str = "moonlight.preparation.global";
 
+// Console launches, PLAY and the Unix lifecycle fixtures all use the real
+// process-wide preparation gate. A fixture can drop its session before the
+// cleanup worker releases that gate. Observe release instead of sleeping.
+#[cfg(all(test, unix))]
+pub(crate) fn lock_test_preparation() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    wait_for_test_preparation_cleanup();
+    guard
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn wait_for_test_preparation_cleanup() {
+    use std::time::{Duration, Instant};
+    use vibeshine_sdk::{
+        lifecycle::{ResourceReuse, ReuseBlocked},
+        logging::Logger,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let logger = Logger::new(|_| Ok(()));
+    loop {
+        match ResourceReuse::AfterRelease(PREP_GATE.into()).claim(&logger) {
+            Ok(claim) => {
+                claim.confirm_release();
+                return;
+            }
+            Err(ReuseBlocked::Owned) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("preparation fixture failed to retire: {error}"),
+        }
+    }
+}
+
 fn local_prep(app: &App) -> String {
     format!("moonlight.preparation.application.{}", app.id)
 }
@@ -191,11 +234,11 @@ pub(super) fn desktop() -> App {
         wait_all: true,
         frame_generation: AutomaticPolicy::default(),
         limiter_overrides: None,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         display: Default::default(),
         unsupported_options: false,
         output_requested: false,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         display_output_requested: false,
     }
 }
@@ -423,23 +466,25 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
             auto_detach: r["auto-detach"].as_bool().unwrap_or(true),
             wait_all: r["wait-all"].as_bool().unwrap_or(true),
             output_requested: r["output"].as_str().is_some_and(|s| !s.trim().is_empty()),
-            #[cfg(target_os = "linux")]
-            display_output_requested: r["display-output"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            display_output_requested: cfg!(target_os = "linux")
+                && r["display-output"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
             frame_generation,
             limiter_overrides: overrides.cloned(),
-            #[cfg(windows)]
-            display: super::windows_display::AppDisplay::from_record(r, overrides),
+            #[cfg(any(windows, target_os = "macos"))]
+            display: super::display_request::AppDisplay::from_record(r, overrides),
             unsupported_options: overrides.is_some_and(|values| {
-                values
-                    .keys()
-                    .any(|key| {
-                        if super::hdr_request::application_option(key) {
-                            return false;
-                        }
-                        !frame_limiter::is_application_option(key)
-                    })
+                values.keys().any(|key| {
+                    if super::hdr_request::application_option(key)
+                        || cfg!(target_os = "macos")
+                            && matches!(key.as_str(), "output_name" | "virtual_display_mode")
+                    {
+                        return false;
+                    }
+                    !frame_limiter::is_application_option(key)
+                })
             }) || [
                 "gen1-framegen-fix",
                 "gen2-framegen-fix",

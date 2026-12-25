@@ -11,18 +11,22 @@ use std::{
     },
     thread,
 };
-use vibeshine_sdk::client::{DisplayMode, GamepadMode, RateRule};
+#[cfg(any(test, not(target_os = "macos")))]
+use vibeshine_sdk::client::DisplayMode;
 #[cfg(windows)]
 use vibeshine_sdk::client::{Entry, Identity};
+use vibeshine_sdk::client::{GamepadMode, RateRule};
 use vibeshine_sdk::{
     session::SessionHooks,
     stream::{InputEvent, ProviderResult},
 };
 
 pub(crate) struct Plan {
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) display: DisplayMode,
     #[cfg(any(windows, test))]
     pub(crate) virtual_display: Option<bool>,
+    #[cfg(any(test, not(target_os = "macos")))]
     pub(crate) virtual_refresh_millihz: Option<u32>,
     #[cfg(windows)]
     pub(crate) isolate: bool,
@@ -34,6 +38,7 @@ pub(crate) struct Plan {
     pub(crate) unnamed_device: String,
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 impl Plan {
     pub(crate) fn virtual_mode(&self) -> DisplayMode {
         let mut mode = self.display;
@@ -71,7 +76,7 @@ pub(crate) struct Session {
     pub(crate) gamepad: GamepadMode,
     #[cfg(windows)]
     pub(crate) windows_gamepad: crate::moonlight::WindowsGamepad,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) disabled_desktop_inputs: u32,
     pub(crate) controller_enabled: bool,
     pub(crate) client_commands: bool,
@@ -134,8 +139,8 @@ impl Session {
             gamepad: GamepadMode::Inherit,
             #[cfg(windows)]
             windows_gamepad: Default::default(),
-            #[cfg(windows)]
-            disabled_desktop_inputs: 0,
+            #[cfg(any(windows, target_os = "macos"))]
+            disabled_desktop_inputs: access::UNSUPPORTED_DESKTOP_INPUTS,
             controller_enabled: true,
             client_commands: false,
             terminate_on_pause: false,
@@ -149,9 +154,9 @@ impl Session {
         }
     }
 
-    /// The Windows seat tracks held keys by member. Extra monitor windows
+    /// A shared desktop tracks held keys by member. Extra monitor windows
     /// on one pairing must release their own presses independently.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn input_member(&self) -> String {
         use crate::moonlight::remote::Role;
         match self.remote {
@@ -280,7 +285,7 @@ impl Session {
         if self.client.profile.view_only() {
             return Grants(grants.0 & access::VIEW);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             grants.0 &= !self.disabled_desktop_inputs;
         }
@@ -304,9 +309,11 @@ impl Session {
 
     pub(crate) fn supports_pointer(&self, permission: u32) -> bool {
         // Absolute mouse positioning is a standard Moonlight packet. On
-        // Windows a desktop session pins the target even without extensions.
+        // Windows and macOS a desktop session pins its target without extensions.
         self.client.profile.direct_pointers
-            || (cfg!(windows) && !self.input_only && permission == access::MOUSE)
+            || (cfg!(any(windows, target_os = "macos"))
+                && !self.input_only
+                && permission == access::MOUSE)
     }
 
     pub(crate) fn direct_allowed(&self, permission: u32) -> bool {
@@ -953,7 +960,7 @@ fn run(
     env: &Environment,
     directory: Option<&str>,
 ) -> std::io::Result<std::process::ExitStatus> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut command = {
         use std::os::unix::process::CommandExt;
         let mut c = Command::new("/bin/sh");

@@ -255,7 +255,7 @@ fn log_connection_error(logger: &Logger, error: &Error) {
 impl Drop for WebServerLayer {
     fn drop(&mut self) {
         self.handler.pairing.close_server(&self.handler.stopping);
-        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        #[cfg(moonlight_host)]
         if let Some(sessions) = &self.handler.sessions {
             sessions.shutdown();
         }

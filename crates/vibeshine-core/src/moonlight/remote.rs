@@ -383,6 +383,7 @@ impl Sessions {
 
     /// Called under the primary reservation, after host policy has selected
     /// a managed game output. Only the first owned screen can be shared.
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn game_display(
         &self,
         owner: Owner,

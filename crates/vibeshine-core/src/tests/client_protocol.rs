@@ -52,7 +52,7 @@ mod notes;
 #[path = "../../../../sdk/host/examples/client_extension.rs"]
 mod example;
 
-#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[cfg(moonlight_host)]
 pub(crate) fn install_workshop(pairing: Pairing) -> Pairing {
     #[cfg(target_os = "linux")]
     if let Some(worker) = std::env::var_os("VIBESHINE_TEST_CLIENT_DIALECT") {

@@ -8,6 +8,8 @@ pub(super) struct StreamSettings {
     pub controller: bool,
     pub sink: Option<String>,
     pub local_audio: bool,
+    #[cfg(target_os = "macos")]
+    pub macos_output: Option<String>,
 }
 
 impl StreamSettings {
@@ -19,6 +21,8 @@ impl StreamSettings {
                 "Desktop audio and controller input are disabled for this session",
             );
             return Self {
+                #[cfg(target_os = "macos")]
+                macos_output: None,
                 audio: false,
                 controller: false,
                 sink: None,
@@ -59,6 +63,8 @@ impl StreamSettings {
                     "Desktop audio is disabled for this session",
                 );
                 return Self {
+                    #[cfg(target_os = "macos")]
+                    macos_output: None,
                     audio: false,
                     controller,
                     sink: None,
@@ -74,6 +80,8 @@ impl StreamSettings {
             );
         }
         Self {
+            #[cfg(target_os = "macos")]
+            macos_output: None,
             audio,
             controller,
             sink,

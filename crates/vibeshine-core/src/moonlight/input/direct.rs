@@ -18,6 +18,10 @@ use vibeshine_sdk::{
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -36,22 +40,30 @@ struct Queue {
 pub(crate) struct Route {
     helper: Mutex<Option<Queue>>,
     warned: AtomicBool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(in crate::moonlight) output: Mutex<Option<crate::capture::CaptureOutput>>,
 }
 
 impl Route {
     pub(in crate::moonlight) fn attach(&self, session: &Arc<Session>, context: &ProviderContext) {
         #[cfg(windows)]
-        let monitor = self
-            .output
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        #[cfg(windows)]
-        self.attach_with(session, context, move |logger| {
-            platform::Desktop::new(logger, monitor.clone())
-        });
+        {
+            let monitor = self
+                .output
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            self.attach_with(session, context, move |logger| {
+                platform::Desktop::new(logger, monitor.clone())
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let monitor = *self.output.lock().unwrap_or_else(|e| e.into_inner());
+            self.attach_with(session, context, move |logger| {
+                platform::Desktop::new(logger, monitor)
+            });
+        }
         #[cfg(target_os = "linux")]
         self.attach_with(session, context, platform::Desktop::new);
     }

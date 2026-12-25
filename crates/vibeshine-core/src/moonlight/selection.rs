@@ -244,6 +244,12 @@ impl Sessions {
                 "The paired client lacks permission for this stream operation",
             ));
         }
+        #[cfg(target_os = "macos")]
+        if monitor {
+            return Err(Failure::StreamTargetUnavailable(
+                "Remote Monitor requires a private virtual display",
+            ));
+        }
         if wire_resume
             && input_only
             && (remote.is_none()
@@ -296,7 +302,7 @@ impl Sessions {
             None => None,
             Some("0") => Some(false),
             Some("1") => Some(true),
-            Some(_) if !cfg!(windows) => {
+            Some(_) if cfg!(target_os = "linux") => {
                 let _ = self.logger.log_warning(
                     "Client display preference ignored",
                     "The virtual display flag is invalid",

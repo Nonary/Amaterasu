@@ -297,6 +297,14 @@ impl Sessions {
                 // A known invalid preparation must leave the current game
                 // usable, even when replacement confirmation is disabled.
                 library::launch_prep(&settings.value, replacement.as_ref())?;
+                #[cfg(target_os = "macos")]
+                display_request::macos_output(
+                    &settings.value,
+                    replacement.as_ref().map(|app| &app.display),
+                    replacement
+                        .as_ref()
+                        .is_some_and(|app| app.compatibility.virtual_display),
+                )?;
                 let require_confirmation = settings
                     .value
                     .option("remote_monitor_confirm_app_replacement")
@@ -422,6 +430,30 @@ fn closing_an_old_generation_cannot_cancel_a_new_launch_of_the_same_app() {
     assert!(sessions.cancel_paired(Some(1)).is_ok());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn private_monitor_request_cannot_replace_the_physical_desktop() {
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (sessions, _) = super::tests::sessions_fixture();
+    super::tests::reserve_desktop(&sessions, &pairing)
+        .unwrap_or_else(|_| panic!("desktop reservation failed"))
+        .sent();
+    let desktop = sessions.connect_fixture();
+    assert!(!desktop.reused_display);
+    let cert = b"paired fixture certificate";
+    let owner = certificate_id(cert);
+    let monitor = vibeshine_remote_sessions::Control::Monitor.id().to_string();
+    assert!(matches!(
+        super::tests::reserve_desktop_with(&sessions, &pairing, &[("appid", &monitor)]),
+        Err(Failure::StreamTargetUnavailable(_))
+    ));
+    assert!(!sessions.inventory().has_monitor(owner));
+    assert!(sessions.connected(cert).is_some());
+    desktop.pause();
+    assert!(sessions.cancel_paired(Some(1)).is_ok());
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn disconnect_follows_the_same_monitor_into_pause_but_never_a_new_transport() {
     let (_db, pairing) = crate::tests::moonlight_pairing_fixture();

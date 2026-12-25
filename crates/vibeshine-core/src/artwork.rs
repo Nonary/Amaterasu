@@ -59,7 +59,7 @@ pub(crate) fn for_uuid(pairing: &crate::Pairing, uuid: &str) -> Result<CoverLook
         return Ok(CoverLookup::Unknown);
     };
     let reference = CoverReference::from_record(&app);
-    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    #[cfg(moonlight_host)]
     if app["remote-monitor-profile"] == true
         && crate::catalog_store::valid_monitor_uuid(uuid, &pairing.protocol.buttons)
         && (matches!(reference, CoverReference::None)
