@@ -41,6 +41,8 @@ async function save(review: Review, action: Action, optional: Operation[]) {
   try {
     const saved = await decide(review, action, optional, lifetime.signal);
     reviews.value = reviews.value.map((r) => r === review ? saved : r);
+    // Only the list response includes a fresh view of local worker processes.
+    reload = true;
   } catch (error) {
     // Never replay an uncertain decision. Require a fresh review before retrying.
     if (!lifetime.signal.aborted) {
@@ -70,7 +72,7 @@ defineExpose({ refresh });
         :label="t('ui.permissions.refresh')" @click="refresh" />
     </header>
     <InlineAlert v-if="warning" tone="warning" announce="assertive">{{ t('ui.permissions.' + warning) }}</InlineAlert>
-    <PermissionReview v-for="r in reviews" :key="reviewKey(r)" :review="r"
+    <PermissionReview v-for="r in reviews" :key="reviewKey(r)" :review="r" :isolation="warning ? undefined : r.isolation"
       :disabled="busy || !!warning" @decide="save" />
   </section>
 </template>

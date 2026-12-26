@@ -1,5 +1,5 @@
-//! Linux session plugins use the shared interface registry, including
-//! operator-selected layers and the host's network and state brokers.
+//! Signed session plugins use the host's interface registry. The launcher
+//! grants each worker only the services selected for its deployment.
 use super::events::merge;
 use crate::Pairing;
 use std::{path::Path, sync::Arc};
@@ -46,6 +46,8 @@ impl Pairing {
         &mut self,
         graph: Arc<SessionInterfaces>,
     ) -> Result<(), crate::Error> {
+        // Signed client request hooks remain a separate, Linux-only route.
+        #[cfg(target_os = "linux")]
         self.protocol.hooks.attach(graph.clone());
         if graph.hook_grants(PREPARE.name()).is_some() || graph.hook_grants(EVENT.name()).is_some()
         {
@@ -58,19 +60,29 @@ impl Pairing {
 
     fn attach_session_interfaces(mut self, graph: Result<SessionInterfaces, crate::Error>) -> Self {
         let load = graph.and_then(|mut graph| {
-            if !vibeshine_sdk::client::hooks::Stage::ALL
+            let client_hooks = vibeshine_sdk::client::hooks::Stage::ALL
                 .iter()
-                .any(|s| graph.hook_grants(s.hook().name()).is_some())
-                && graph.hook_grants(PREPARE.name()).is_none()
-                && graph.hook_grants(EVENT.name()).is_none()
-            {
+                .any(|s| graph.hook_grants(s.hook().name()).is_some());
+            let session_hooks = graph.hook_grants(PREPARE.name()).is_some()
+                || graph.hook_grants(EVENT.name()).is_some();
+            if !(session_hooks || (cfg!(target_os = "linux") && client_hooks)) {
                 return Err("No recognized hooks are configured".into());
+            }
+            #[cfg(windows)]
+            if client_hooks {
+                let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
+                let _ = logger.log_warning(
+                    "Signed client request hooks are unavailable",
+                    "The Windows session adapter only subscribes to session preparation and events",
+                    "The host skips request callbacks and continues with the configured session hooks",
+                );
             }
             self.register_client_monitor(&mut graph)?;
             self.attach_graph(Arc::new(graph))
         });
         if load.is_err() {
-            let _=vibeshine_module_state::diagnostic_logger("vibeshine-core.session").log_warning(
+            let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
+            let _ = logger.log_warning(
                 "Could not load the Moonlight session hooks",
                 "The configuration, signed packages or session hook registrations were unavailable or invalid",
                 "Streams continue without this group of optional session hooks",

@@ -21,11 +21,9 @@ use vibeshine_sdk::{
 #[cfg(any(windows, test))]
 mod desktop;
 mod events;
-#[cfg(target_os = "linux")]
 mod graph;
 use events::Listeners;
 pub(super) use events::Watch;
-#[cfg(target_os = "linux")]
 pub use graph::SessionPlugins;
 
 #[cfg(windows)]
@@ -85,13 +83,12 @@ impl Extensions {
         &self,
         pairing: &Arc<Pairing>,
         session: Option<&Arc<crate::client::stream::Session>>,
-        _primary: bool,
+        primary: bool,
     ) -> Self {
         let mut scoped = self.clone();
         // CURRENT has one active and one retained slot for the primary
         // game. Other connections still run their plans and event hooks.
-        #[cfg(target_os = "linux")]
-        if !_primary {
+        if !primary {
             scoped.listeners.monitor = None;
         }
         if let Some(session) = session {

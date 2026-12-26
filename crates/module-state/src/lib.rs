@@ -1,17 +1,17 @@
 //! Trusted host storage and admission of signed native state workers.
 mod database;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod interfaces;
 pub mod logging;
 mod module;
 pub mod permissions;
 pub mod protected;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod session_config;
 mod settings;
 pub mod updates;
 pub use database::{Database, DriverClaim};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use module::{ConfiguredPackage, WorkerLaunch, WorkerOperationFailure};
 pub use module::{
     MAX_MANIFEST_BYTES, VerifiedModule, package_worker, read_regular_file, signing_message,

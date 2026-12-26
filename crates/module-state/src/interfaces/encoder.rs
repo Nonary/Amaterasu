@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Error, PluginSettings, VerifiedModule,
-    module::linux::{self, WorkerProcess},
+    module::backend::{self, WorkerProcess},
 };
 use std::{
     io,
@@ -122,7 +122,7 @@ impl SignedEncoderProvider {
                     .channel("settings", db.is_some())
                     .requiring("encoder")
                     .authorize(module.module(), db)?;
-            let resources = linux::Resources {
+            let resources = backend::Resources {
                 encoder_channel: Some(&media_endpoint),
                 ..self
                     .interfaces
@@ -131,7 +131,7 @@ impl SignedEncoderProvider {
             let mut connection = Connection {
                 control: TimedStream::new(control, deadline)?,
                 client: Client::with_logger(media, self.logger.clone())?,
-                worker: linux::spawn(
+                worker: backend::spawn(
                     module.module(),
                     self.interfaces.account,
                     resources,
@@ -152,6 +152,7 @@ impl SignedEncoderProvider {
             validate_descriptor(&descriptor)?;
             connection.minor = descriptor.minor;
             connection.control.remaining()?;
+            connection.worker.confirm();
             initializing.finish(Outcome::Completed);
             Ok(connection)
         })();

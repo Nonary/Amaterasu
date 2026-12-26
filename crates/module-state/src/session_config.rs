@@ -3,7 +3,8 @@ use crate::permissions::{Deployment, Review};
 use crate::{
     ConfiguredPackage as Package, Database, Error, PluginSettings, VerifiedModule, WorkerLaunch,
     interfaces::{
-        Grant, HookConfig, SessionInterfaces, TopicConfig, WorkerAccess, WorkerAccount, WorkerMedia,
+        Grant, HookConfig, SessionInterfaces, TopicConfig, WorkerAccess, WorkerAccount,
+        WorkerMedia, display,
     },
 };
 use serde::Deserialize;
@@ -49,6 +50,7 @@ struct Session {
     #[serde(skip)]
     binding: String,
     worker_account: Option<WorkerAccount>,
+    display: Option<display::Target>,
     providers: Vec<Registration>,
     #[serde(default)]
     hooks: Vec<HookConfig>,
@@ -124,6 +126,9 @@ fn read(config: &Path) -> Result<Session, Error> {
     let data = crate::read_regular_file(config, 1024 * 1024)?;
     use sha2::{Digest, Sha256};
     let mut session: Session = serde_json::from_slice(&data)?;
+    if let Some(display) = &session.display {
+        display.validate()?;
+    }
     for op in &session.admin_operations {
         vibeshine_sdk::interfaces::Requirement::new(&op.interface, op.major, 0)
             .validate_call(&op.operation, "")?;
@@ -180,6 +185,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
         );
         if let Some(review) = Deployment::new(role, account)
             .services(&grants)
+            .display(session.display.as_ref())
             .media(&media)
             .channel("state", state)
             .channel("settings", true)
@@ -266,6 +272,9 @@ fn compose(
     let db = settings.database().clone();
     let mut interfaces = interfaces.with_settings(settings);
     let logger = crate::diagnostic_logger("interface host");
+    if let Some(target) = session.display {
+        interfaces.register_display(target)?;
+    }
     for topic in session.topics {
         interfaces.register_topic(topic)?;
     }

@@ -133,7 +133,8 @@ impl SessionInterfaces {
             participant
                 .requirement()
                 .validate_call(&participant.operation, "")?;
-            if reserved(&participant.interface, participant.major)
+            if super::display::reserved(&participant.interface)
+                || reserved(&participant.interface, participant.major)
                 || !seen.insert((
                     &participant.interface,
                     participant.major,
@@ -237,6 +238,7 @@ impl Builtin<'_> {
     fn access(&self) -> Access<'_> {
         Access {
             activation: None,
+            display: None,
             request_deadline: self.request_deadline,
             routes: self.routes,
             caller: &self.caller,
@@ -514,11 +516,7 @@ mod tests {
 
     fn registry() -> SessionInterfaces {
         // No process is launched by these broker-only tests.
-        SessionInterfaces::new(Some(WorkerAccount {
-            uid: 65534,
-            gid: 65534,
-        }))
-        .unwrap()
+        SessionInterfaces::new(WorkerAccount::for_test()).unwrap()
     }
 
     fn meter(capacity: usize) -> TopicConfig {

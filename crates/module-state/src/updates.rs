@@ -99,7 +99,7 @@ impl Package {
         )
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn worker(
         id: &str,
         root: &Path,
@@ -259,7 +259,7 @@ impl Package {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn installed_worker(&self) -> Result<Option<VerifiedModule>, Error> {
         let Some(release) = self.selected()? else {
             return Ok(None);

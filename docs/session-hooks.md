@@ -6,12 +6,12 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 
 | Extension point | What the plugin can do | Where it runs |
 | --- | --- | --- |
-| `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux provider |
+| `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux or Windows provider |
 | `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
 | `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
 | `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
 | `StreamHooks::{capture, encoder, input, audio}` | Inspect, transform or replace owned frames, input events, feedback and Opus packets | The trusted provider threads |
-| [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux registry assembled by the operator or embedder |
+| [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux or Windows registry assembled by the operator or embedder |
 
 An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
 
@@ -22,6 +22,23 @@ A linked distribution can call `Pairing::register_windows_providers` with the mo
 Registration checks the entire group before installing callbacks. On a conflict the error identifies the resource, selected module and requester. The previous group stays intact. Resolve conflicts in the distribution before opening streams. Inspect the selection with `windows_provider_owners()`. Ordinary `with_stream_hooks` filters still wrap the selected provider in registration order.
 
 Older individual setters remain available. A legacy claim appears as `<legacy>` and prevents a conflicting named group from installing. A legacy setter cannot replace a named owner. Two legacy setters retain their historical precedence with a warning on competing registrations. Migrate the whole group together for atomic selection. A provider slot gives no extra OS privilege. See [performance checks](plugin-performance.md).
+
+## Review a signed v2 session hook
+
+Build `session_hooks` with the SDK's `worker` feature for the target OS. The controller example needs the following declaration in the [signed package](module-state.md). Keep the matching `access` block in [session_hooks.json](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_hooks.json).
+
+```json
+{
+  "version": 2, "drivers": [], "reuse": "after_process_exit",
+  "privileges": {"level": "user", "required": [
+    {"interface":"vibeshine.worker","major":1,"operation":"state"},
+    {"interface":"vibeshine.worker","major":1,"operation":"settings"},
+    {"interface":"vibeshine.session","major":1,"operation":"current"}
+  ]}
+}
+```
+
+Run `vibeshine-module-state review-interfaces DATABASE session.json` under the deployment account. Approve the exact worker in **Plugins → Permissions** and start the host with `VIBESHINE_SESSION_HOOKS` pointing to that same file. Windows requires this reviewed route. Omit `worker_account` and use a standalone Windows executable. To run the signed integration test, set `VIBESHINE_TEST_SESSION_WORKER` to the built SDK example's absolute path and run `cargo test --locked -p vibeshine-core --test session_worker`.
 
 ## Try the signed example on Linux
 
@@ -44,7 +61,7 @@ openssl pkeyutl -sign -rawin -inkey "$demo/development.key" -in "$demo/message" 
 
 The last command verifies the package and starts the configured providers. This example has no one-shot consumer. The command exits after startup and does not simulate a stream. To exercise the callbacks without a live desktop, run `cargo test --locked -p vibeshine-core --test session_worker`. The test signs the compiled example in a temporary directory, checks caller rejection and the proposed plan, reads the SQLite counter independently and verifies a new settings revision on the same process.
 
-For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
+For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A Linux root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
 
 The host reads up to 1 MiB of JSON and constructs the graph once at startup. The workers and topics persist across launches for the lifetime of that graph. The live configuration rejects one-shot `consumers`. Invalid signatures or invalid graph configuration disable this optional group and generate a warning. Missing driver dependencies use the existing provider and required-layer rules. The host continues to serve other requests.
 
@@ -70,7 +87,7 @@ A listener owns a 32-entry queue. Its callbacks execute serially outside session
 
 ## Embed trusted code
 
-Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/README.md#customize-a-moonlight-session). On Linux, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
+Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/README.md#customize-a-moonlight-session). On Linux or Windows, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
 
 A native factory receives the negotiated `StreamInfo` and scoped `ProviderContext`. It installs synchronous hooks on the provider thread. The application factory runs after the host reserves the target and retains the original scope across pauses. Device factories run again when their providers reopen. An initialization panic discards that factory's incomplete group. Register cleanup immediately when acquiring a resource. For capture and encode, honor frame ownership, acquire fences and the negotiated output format. For input and feedback, preserve controller identity. For audio, keep the Opus duration and capture clock. Never wait for network or disk on a media callback. Use [scoped helpers](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/README.md#provider-helpers-and-cleanup) for bounded background work.
 

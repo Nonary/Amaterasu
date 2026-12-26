@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+vibeshine = { path = "../.." }
+vibeshine-display-engine = { path = "../display-engine" }
 vibeshine-sdk = { workspace = true, features = ["worker"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
@@ -15,8 +17,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-vibeshine = { path = "../.." }
 rustix = { version = "1.1", features = ["event", "fs", "process", "net"] }
+
+[target.'cfg(windows)'.dependencies]
+vibeshine-worker-windows = { path = "../worker-windows" }
 
 [dev-dependencies]
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
@@ -71,3 +75,15 @@ harness = false
 [[test]]
 name = "permissions"
 harness = false
+
+[[test]]
+name = "worker_isolation"
+harness = false
+
+[[test]]
+name = "admin_display"
+harness = false
+
+[[example]]
+name = "qualification_worker"
+path = "tests/fixtures/qualification_worker.rs"

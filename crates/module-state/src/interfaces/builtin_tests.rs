@@ -22,11 +22,7 @@ use vibeshine_sdk::{
 const APPLY: Method<u32, u32> = Method::new("test.math", 1, 1, "apply");
 
 fn registry() -> SessionInterfaces {
-    SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap()
+    SessionInterfaces::new(WorkerAccount::for_test()).unwrap()
 }
 
 #[test]

@@ -120,14 +120,24 @@ impl Drop for Session {
     }
 }
 
-/// Enumerate only unambiguous attached physical desktop sources.
+/// Pair each currently attached physical source with the monitor interface
+/// required for a pinned request. A display name alone can be reassigned.
 #[cfg(target_os = "windows")]
-pub fn active_outputs() -> Result<Vec<DesktopOutput>, Failure> {
+pub fn active_monitor_bindings() -> Result<Vec<(DesktopOutput, String)>, Failure> {
     Ok(native::Native
         .topology()?
         .physical
         .into_iter()
-        .map(|snapshot| snapshot.output)
+        .map(|s| (s.output, s.monitor_path))
+        .collect())
+}
+
+/// Enumerate only unambiguous attached physical desktop sources.
+#[cfg(target_os = "windows")]
+pub fn active_outputs() -> Result<Vec<DesktopOutput>, Failure> {
+    Ok(active_monitor_bindings()?
+        .into_iter()
+        .map(|(output, _)| output)
         .collect())
 }
 

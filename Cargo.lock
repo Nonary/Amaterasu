@@ -1424,7 +1424,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "vibeshine",
+ "vibeshine-display-engine",
  "vibeshine-sdk",
+ "vibeshine-worker-windows",
 ]
 
 [[package]]
@@ -1453,6 +1455,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1476,6 +1479,14 @@ dependencies = [
  "serde_json",
  "vibeshine",
  "vibeshine-sdk",
+]
+
+[[package]]
+name = "vibeshine-worker-windows"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-sdk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

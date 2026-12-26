@@ -1,7 +1,7 @@
 use super::{Record, Status, legacy_allowed, platform, register, write};
 use crate::{
     Database, Error, VerifiedModule,
-    interfaces::{Grant, WorkerAccount, WorkerMedia},
+    interfaces::{Grant, WorkerAccount, WorkerMedia, display},
 };
 use rusqlite::{Connection, OpenFlags, params};
 use std::{
@@ -20,6 +20,7 @@ pub(crate) struct Deployment<'a> {
     account: WorkerAccount,
     grants: &'a [Grant],
     media: Option<&'a WorkerMedia>,
+    display: Option<&'a display::Target>,
     channels: Vec<&'static str>,
     required: Option<&'static str>,
 }
@@ -49,6 +50,7 @@ impl<'a> Deployment<'a> {
             account,
             grants: &[],
             media: None,
+            display: None,
             channels: vec![],
             required: None,
         }
@@ -66,6 +68,11 @@ impl<'a> Deployment<'a> {
             !media.udp_peers.is_empty() || !media.tcp_peers.is_empty(),
         )
         .channel("encoder", media.encoder.is_some())
+    }
+
+    pub fn display(mut self, target: Option<&'a display::Target>) -> Self {
+        self.display = target;
+        self
     }
 
     pub fn channel(mut self, channel: &'static str, available: bool) -> Self {
@@ -87,6 +94,10 @@ impl<'a> Deployment<'a> {
             .grants
             .iter()
             .filter(|g| g.interface != WORKER_INTERFACE)
+            .filter(|g| {
+                !display::reserved(&g.interface)
+                    || (self.display.is_some() && display::supported(g))
+            })
             .map(|g| Operation {
                 interface: g.interface.clone(),
                 major: g.major,
@@ -100,6 +111,23 @@ impl<'a> Deployment<'a> {
         }));
         offered.sort_unstable();
         offered.dedup();
+        #[cfg(windows)]
+        let mut scope = {
+            let _ = self.account;
+            if self.media.is_some_and(|m| {
+                !m.udp_peers.is_empty() || !m.tcp_peers.is_empty() || m.encoder.is_some()
+            }) {
+                return Err(
+                    "Windows isolated workers do not support media device or peer grants".into(),
+                );
+            }
+            format!(
+                "{} · AppContainer · account {}",
+                self.role,
+                vibeshine_worker_windows::account()?
+            )
+        };
+        #[cfg(target_os = "linux")]
         let mut scope = format!(
             "{} · UID {} GID {}",
             self.role, self.account.uid, self.account.gid
@@ -109,6 +137,11 @@ impl<'a> Deployment<'a> {
         }
         if let Some(binding) = &module.graph {
             scope.push_str(&format!(" · graph {binding}"));
+        }
+        if let Some(target) = self.display
+            && offered.iter().any(|op| display::reserved(&op.interface))
+        {
+            scope.push_str(&format!(" · display {}", serde_json::to_string(target)?));
         }
         if let Some(media) = self.media {
             if !media.udp_peers.is_empty() || !media.tcp_peers.is_empty() {
@@ -164,6 +197,10 @@ impl<'a> Deployment<'a> {
         db: Option<&Database>,
     ) -> Result<Option<Record>, Error> {
         let governed = module.privilege_request().is_some();
+        #[cfg(windows)]
+        if !governed {
+            return Err("Windows isolated workers require a signed v2 declaration".into());
+        }
         let Some(db) = db else {
             if governed {
                 return Err("v2 worker requires an operator permission database".into());
@@ -238,6 +275,7 @@ struct Live {
     artifact: String,
     generation: String,
     valid: AtomicBool,
+    confirmed: AtomicBool,
     reader: Mutex<Connection>,
     grants: EffectiveGrants,
     json: String,
@@ -303,6 +341,7 @@ impl Activation {
             json,
             reader: Mutex::new(reader),
             valid: AtomicBool::new(true),
+            confirmed: AtomicBool::new(false),
         }));
         {
             let mut live = LIVE.lock().unwrap_or_else(|p| p.into_inner());
@@ -315,8 +354,17 @@ impl Activation {
         Ok(this)
     }
 
+    pub fn confirm(&self) {
+        self.0.confirmed.store(true, Ordering::Release);
+    }
+    pub fn stop(&self) {
+        self.0.valid.store(false, Ordering::Release);
+    }
     pub fn active(&self) -> bool {
         self.0.valid.load(Ordering::Acquire)
+    }
+    pub fn is_admin(&self) -> bool {
+        self.active() && self.0.grants.level() == vibeshine_sdk::privileges::Level::Admin
     }
     pub fn grants_json(&self) -> &str {
         &self.0.json
@@ -371,5 +419,30 @@ pub(crate) fn check_launch(
             );
             Err("no current approval for the selected worker".into())
         }
+    }
+}
+
+/// Runtime evidence is process-local and never persisted with a decision.
+pub(super) fn observed(generation: Option<&str>) -> super::Isolation {
+    let active = generation.map_or(0, |generation| {
+        LIVE.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|v| {
+                v.generation == generation
+                    && v.confirmed.load(Ordering::Acquire)
+                    && v.valid.load(Ordering::Acquire)
+            })
+            .count()
+    });
+    super::Isolation {
+        backend: if cfg!(windows) {
+            "appcontainer"
+        } else {
+            "bubblewrap"
+        }
+        .into(),
+        active,
     }
 }

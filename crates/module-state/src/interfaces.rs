@@ -1,20 +1,31 @@
 //! Trusted host registry. Construct a separate registry for each session and
 //! register only the publisher-pinned modules approved to own each interface.
 mod access;
+pub mod display;
+#[cfg(any(windows, test))]
+mod windows_pipe;
+#[cfg(windows)]
+use windows_pipe::TimedStream;
+#[cfg(target_os = "linux")]
 mod encoder;
 mod extensions;
 mod monitor;
 pub use access::WorkerAccess;
+#[cfg(target_os = "linux")]
 pub use encoder::SignedEncoderProvider;
 pub use extensions::{HookConfig, Participant, TopicConfig};
 pub use monitor::SessionMonitor;
 
 use crate::permissions::{Activation, Deployment};
 use crate::{Database, Error, PluginSettings, VerifiedModule, WorkerLaunch};
+#[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(target_os = "linux")]
+use std::io::{Read, Write};
 use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
 use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -208,7 +219,7 @@ pub fn recent_capture_observer_diagnostics() -> Vec<CaptureObserverDiagnostic> {
 struct ProviderProcess {
     // Field drop order closes the RPC socket first, giving publish() EOF for cleanup.
     transport: TimedStream,
-    worker: crate::module::linux::WorkerProcess,
+    worker: crate::module::backend::WorkerProcess,
 }
 
 /// A signed metadata observer for one host-owned Virtual Screen capture session.
@@ -322,10 +333,12 @@ impl CaptureObserver {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct TimedStream {
     socket: UnixStream,
     deadline: Instant,
 }
+#[cfg(target_os = "linux")]
 impl TimedStream {
     fn new(socket: UnixStream, deadline: Instant) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -364,11 +377,13 @@ impl TimedStream {
         }
     }
 }
+#[cfg(target_os = "linux")]
 impl Read for TimedStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.transfer(PollFlags::IN, |mut socket| socket.read(buf))
     }
 }
+#[cfg(target_os = "linux")]
 impl Write for TimedStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.transfer(PollFlags::OUT, |mut socket| socket.write(buf))
@@ -424,7 +439,9 @@ pub struct Grant {
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerAccount {
+    #[cfg(target_os = "linux")]
     pub uid: u32,
+    #[cfg(target_os = "linux")]
     pub gid: u32,
 }
 
@@ -471,10 +488,22 @@ pub struct SessionInterfaces {
 
 #[derive(Default)]
 struct Routes {
+    display: Option<display::Broker>,
     extensions: extensions::Extensions,
     providers: BTreeMap<String, BTreeMap<u16, Provider>>,
 }
 
+#[cfg(windows)]
+impl WorkerAccount {
+    pub(crate) fn select(account: Option<Self>) -> Result<Self, Error> {
+        if account.is_some() {
+            return Err("Windows workers use an isolated AppContainer under the current Windows identity. Omit worker_account.".into());
+        }
+        Ok(Self {})
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl WorkerAccount {
     pub(crate) fn select(account: Option<Self>) -> Result<Self, Error> {
         let account = match account {
@@ -494,6 +523,23 @@ impl WorkerAccount {
             return Err("workers require a non-root UID and GID".into());
         }
         Ok(account)
+    }
+}
+
+#[cfg(test)]
+impl WorkerAccount {
+    fn for_test() -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            Some(Self {
+                uid: 65534,
+                gid: 65534,
+            })
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
     }
 }
 
@@ -604,7 +650,7 @@ impl SessionInterfaces {
 
     fn check_registration(&mut self, id: &str, major: u16) -> Result<(), Error> {
         Requirement::new(id, major, 0).validate()?;
-        if extensions::reserved(id, major) {
+        if extensions::reserved(id, major) || display::reserved(id) {
             return Err("This interface is reserved for the session broker".into());
         }
         if self
@@ -812,7 +858,7 @@ impl SessionInterfaces {
     fn launch(
         module: &VerifiedModule,
         account: WorkerAccount,
-        resources: crate::module::linux::Resources<'_>,
+        resources: crate::module::backend::Resources<'_>,
         role: Role,
     ) -> Result<(Descriptor, Endpoint), Error> {
         let (descriptor, process) =
@@ -832,17 +878,26 @@ impl SessionInterfaces {
     fn launch_process(
         module: &VerifiedModule,
         account: WorkerAccount,
-        resources: crate::module::linux::Resources<'_>,
+        resources: crate::module::backend::Resources<'_>,
         role: Role,
         startup_timeout: Duration,
     ) -> Result<(Descriptor, ProviderProcess), Error> {
         let deadline = Instant::now() + startup_timeout;
-        let (socket, endpoint) = UnixStream::pair()?;
-        let transport = TimedStream::new(socket, deadline)?;
-        let input = OwnedFd::from(endpoint.try_clone()?);
-        let output = OwnedFd::from(endpoint);
-        let worker =
-            crate::module::linux::spawn(module, account, resources, input.into(), output.into())?;
+        #[cfg(target_os = "linux")]
+        let (transport, input, output) = {
+            let (socket, endpoint) = UnixStream::pair()?;
+            let transport = TimedStream::new(socket, deadline)?;
+            let input = OwnedFd::from(endpoint.try_clone()?);
+            let output = OwnedFd::from(endpoint);
+            (
+                transport,
+                std::process::Stdio::from(input),
+                std::process::Stdio::from(output),
+            )
+        };
+        #[cfg(windows)]
+        let (transport, input, output) = TimedStream::pair(deadline)?;
+        let worker = crate::module::backend::spawn(module, account, resources, input, output)?;
         let mut process = ProviderProcess { worker, transport };
         let startup = process.worker.trace.action(
             "worker.initialize",
@@ -864,6 +919,7 @@ impl SessionInterfaces {
             }
         })?;
         process.transport.remaining()?;
+        process.worker.confirm();
         startup.finish(Outcome::Completed);
         Ok((descriptor, process))
     }
@@ -897,7 +953,7 @@ impl SessionInterfaces {
         let (descriptor, process) = Self::launch_process(
             module,
             self.account,
-            crate::module::linux::Resources {
+            crate::module::backend::Resources {
                 settings: self.settings_for(module, &logger, activation.as_ref()),
                 activation: activation.clone(),
                 observer_error_replies: true,
@@ -950,8 +1006,8 @@ impl SessionInterfaces {
         module: &VerifiedModule,
         media: &'a WorkerMedia,
         activation: Option<Activation>,
-    ) -> crate::module::linux::Resources<'a> {
-        crate::module::linux::Resources {
+    ) -> crate::module::backend::Resources<'a> {
+        crate::module::backend::Resources {
             network: Some(self.network.plugin_network(module.owner(), media.grants())),
             encoder: media.encoder.as_ref(),
             settings: self.settings_for(
@@ -975,16 +1031,18 @@ impl SessionInterfaces {
         let module = module.into().resolve(Some(db))?;
         let activation = Deployment::new("interface consumer", self.account)
             .services(grants)
+            .display(self.routes.display.as_ref().map(|b| &b.target))
             .media(media)
             .channel("state", true)
             .channel("settings", true)
             .authorize(module, Some(db))?;
         self.activate();
-        crate::module::linux::run(
+        crate::module::backend::run(
             module,
             db,
             None,
             Some(&Access {
+                display: Some(&display::Connection::default()),
                 activation: activation.as_ref(),
                 request_deadline: None,
                 routes: &self.routes,
@@ -999,6 +1057,7 @@ impl SessionInterfaces {
 }
 
 struct Access<'a> {
+    display: Option<&'a display::Connection>,
     activation: Option<&'a Activation>,
     // Only a top-level host request can wait for a slot. Nested worker
     // calls must immediately report a busy provider to avoid cycles.
@@ -1049,6 +1108,9 @@ impl Access<'_> {
 }
 impl Services for Access<'_> {
     fn resolve(&self, interface: &Requirement) -> Result<Descriptor, InterfaceError> {
+        if display::reserved(&interface.id) {
+            return self.resolve_display(interface);
+        }
         if extensions::reserved(&interface.id, interface.major) {
             return self.resolve_extension(interface);
         }
@@ -1094,6 +1156,9 @@ impl Access<'_> {
         deadline: Instant,
     ) -> vibeshine_sdk::interfaces::ReportedCall<String> {
         interface.validate_call(operation, payload)?;
+        if display::reserved(&interface.id) {
+            return self.invoke_display(interface, operation, payload, deadline);
+        }
         if extensions::reserved(&interface.id, interface.major) {
             return self.extend(interface, operation, payload);
         }
@@ -1358,7 +1423,7 @@ impl Endpoint {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::thread;
@@ -1453,7 +1518,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(2);
             let transport = TimedStream::new(socket, deadline).unwrap();
             let child = std::process::Command::new("/bin/true").spawn().unwrap();
-            let worker = crate::module::linux::WorkerProcess::test_child(child);
+            let worker = crate::module::backend::WorkerProcess::test_child(child);
             let owner = format!("interface-retirement-test-{panics}");
             let endpoint = Arc::new(Endpoint {
                 activation: None,
@@ -1514,7 +1579,7 @@ mod tests {
                     let (socket, _peer) = UnixStream::pair().unwrap();
                     let transport = TimedStream::new(socket, deadline).unwrap();
                     let child = std::process::Command::new("/bin/true").spawn().unwrap();
-                    let worker = crate::module::linux::WorkerProcess::test_child(child);
+                    let worker = crate::module::backend::WorkerProcess::test_child(child);
                     let owner = format!("interface-retirement-repeat-{index}");
                     let endpoint = Endpoint {
                         activation: None,
@@ -1769,6 +1834,7 @@ mod tests {
             operation: operation.into(),
         };
         let caller = Access {
+            display: None,
             activation: None,
             request_deadline: None,
             routes: &session.routes,
@@ -1864,6 +1930,7 @@ mod tests {
             operation: op.into(),
         });
         let caller = Access {
+            display: None,
             activation: None,
             request_deadline: None,
             routes: &session.routes,

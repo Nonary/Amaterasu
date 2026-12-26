@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { AppButton, ConfirmDialog, StatusBadge, UiIcon, type StatusTone } from '@/components/ui';
 import type { Action, Operation, Review } from '@/services/pluginPermissions';
 
-const props = defineProps<{ review: Review; disabled: boolean }>();
+const props = defineProps<{ review: Review; disabled: boolean; isolation?: Review['isolation'] }>();
 const emit = defineEmits<{ decide: [review: Review, action: Action, optional: Operation[]] }>();
 const { t } = useI18n();
 const initiallyOpen = props.review.status === 'pending';
@@ -53,6 +53,12 @@ function submit() {
       <dt>{{ t('ui.permissions.artifact') }}</dt><dd><code>{{ review.artifact }}</code></dd>
       <dt>{{ t('ui.permissions.scope') }}</dt><dd><bdi>{{ review.scope }}</bdi></dd>
       <dt>{{ t('ui.permissions.platform') }}</dt><dd>{{ review.platform }}</dd>
+      <template v-if="isolation">
+        <dt>{{ t('ui.permissions.isolation') }}</dt>
+        <dd>{{ t('ui.permissions.backend.' + isolation.backend) }}</dd>
+        <dt>{{ t('ui.permissions.last_check') }}</dt>
+        <dd>{{ t('ui.permissions.active', isolation.active) }}</dd>
+      </template>
     </dl>
     <ul v-if="requested.length" class="operations">
       <li v-for="{ op, required } in requested" :key="describe(op)">
@@ -70,7 +76,9 @@ function submit() {
     <p v-else>{{ t('ui.permissions.empty') }}</p>
     <p v-if="review.request.level === 'root'">{{ t('ui.permissions.root') }}</p>
     <p v-else-if="review.status === 'unsupported'">{{ t('ui.permissions.unsupported') }}</p>
-    <p v-else-if="review.status === 'approved'">{{ t('ui.permissions.activation') }}</p>
+    <p v-else-if="review.status === 'approved'">
+      {{ t(isolation?.active ? 'ui.permissions.change' : 'ui.permissions.activation') }}
+    </p>
     <p v-else-if="review.request.level === 'admin'">{{ t('ui.permissions.local') }}</p>
     <p v-else-if="missing">{{ t('ui.permissions.missing') }}</p>
     <p v-if="review.status === 'revoked'">{{ t('ui.permissions.retirement') }}</p>

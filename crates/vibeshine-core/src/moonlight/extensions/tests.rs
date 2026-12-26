@@ -137,13 +137,10 @@ fn first_play_for_the_same_device_gets_a_fresh_handle_after_restart() {
 fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
     let (tx, rx) = mpsc::channel();
-    let pairing = Arc::into_inner(pairing)
+    let mut pairing = Arc::into_inner(pairing)
         .unwrap()
         .with_session_hooks(Record(tx));
     let (sessions, _) = sessions_fixture();
-    #[cfg(target_os = "linux")]
-    let mut pairing = pairing;
-    #[cfg(target_os = "linux")]
     let snapshot = {
         let monitor = pairing
             .extensions
@@ -205,7 +202,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     }
 
     let interrupted = resume();
-    #[cfg(target_os = "linux")]
     {
         let state = snapshot();
         assert_eq!(state.paused, Some(first));
@@ -219,7 +215,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_ne!(second.generation, first.generation);
     assert_eq!(next(Phase::Activated), second);
     assert_eq!(next(Phase::Aborted), second);
-    #[cfg(target_os = "linux")]
     {
         assert_eq!(snapshot().paused, Some(first));
         assert!(snapshot().active.is_none());
@@ -234,7 +229,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_ne!(third.generation, second.generation);
     assert_eq!(next(Phase::Activated), third);
     assert_eq!(next(Phase::Connected), third);
-    #[cfg(target_os = "linux")]
     {
         assert!(snapshot().paused.is_none());
         assert_eq!(snapshot().active.unwrap().stream, third);
@@ -243,7 +237,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_eq!(next(Phase::Paused), third);
     assert!(sessions.cancel_paired(Some(1)).is_ok());
     assert_eq!(next(Phase::Ended), third);
-    #[cfg(target_os = "linux")]
     {
         let state = snapshot();
         assert_eq!(state.revision, 14);
@@ -644,20 +637,94 @@ fn application_callbacks_keep_original_generation_and_release_on_both_rollback_a
     }
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_signed_group_leaves_existing_hooks_and_later_plays_usable() {
+    use std::num::NonZeroUsize;
+    use vibeshine::{MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
+
+    let (db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let network = NetworkHost::new(
+        Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(8).unwrap())),
+        Arc::new(StderrEmergencyLog),
+    );
+    let (tx, rx) = mpsc::channel();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_session_hooks(Plan(StreamPlan {
+            rumble_percent: Some(39),
+            ..Default::default()
+        }))
+        .with_session_workers(&db.0.with_extension("missing.json"), network)
+        .with_session_hooks(Record(tx));
+    assert!(pairing.extensions.listeners.monitor.is_none());
+    for end in [Phase::Aborted, Phase::Ended] {
+        let (bindings, mut watch) = bind(&pairing.extensions, None);
+        assert_eq!(bindings.bound.unwrap().plan.rumble_percent, Some(39));
+        let id = watch.session_id().unwrap();
+        let expect = |phase| {
+            let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(event.stream.session_id, id);
+            assert_eq!(event.phase, phase);
+        };
+        expect(Phase::Preparing);
+        if end == Phase::Ended {
+            watch.activate();
+            expect(Phase::Activated);
+            watch.connected();
+            expect(Phase::Connected);
+        }
+        drop(watch);
+        expect(end);
+    }
+}
+
+fn session_interfaces() -> vibeshine_module_state::interfaces::SessionInterfaces {
+    #[cfg(target_os = "linux")]
+    let account = Some(vibeshine_module_state::interfaces::WorkerAccount {
+        uid: 65534,
+        gid: 65534,
+    });
+    #[cfg(windows)]
+    let account = None;
+    vibeshine_module_state::interfaces::SessionInterfaces::new(account).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn signed_client_request_hooks_alone_do_not_install_a_windows_session_monitor() {
+    use vibeshine_module_state::interfaces::{HookConfig, Participant};
+    use vibeshine_sdk::client::hooks::BEFORE_PAIR;
+
+    let mut graph = session_interfaces();
+    graph
+        .register_hook(HookConfig {
+            name: BEFORE_PAIR.name().into(),
+            participants: vec![Participant::method(BEFORE_PAIR.method(
+                "test.request",
+                1,
+                0,
+                "before_pair",
+            ))],
+            timeout_ms: 80,
+        })
+        .unwrap();
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_session_interfaces(graph);
+    assert!(pairing.extensions.listeners.monitor.is_none());
+    assert!(bind(&pairing.extensions, None).1.session_id().is_none());
+}
+
 #[test]
 fn a_granted_snapshot_tracks_play_without_a_session_listener() {
-    use vibeshine_module_state::interfaces::{Grant, SessionInterfaces, WorkerAccount};
+    use vibeshine_module_state::interfaces::Grant;
     use vibeshine_sdk::{interfaces::InterfaceError, session::CURRENT};
 
     let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
     let mut pairing = Arc::into_inner(pairing).unwrap();
     assert!(bind(&pairing.extensions, None).1.session_id().is_none());
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     // Client graphs can read the monitor with no PREPARE or EVENT hook.
     pairing.register_client_monitor(&mut graph).unwrap();
     let graph = Arc::new(graph);
@@ -735,22 +802,15 @@ fn a_granted_snapshot_tracks_play_without_a_session_listener() {
     assert!(released.active.is_none() && released.paused.is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn composed_session_graph_can_read_its_own_generation_and_keep_independent_contributions() {
-    use vibeshine_module_state::interfaces::{
-        Grant, HookConfig, Participant, SessionInterfaces, WorkerAccount,
-    };
+    use vibeshine_module_state::interfaces::{Grant, HookConfig, Participant};
     use vibeshine_sdk::{
         interfaces::{InterfaceError, worker::Router},
         logging::{FailureAction, Warning},
         session::{CURRENT, PREPARE, worker::MOONLIGHT},
     };
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     let first = PREPARE.method("test.optional", 1, 0, "prepare");
     let second = PREPARE.method("test.local", 1, 0, "prepare");
     graph
@@ -829,23 +889,16 @@ fn composed_session_graph_can_read_its_own_generation_and_keep_independent_contr
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn composed_plan_keeps_valid_fields_and_the_audit_of_a_correction_or_failure() {
-    use vibeshine_module_state::interfaces::{
-        HookConfig, Participant, SessionInterfaces, WorkerAccount,
-    };
+    use vibeshine_module_state::interfaces::{HookConfig, Participant};
     use vibeshine_sdk::{
         interfaces::{InterfaceError, worker::Router},
         logging::{FailureAction, Warning},
         outcome::Completion,
         session::PREPARE,
     };
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     let prepare = PREPARE.method("test.profile", 1, 0, "plan");
     graph
         .register_builtin("profile", prepare.interface, 1, &[], move |_, _| {

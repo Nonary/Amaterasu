@@ -9,9 +9,9 @@ use vibeshine_sdk::{
     state::StateError,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod activation;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use activation::{Activation, Deployment, check_launch};
 
 pub(crate) const SCHEMA: &str = "
@@ -42,7 +42,16 @@ pub enum Status {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Isolation {
+    pub backend: String,
+    pub active: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<Isolation>,
     pub owner: String,
     pub artifact: String,
     pub platform: String,
@@ -118,10 +127,18 @@ fn write<T>(
 pub fn list(db: &Database) -> Result<Vec<Review>, Error> {
     db.read_builtin(|tx| {
         let mut q = tx.prepare(
-            "SELECT review FROM worker_permissions WHERE platform=?1 ORDER BY owner,scope,artifact",
+            "SELECT review,generation FROM worker_permissions WHERE platform=?1 ORDER BY owner,scope,artifact",
         )?;
-        q.query_map([platform()], |row| row.get::<_, String>(0))?
-            .map(|data| Ok(serde_json::from_str(&data?)?))
+        q.query_map([platform()], |row| Ok((row.get::<_, String>(0)?,row.get::<_,Option<String>>(1)?)))?
+            .map(|data| {
+                let (json, _generation)=data?;
+                let mut review: Review=serde_json::from_str(&json)?;
+                #[cfg(any(target_os="linux",windows))]
+                if review.request.level != Level::Root {
+                    review.isolation=Some(activation::observed(_generation.as_deref()));
+                }
+                Ok(review)
+            })
             .collect()
     })
 }
@@ -142,7 +159,10 @@ fn register(
         .iter()
         .chain(&request.optional)
         .filter(|op| {
-            offered.contains(op) && (request.level == Level::Admin || !elevated.contains(op))
+            offered.contains(op)
+                && (request.level == Level::Admin
+                    || (!elevated.contains(op)
+                        && op.interface != vibeshine_sdk::interfaces::display::ID))
         })
         .cloned()
         .collect();
@@ -158,6 +178,7 @@ fn register(
         return Err(StateError::LimitExceeded.into());
     }
     let review = Review {
+        isolation: None,
         owner: module.owner().into(),
         artifact: module.artifact_digest().into(),
         platform: platform(),
@@ -263,9 +284,14 @@ fn apply(db: &Database, decision: Decision, local: bool) -> Result<Review, Error
         Ok((review, old))
     })?;
     if let Some(_generation) = old {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         activation::invalidate(&_generation);
     }
+    #[cfg(any(target_os = "linux", windows))]
+    let review = Review {
+        isolation: Some(activation::observed(None)),
+        ..review
+    };
     Ok(review)
 }
 
@@ -313,18 +339,18 @@ pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Debug)]
 struct Blocked(Error);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl std::error::Error for Blocked {}
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn blocked(error: &Error) -> bool {
     error.is::<Blocked>()
 }

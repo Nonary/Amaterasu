@@ -21,6 +21,7 @@ members = [
     "crates/vibeshine-host",
     "crates/module-state",
     "crates/virtual-screen",
+    "crates/worker-windows",
 ]
 exclude = ["sdk/host", "tools/invariant-lints", "tools/invariant-lints/ui"]
 resolver = "3"

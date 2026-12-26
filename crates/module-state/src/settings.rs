@@ -112,7 +112,7 @@ impl PluginSettings {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn grant(
         &self,
         module: &VerifiedModule,

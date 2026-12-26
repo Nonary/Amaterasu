@@ -57,7 +57,7 @@ vibeshine-desktop-clipboard = { path = "../desktop-clipboard" }
 vibeshine-apollo = { path = "../apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dev-dependencies]
 ed25519-dalek = { version = "2", features = ["pem"] }
 
 [[test]]

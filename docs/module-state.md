@@ -26,7 +26,7 @@ The host's application catalog is separate from worker state. Core stores ordere
 
 ## State for providers and layers
 
-A serving worker uses stdio for its primary interface. On a configured Linux provider or layer, `"access": {"private_state": true}` grants its own ordinary store through `vibeshine_sdk::state::worker::private()?`. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
+A serving worker uses stdio for its primary interface. On a configured Linux or Windows provider or layer, `"access": {"private_state": true}` grants its own ordinary store through `vibeshine_sdk::state::worker::private()?`. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
 
 Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_hooks.rs)
 
@@ -42,7 +42,7 @@ Each running worker reads current committed values through the schema it publish
 
 ## Sign and run a native worker
 
-Build the host broker and the example from the host checkout. In the commands below, `broker` and `worker` are paths to the resulting executables.
+Build the host broker and the example from the host checkout. The executable-only example below is for Linux. For Windows, use the [v2 packaging and approval flow](#approve-a-signed-worker). In the commands below, `broker` and `worker` are paths to the resulting executables.
 
 ```sh
 cargo build --locked -p vibeshine-module-state
@@ -87,11 +87,11 @@ openssl pkeyutl -sign -rawin -inkey publisher.key -in signing-input.bin -out wor
 "$broker" run pairing.sqlite example.counter publisher.pub.pem worker.sig example-counter.worker
 ```
 
-Use the packaged artifact as the executable path in interface and capture observer configurations as well. The host verifies the complete artifact before reading the manifest and starts the original executable bytes in the sandbox. Existing executable-only signatures still work. The manifest supports up to 32 dependencies and 16 KiB of JSON. The host records requirements before launch, replacing old claims even when the new worker declares no drivers. Missing required drivers appear in the **Plugins** page when the worker and console use the same SQLite database. [Driver IDs, installation hints, and host configuration](linux-vkms.md#declare-a-plugin-dependency)
+Use the packaged artifact as the executable path in interface and capture observer configurations as well. The host verifies the complete artifact before reading the manifest and starts the original executable bytes in the sandbox. Existing executable-only signatures still work on Linux. The manifest supports up to 32 dependencies and 16 KiB of JSON. The host records requirements before launch, replacing old claims even when the new worker declares no drivers. Missing required drivers appear in the **Plugins** page when the worker and console use the same SQLite database. [Driver IDs, installation hints, and host configuration](linux-vkms.md#declare-a-plugin-dependency)
 
 ### Approve a signed worker
 
-Use a v2 manifest when a package needs explicit operator review. The [SDK request](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/privileges.rs) declares the minimum operations for launch plus any optional features. The level defaults to `user`. This example permits the launch counter to use its existing private store. Settings remain optional.
+Use a v2 manifest for Windows and for reviewed Linux packages. The [SDK request](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/privileges.rs) declares the minimum operations for launch plus any optional features. The level defaults to `user`. This example permits the launch counter to use its existing private store. Settings remain optional.
 
 ```json
 {
@@ -105,7 +105,7 @@ Use a v2 manifest when a package needs explicit operator review. The [SDK reques
 }
 ```
 
-Package and sign the complete artifact. Use the service's private database and the same non-root account used for standalone execution. Inspection verifies the publisher, ID, signature and bytes without opening state. Review records a request without starting the executable.
+Package and sign the complete artifact. Use the service's private database and the deployment account. On Linux, use a non-root account for standalone execution. Inspection verifies the publisher, ID, signature and bytes without opening state. Review records a request without starting the executable.
 
 ```sh
 "$broker" package-worker "$worker" permissions.json ./counter-v2.worker
@@ -134,7 +134,7 @@ jq '{owner,artifact,scope,revision,action:"revoke",optional:[]}' approved.json >
 "$broker" decide-permissions pairing.sqlite revoke.json
 ```
 
-Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. Revoke first to change the optional set of an approved worker. A stale decision is rejected. A review is specific to one private database, publisher, module, artifact, platform, role, account and configured resource set. A changed signed package requires review again. Plain and v1 workers keep their configured grants. Once an owner has received v2 approval in this deployment, the host refuses a legacy downgrade for that owner.
+Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. Revoke first to change the optional set of an approved worker. A stale decision is rejected. A review is specific to one private database, publisher, module, artifact, platform, role, account and configured resource set. A changed signed package requires review again. On Linux, plain and v1 workers keep their configured grants. Windows requires a reviewed v2 package. Once an owner has received v2 approval in this deployment, the host refuses a legacy downgrade for that owner.
 
 ### Granted resources and revocation
 
@@ -159,7 +159,13 @@ Operators can use authenticated `GET /api/plugins/permissions` and `PUT /api/plu
 
 On Linux, the broker launches the verified executable in a Bubblewrap mount, PID, network, user and IPC namespace. It supplies the exact verified bytes through a sealed memory file, closes unrelated inherited descriptors, clears the environment, drops capabilities and makes the worker root read-only. The root contains the worker and individual system runtime libraries. The broker owns the database and assigns the namespace before it reads the first IPC request. Every state operation, including preconditions, runs against that identity. The trusted host process and the OS remain part of the security boundary. [Linux launcher](../crates/module-state/src/module/linux.rs) · [Bubblewrap security model](https://github.com/containers/bubblewrap#sandbox-security)
 
-The worker launcher requires Linux user namespaces, Bubblewrap with `--disable-userns` and `--ro-bind-data`, and Python 3 for descriptor setup. Run the standalone state and protected-state worker commands as a non-root service account. The interface launcher also supports a root service that selects an explicit non-root worker account. Signed providers and consumers can receive per-package outbound networking and encoder access. [Worker media configuration](plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) Sandbox setup errors fail launch. Other operating systems return an unsupported-backend error for external workers. The built-in pairing service has Linux and Windows protected-storage backends.
+The Linux launcher requires user namespaces, Bubblewrap with `--disable-userns` and `--ro-bind-data`, and Python 3 for descriptor setup. Run the standalone state and protected-state worker commands as a non-root service account. The interface launcher also supports a root service that selects an explicit non-root worker account. Signed providers and consumers can receive per-package outbound networking and encoder access. [Worker media configuration](plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) On Windows x64, use a signed v2 executable and omit `worker_account`. Review and launch under the same Windows account. The scope includes its SID. The [launcher](../crates/worker-windows/src/lib.rs) stages the verified image for a fresh AppContainer and passes only selected pipes and a host-built environment. Before resuming the process it verifies the account, container SID, low integrity, zero capabilities, lack of elevation, a single-process job and current approval. Use a headless executable with dependencies available in that environment. Desktop DLLs can fail to load in a service session.
+
+Windows supports ordinary state, settings, service calls, [session hooks](session-hooks.md) and [assigned display operations](plugin-interfaces.md#lease-an-assigned-display). Worker network, encoder, capture observer and protected-store channels remain Linux-only. Built-in pairing has separate protected storage on both platforms. Sandbox failure keeps that worker unavailable. There is no automatic retry as trusted code.
+
+In **Plugins → Permissions**, the backend identifies the launch boundary. The active count covers confirmed workers for the current approval in the serving process. A valid first request or provider handshake confirms an instance. A fresh CLI process sees no live instances from another host. Revocation or observed exit retires the instance. Hardware cleanup may still be finishing.
+
+The CLI emits UTF-8. In Windows PowerShell set `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)` before parsing native output. Write decision JSON as UTF-8 without a BOM and preserve the exact scope string.
 
 ## Protected records
 

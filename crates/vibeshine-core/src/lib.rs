@@ -35,7 +35,7 @@ pub use admin::{AdminRuntime, AdminService, PackageUpdates};
 #[cfg(target_os = "linux")]
 pub use capture_plugins::CapturePlugins;
 pub use http::PairingService;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub use moonlight::extensions::SessionPlugins;
 pub use pairing::{ApprovalRequest, Pairing};
 pub use vibeshine_module_state::PluginSettings;

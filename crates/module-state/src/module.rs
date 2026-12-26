@@ -6,25 +6,25 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use vibeshine_sdk::drivers::DriverDependency;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use vibeshine_sdk::logging::{Logger, Warning};
 
 mod manifest;
 pub use manifest::{MAX_MANIFEST_BYTES, package_worker};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod configured;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use configured::ConfiguredPackage;
 
 /// A signed one-shot worker completed with a reported failure.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Debug)]
 pub struct WorkerOperationFailure {
     /// A validated explanation of the failed operation, when supplied.
     pub explanation: Option<Warning>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl std::fmt::Display for WorkerOperationFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("The isolated worker reported a failed operation")?;
@@ -38,7 +38,7 @@ impl std::fmt::Display for WorkerOperationFailure {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl std::error::Error for WorkerOperationFailure {}
 
 pub(crate) const MAX_ARTIFACT: usize = 128 * 1024 * 1024;
@@ -173,14 +173,14 @@ impl SignedImage {
             artifact: self.artifact,
             digest: self.digest,
             request,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             track_updates: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             graph: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             admin_operations: Vec::new(),
             drivers,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             reuse: _reuse,
         }
     }
@@ -191,16 +191,16 @@ impl SignedImage {
 pub struct VerifiedModule {
     digest: String,
     request: Option<vibeshine_sdk::privileges::Request>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     track_updates: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) graph: Option<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) admin_operations: Vec<vibeshine_sdk::privileges::Operation>,
     owner: String,
     artifact: Vec<u8>,
     drivers: Vec<DriverDependency>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     reuse: manifest::WorkerReuse,
 }
 impl VerifiedModule {
@@ -251,12 +251,12 @@ impl VerifiedModule {
     pub fn privilege_request(&self) -> Option<&vibeshine_sdk::privileges::Request> {
         self.request.as_ref()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn track_updates(mut self) -> Self {
         self.track_updates = true;
         self
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn tracks_updates(&self) -> bool {
         self.track_updates
     }
@@ -275,7 +275,7 @@ impl VerifiedModule {
 
     /// Persist this deployment's declarations and check readiness for one launch.
     /// A missing required driver leaves the plugin unavailable for this attempt.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub fn prepare_launch(
         &self,
         db: Option<&Database>,
@@ -295,7 +295,7 @@ impl VerifiedModule {
         )
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn record_drivers(&self, db: &Database, logger: &Logger) -> Result<(), Error> {
         db.record_driver_dependencies(self, &self.drivers)
             .inspect_err(|_| {
@@ -309,12 +309,16 @@ impl VerifiedModule {
 
     /// Record the same standalone deployment the launcher would use, without
     /// starting the executable, accessing its state or activating a worker.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub fn review_standalone(
         &self,
         db: &Database,
         protected: bool,
     ) -> Result<Option<crate::permissions::Review>, Error> {
+        #[cfg(windows)]
+        if protected {
+            return Err("protected worker storage is unavailable in AppContainer".into());
+        }
         crate::permissions::Deployment::standalone(
             crate::interfaces::WorkerAccount::select(None)?,
             protected,
@@ -330,36 +334,36 @@ impl VerifiedModule {
         let activation =
             crate::permissions::Deployment::standalone(account, true).authorize(self, Some(db))?;
         let grant = crate::protected::linux::worker_store(self)?;
-        linux::run(
+        backend::run(
             self,
             db,
             Some(grant.as_ref()),
             None,
             account,
-            linux::Resources::default(),
+            backend::Resources::default(),
             activation,
         )
     }
 
     /// Runs the native worker until it exits, serving only its private state channel.
     pub fn run(&self, db: &Database) -> Result<(), Error> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             WorkerLaunch::from(self).resolve(Some(db))?;
             let account = crate::interfaces::WorkerAccount::select(None)?;
             let activation = crate::permissions::Deployment::standalone(account, false)
                 .authorize(self, Some(db))?;
-            linux::run(
+            backend::run(
                 self,
                 db,
                 None,
                 None,
                 account,
-                linux::Resources::default(),
+                backend::Resources::default(),
                 activation,
             )
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (db, &self.artifact);
             Err("no isolated native worker backend on this platform".into())
@@ -369,14 +373,14 @@ impl VerifiedModule {
 
 /// An authenticated package selected for one worker launch. Trusted loaders may
 /// pass a checked value after preflighting each member of a provider chain.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub struct WorkerLaunch<'a> {
     module: &'a VerifiedModule,
     checked: bool,
     recorded_in: Option<Database>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl<'a> From<&'a VerifiedModule> for WorkerLaunch<'a> {
     fn from(module: &'a VerifiedModule) -> Self {
         Self {
@@ -387,7 +391,7 @@ impl<'a> From<&'a VerifiedModule> for WorkerLaunch<'a> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl<'a> WorkerLaunch<'a> {
     pub(crate) fn module(&self) -> &'a VerifiedModule {
         self.module
@@ -420,8 +424,8 @@ impl<'a> WorkerLaunch<'a> {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) mod linux;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod backend;
 
 #[cfg(test)]
 mod tests {

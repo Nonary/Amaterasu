@@ -2,6 +2,30 @@
 
 For paired HTTPS routes, request hooks, device permissions and local resource grants, see [Extend the Moonlight client API](client-extensions.md).
 
+## Lease an assigned display
+
+Build the SDK [Admin consumer](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/admin_display.rs) with the `worker` feature. In its v2 manifest set `privileges.level` to `admin` and put both operations below in `privileges.required`. Sign the packaged executable. The same two entries must appear in the consumer's `grants`. This example assigns Linux Virtual-8 on card 2. Select an available connector for your own host.
+
+```json
+{
+  "providers": [],
+  "display": {"card":2,"connector":8,"width":1280,"height":720,"refresh_millihz":60000},
+  "consumers": [{
+    "package": {"id":"example.display","pinned_key":"publisher.pem","signature":"display.sig","executable":"display.worker"},
+    "grants": [
+      {"interface":"vibeshine.display","major":1,"operation":"prepare"},
+      {"interface":"vibeshine.display","major":1,"operation":"release"}
+    ]
+  }]
+}
+```
+
+On Windows run `vibeshine-module-state list-display-targets` in the desktop session. Use one returned object as `display`. It includes the device name, monitor interface, current mode and `allow_temporary_mode: false`. Keep that setting to prohibit mode changes. An explicit temporary mode needs a separate review. Omit the Linux UID/GID configuration.
+
+Run `review-interfaces DATABASE SESSION.json`, inspect the exact output and mode, approve the matching record [locally](module-state.md#approve-a-signed-worker) with `decide-permissions`, then use `run-interfaces DATABASE SESSION.json`. Changes to the graph, including the assigned output or timing, require a new review. Only the host can select a display. The worker receives a lease tied to its channel and no capture authority. Release, revocation or channel loss starts cleanup. The display engine controls when the resource is reusable.
+
+Embedders can bind one trusted provider through `SessionInterfaces::register_display_adapter`. Give each assignment a stable resource ID and change it whenever the assignment changes. Reserve before changing the device, honor cancellation and schedule restoration through `ProviderContext::defer_cleanup`.
+
 ## Run a signed Linux encoder
 
 Publish `vibeshine.encoder/1` with the SDK worker API and sign the complete worker executable under its module ID. Supply an operator-owned configuration to `vibeshine-core encode-check DATABASE --provider CONFIG`. Add `--synthetic` for a CPU frame or use the saved Virtual Screen source for DMA-BUF input. The package paths are relative to the configuration file. A root host also needs a `worker_account` with the approved non-root UID and GID. The optional `media.encoder` grant selects the render node and installed libraries available to the worker.
@@ -69,9 +93,9 @@ Keep the session configuration and public key pins under operator control. Sign 
 }
 ```
 
-Run `vibeshine-module-state run-interfaces /path/to/private/state.sqlite /path/to/session.json` as the service account. A root host must also set the top-level `worker_account` to an operator-selected dedicated non-root UID and GID, for example `{"uid": 1001, "gid": 1001}` when those are the assigned IDs. The launcher clears supplementary groups and switches the real, effective and saved IDs before entering Bubblewrap. It verifies the selected credentials before starting the sandbox. Workers have a private network namespace and receive the verified image and private IPC. The host owns the database and network lifecycle. The interface grant authorizes one provider operation. The worker account needs OS permission to open any selected encoder device.
+Run `vibeshine-module-state run-interfaces /path/to/private/state.sqlite /path/to/session.json` as the service account. On Linux a root host must also set the top-level `worker_account` to an operator-selected dedicated non-root UID and GID, for example `{"uid": 1001, "gid": 1001}` when those are the assigned IDs. The Linux launcher clears supplementary groups and switches the real, effective and saved IDs before entering Bubblewrap. It verifies the selected credentials before starting the sandbox. Linux workers have a private network namespace and receive the verified image and private IPC. The host owns the database and network lifecycle. The interface grant authorizes one provider operation. The worker account needs OS permission to open any selected encoder device.
 
-Embedded Linux hosts construct a `SessionInterfaces` per session, register their selected signed providers and call `run_consumer` for each signed consumer. The example CLI runs consumers in configuration order. Dropping the registry closes each provider’s RPC channel. A cooperative provider can release resources on EOF. The host stops an overdue process and retains a reaper for it. The host binds the verified publisher and module identity to each call. Providers use that identity when checking access to their own handles.
+Embedded Linux and Windows hosts construct a `SessionInterfaces` per session, register their selected signed providers and call `run_consumer` for each signed consumer. The example CLI runs consumers in configuration order. Dropping the registry closes each provider’s RPC channel. A cooperative provider can release resources on EOF. The host stops an overdue process and retains a reaper for it. The host binds the verified publisher and module identity to each call. Providers use that identity when checking access to their own handles.
 
 Provider startup and each dispatched call have a five-second IPC deadline. Concurrent calls to a busy provider return `Busy`. A transport or framing failure retires that provider for the session and returns `Unavailable`. Other providers stay available. A failed operation is local to its caller. Stream policy and RTSP enforcement remain with the [trusted host adapter](network-lifecycle.md).
 

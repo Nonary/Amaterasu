@@ -325,7 +325,7 @@ impl State {
         self.entries.iter().any(|entry| entry.package.is_some())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     fn discover(
         &mut self,
         path: &Path,
@@ -385,17 +385,18 @@ impl PackageUpdates {
         if state.entries[0].package.is_none() {
             state.entries[0].installed = Some(env!("CARGO_PKG_VERSION").into());
         }
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        for path in sessions {
+            state.discover(path, vibeshine_module_state::session_config::packages(path));
+        }
+        #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        let _ = sessions;
         #[cfg(target_os = "linux")]
-        {
-            for path in sessions {
-                state.discover(path, vibeshine_module_state::session_config::packages(path));
-            }
-            if let Some(path) = capture {
-                state.discover(path, crate::capture_plugins::packages(path));
-            }
+        if let Some(path) = capture {
+            state.discover(path, crate::capture_plugins::packages(path));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (sessions, capture);
+        let _ = capture;
         Ok(Self {
             host,
             db: pairing.plugin_settings().database().clone(),

@@ -17,6 +17,7 @@ export interface Review {
   request: { level: 'user' | 'admin' | 'root'; required: Operation[]; optional: Operation[] };
   available: Operation[];
   approved: Operation[];
+  isolation?: { backend: 'bubblewrap' | 'appcontainer'; active: number };
 }
 
 const path = '/api/plugins/permissions';
@@ -47,6 +48,16 @@ export function reviewKey({ owner, artifact, scope, platform }: Review) {
 export async function loadReviews(signal: AbortSignal): Promise<Review[]> {
   const { reviews } = await apiGet<{ reviews: Review[] }>(path, { signal });
   if (!Array.isArray(reviews) || !reviews.every(validReview)) throw new Error('invalid-permission-list');
+  // The process snapshot is optional and independent of the durable decision.
+  // An older or unrecognized launcher must not prevent an operator revoking access.
+  for (const review of reviews) {
+    const isolation = review.isolation;
+    if (review.request.level === 'root' || !isolation ||
+        !['bubblewrap', 'appcontainer'].includes(isolation.backend) ||
+        !Number.isSafeInteger(isolation.active) || isolation.active < 0) {
+      delete review.isolation;
+    }
+  }
   return reviews;
 }
 

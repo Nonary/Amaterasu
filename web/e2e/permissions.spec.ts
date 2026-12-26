@@ -39,6 +39,8 @@ test('an operator reviews a signed worker, grants optional settings and revokes 
   await page.reload();
   await user.locator('summary').click();
   await expect(user.getByText('Optional · Granted')).toBeVisible();
+  await expect(user.getByText('Linux Bubblewrap')).toBeVisible();
+  await expect(user.getByText('No active workers confirmed in this host process')).toBeVisible();
   await expect(user.getByText('Required · Granted')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await user.evaluate((row) => row.scrollIntoView());

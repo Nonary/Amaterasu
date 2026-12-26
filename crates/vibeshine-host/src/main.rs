@@ -22,10 +22,14 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
     let desktop = std::env::var_os("VIBESHINE_DESKTOP_TEXT_GRANTS");
 
     #[cfg(not(target_os = "linux"))]
-    if dialects.is_some() || extensions.is_some() || hooks.is_some() {
-        return Err("The signed worker launcher requires Linux".into());
+    if dialects.is_some() || extensions.is_some() {
+        return Err("Signed client dialects and extensions require Linux".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+    if hooks.is_some() {
+        return Err("Signed session hooks require Linux or Windows x64".into());
+    }
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     let pairing = match hooks {
         Some(path) => pairing.with_session_workers(Path::new(&path), _host.clone()),
         None => pairing,

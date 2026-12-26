@@ -32,7 +32,7 @@ pub struct DriverClaim {
 pub struct Database(Arc<Mutex<Connection>>);
 
 impl Database {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn shares_connection(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -141,7 +141,7 @@ impl Database {
         ))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn worker_store(&self, module: &VerifiedModule) -> impl StateStore + use<> {
         self.scoped(module.owner().into())
     }

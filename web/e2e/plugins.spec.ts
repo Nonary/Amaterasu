@@ -617,6 +617,7 @@ test('permission reviews pin identity, limit approvals and recover from stale de
   const unavailable = { ...review, owner: `publisher:${publisher}:example.unavailable`, available: [optional] };
   const writes: unknown[] = [];
   const errors: Error[] = [];
+  let active = 0;
   page.on('pageerror', (error) => errors.push(error));
   await page.route('**/api/**', async (route) => {
     const request = route.request();
@@ -632,7 +633,10 @@ test('permission reviews pin identity, limit approvals and recover from stale de
       case '/api/drivers':
         return route.fulfill({ json: { drivers: [] } });
       case '/api/plugins/permissions': {
-        if (request.method() === 'GET') return route.fulfill({ json: { reviews: [review, other, root, unavailable] } });
+        if (request.method() === 'GET') return route.fulfill({ json: { reviews: [
+          { ...review, isolation: { backend: 'bubblewrap', active } },
+          other, root, unavailable,
+        ] } });
         const body = request.postDataJSON();
         writes.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
         if (body.revision !== review.revision) return route.fulfill({ status: 409, json: { error: 'changed' } });
@@ -649,6 +653,8 @@ test('permission reviews pin identity, limit approvals and recover from stale de
   const panel = page.getByRole('region', { name: 'Permissions' });
   const row = panel.locator('details').filter({ hasText: 'User' }).first();
   await expect(row.getByText(review.scope)).toBeVisible();
+  await expect(row.getByText('Linux Bubblewrap')).toBeVisible();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
   await expect(row.getByText(publisher)).toBeVisible();
   await expect(row.getByText(review.artifact, { exact: true })).toBeVisible();
   await expect(page.locator('img[src="/plugin-content"]')).toHaveCount(0);
@@ -685,11 +691,16 @@ test('permission reviews pin identity, limit approvals and recover from stale de
   const identity = { owner: review.owner, scope: review.scope, artifact: review.artifact };
   expect(writes).toEqual([{ method: 'PUT', token: 'operator', body: { ...identity, revision: 1, action: 'approve', optional: [optional] } }]);
   await expect(row.getByText('Optional · Granted')).toBeVisible();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
+  active = 2;
+  await panel.getByRole('button', { name: 'Refresh permissions' }).click();
+  await expect(row.getByText('2 active workers in this host process')).toBeVisible();
   const revoke = row.getByRole('button', { name: 'Revoke access' });
   await revoke.click();
   review.revision++;
   await dialog.getByRole('button', { name: 'Revoke access' }).click();
   await expect(panel.getByText(/Permissions changed/)).toBeVisible();
+  await expect(row.getByText('2 active workers in this host process')).toHaveCount(0);
   await expect(revoke).toBeDisabled();
   expect(writes).toHaveLength(2);
   await panel.getByRole('button', { name: 'Refresh permissions' }).click();
@@ -697,11 +708,48 @@ test('permission reviews pin identity, limit approvals and recover from stale de
   await revoke.click();
   await dialog.getByRole('button', { name: 'Revoke access' }).click();
   await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  await expect(row.getByText(/may still be stopping/)).toBeVisible();
+  await expect(row.getByText('2 active workers in this host process')).toBeVisible();
   expect(writes.at(-1)).toMatchObject({ body: { ...identity, revision: 3, action: 'revoke', optional: [] } });
   await admin.getByRole('button', { name: 'Deny' }).click();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   expect(writes).toHaveLength(3);
   expect(errors).toEqual([]);
+});
+
+test('isolation follows the host process snapshot independently of approval on desktop and mobile', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const review = {
+    owner: `publisher:${'a'.repeat(64)}:example.session`, artifact: 'b'.repeat(64),
+    platform: 'windows-x86_64', scope: 'Session provider', revision: 2, status: 'approved',
+    request: { level: 'user', required: [], optional: [] }, available: [], approved: [],
+  };
+  let active = 1;
+  await page.route('**/api/plugins/permissions', (route) => route.fulfill({ json: { reviews: [
+    { ...review, isolation: { backend: 'appcontainer', active } },
+    { ...review, owner: `publisher:${'c'.repeat(64)}:example.unknown`, isolation: { backend: 'unknown', active: 8 } },
+  ] } }));
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ hasText: 'example.session' });
+  await row.locator('summary').click();
+  await expect(row.getByText('Windows AppContainer + Job Object')).toBeVisible();
+  await expect(row.getByText('1 active worker in this host process')).toBeVisible();
+  await expect(panel.getByText(/8 active workers/)).toHaveCount(0);
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'isolation-windows-desktop');
+  await page.setViewportSize({ width: 360, height: 844 });
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'isolation-windows-mobile');
+  const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
+  active = -1;
+  await refresh.click();
+  await expect(row.getByText('Windows AppContainer + Job Object')).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Revoke access' })).toBeEnabled();
+  active = 0;
+  await refresh.click();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
+  await expect(row.getByText('Approved', { exact: true })).toBeVisible();
 });
 
 test('an installation held for permissions surfaces the new review on the same page', async ({ page }) => {

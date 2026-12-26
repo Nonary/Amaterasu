@@ -1449,6 +1449,14 @@
       "artifact": "Package SHA-256",
       "scope": "Scope",
       "platform": "Platform",
+      "isolation": "Isolation",
+      "backend": {
+        "bubblewrap": "Linux Bubblewrap",
+        "appcontainer": "Windows AppContainer + Job Object"
+      },
+      "last_check": "At last check",
+      "active": "No active workers confirmed in this host process | {count} active worker in this host process | {count} active workers in this host process",
+      "change": "Revoke access before changing the selection.",
       "required": "Required",
       "optional": "Optional",
       "granted": "Granted",

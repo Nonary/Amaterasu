@@ -7,7 +7,7 @@ use vibeshine_module_state::{
     read_regular_file, signing_message,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use vibeshine_module_state::session_config;
 
 struct StagedPackage(PathBuf);
@@ -62,7 +62,7 @@ fn write_package(output: &Path, package: &[u8]) -> io::Result<()> {
 fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         [mode, database, config] if mode == "run-interfaces" => {
             let logs = init_logs(Path::new(database))?;
             let result = session_config::run(Path::new(database), Path::new(config));
@@ -79,6 +79,11 @@ fn main() -> Result<(), Error> {
             let package = package_worker(worker, &manifest)?;
             write_package(Path::new(output), &package)?;
         }
+        #[cfg(windows)]
+        [mode] if mode == "list-display-targets" => {
+            let outputs = vibeshine_module_state::interfaces::display::active_targets()?;
+            println!("{}",serde_json::to_string_pretty(&outputs)?);
+        }
         [mode, database] if mode == "list-permissions" => {
             let reviews=permissions::list(&Database::open(Path::new(database))?)?;
             println!("{}",serde_json::to_string_pretty(&reviews)?);
@@ -88,12 +93,12 @@ fn main() -> Result<(), Error> {
             let result=permissions::decide_local(&Database::open(Path::new(database))?,choice)?;
             println!("{}",serde_json::to_string_pretty(&result)?);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         [mode,database,config] if mode=="review-interfaces" => {
             let reviews=session_config::review(&Database::open(Path::new(database))?,Path::new(config))?;
             println!("{}",serde_json::to_string_pretty(&reviews)?);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         [mode, database, id, key, signature, artifact] if matches!(mode.as_str(),"review-worker"|"review-protected") => {
             let module=VerifiedModule::verify_files(id, Path::new(key), Path::new(artifact), Path::new(signature))?;
             let review=module.review_standalone(&Database::open(Path::new(database))?,mode=="review-protected")?;
@@ -134,7 +139,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state list-permissions DATABASE | decide-permissions DATABASE DECISION.json | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

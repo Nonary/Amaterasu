@@ -3,7 +3,7 @@
 //! its grant set nor its caller identity.
 use super::{Access, Backend, Grant, Routes, SessionInterfaces, WorkerMedia};
 use crate::permissions::{Activation, Deployment};
-use crate::{Error, PluginSettings, VerifiedModule, module::linux::Resources};
+use crate::{Error, PluginSettings, VerifiedModule, module::backend::Resources};
 use std::sync::{Arc, OnceLock, Weak};
 use vibeshine::stream_layers::{LayerError, ServiceLayer};
 use vibeshine_sdk::interfaces::{Descriptor, InterfaceError, ReportedCall, Requirement, Services};
@@ -58,6 +58,7 @@ impl SessionInterfaces {
         validate(&access.grants)?;
         let activation = Deployment::new(role, self.account)
             .services(&access.grants)
+            .display(self.routes.display.as_ref().map(|b| &b.target))
             .media(media)
             .channel("state", access.private_state && self.settings.is_some())
             .channel("settings", self.settings.is_some())
@@ -89,6 +90,7 @@ impl SessionInterfaces {
         activation: Option<Activation>,
     ) -> Arc<dyn Services> {
         Arc::new(Dependencies {
+            display: Default::default(),
             activation,
             published: Arc::downgrade(&self.published),
             caller: owner.into(),
@@ -170,6 +172,7 @@ impl InterfaceLayer {
 }
 
 struct Dependencies {
+    display: super::display::Connection,
     activation: Option<Activation>,
     published: Weak<OnceLock<Arc<Routes>>>,
     caller: String,
@@ -187,6 +190,7 @@ impl Dependencies {
             .and_then(|p| p.get().cloned())
             .ok_or(InterfaceError::Unavailable)?;
         call(Access {
+            display: Some(&self.display),
             activation: self.activation.as_ref(),
             request_deadline: None,
             routes: &routes,
