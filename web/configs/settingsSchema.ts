@@ -868,6 +868,7 @@ export const settingsCategories: SettingsCategory[] = [
           ),
           boolean('controller'),
           select('gamepad', gamepadOptions, { platform: ['windows', 'linux', 'macos'] }),
+          boolean('macos_xbox_gamecontroller', { platform: 'macos' }),
           boolean('proton_dualsense_compatibility', { platform: 'linux' }),
           number('dualsense_haptics_gain', {
             min: 0,

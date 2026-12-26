@@ -592,6 +592,7 @@ test('macOS controller choices save USB/IP profiles and preserve legacy values',
   const profiles = ['auto', 'xone', 'usbip_xbox_series', 'ds4', 'ds5', 'switch', 'usbip_steam'];
   let platform = 'macos';
   let gamepad = 'usbip_ds5';
+  let appleXbox = false;
   let revision = 1;
   const writes: unknown[] = [];
   await page.route('**/api/**', async (route) => {
@@ -609,10 +610,11 @@ test('macOS controller choices save USB/IP profiles and preserve legacy values',
         if (request.method() === 'PATCH') {
           const patch = request.postDataJSON();
           writes.push(patch);
-          gamepad = patch.gamepad;
+          gamepad = patch.gamepad ?? gamepad;
+          appleXbox = patch.macos_xbox_gamecontroller ?? appleXbox;
           revision++;
         }
-        return route.fulfill({ json: { revision, controller: true, gamepad } });
+        return route.fulfill({ json: { revision, controller: true, gamepad, macos_xbox_gamecontroller: appleXbox } });
       default:
         return route.fulfill({ json: {} });
     }
@@ -634,9 +636,18 @@ test('macOS controller choices save USB/IP profiles and preserve legacy values',
   await expect(select).toHaveValue('usbip_steam');
   expect(await values()).toEqual(profiles);
 
+  const apple = page.locator('#setting-macos_xbox_gamecontroller');
+  await expect(apple).not.toBeChecked();
+  await page.locator('label[for="setting-macos_xbox_gamecontroller"]').click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.poll(() => writes.at(-1)).toEqual({ macos_xbox_gamecontroller: true });
+  await page.reload();
+  await expect(apple).toBeChecked();
+
   platform = 'linux';
   gamepad = 'auto';
   await page.reload();
+  await expect(apple).toHaveCount(0);
   await expect(select).toHaveValue('auto');
   expect(await values()).toEqual(['auto', 'xone', 'ds4', 'ds5', 'switch']);
 });

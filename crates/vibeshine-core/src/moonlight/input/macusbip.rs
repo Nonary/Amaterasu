@@ -1,13 +1,25 @@
 //! Translate Amaterasu's saved settings into SDK USB profiles. The caller
 //! checks the controller grant and disabled setting before selecting a model.
-use vibeshine_input_devices::usbip::GamepadProfile;
+use vibeshine_input_devices::usbip::{GamepadProfile, MacGamepadOptions, MacXboxRoute};
 use vibeshine_sdk::{client::GamepadMode, logging::Logger};
 
 pub(crate) fn for_launch(
     app: GamepadMode,
     host: Option<&str>,
+    apple: bool,
     logger: &Logger,
-) -> Option<GamepadProfile> {
+) -> MacGamepadOptions {
+    MacGamepadOptions {
+        profile: profile(app, host, logger),
+        xbox_route: if apple {
+            MacXboxRoute::GameController
+        } else {
+            MacXboxRoute::Sdl
+        },
+    }
+}
+
+fn profile(app: GamepadMode, host: Option<&str>, logger: &Logger) -> Option<GamepadProfile> {
     use GamepadProfile as Model;
     let xbox360 = || {
         let _ = logger.log_warning(
@@ -63,17 +75,20 @@ mod tests {
             ("switch", Model::SwitchPro),
             ("usbip_steam", Model::Steam),
         ] {
+            assert_eq!(profile(App::Inherit, Some(host), &logger), Some(expected));
+            assert_eq!(profile(App::Auto, Some(host), &logger), None);
             assert_eq!(
-                for_launch(App::Inherit, Some(host), &logger),
-                Some(expected)
-            );
-            assert_eq!(for_launch(App::Auto, Some(host), &logger), None);
-            assert_eq!(
-                for_launch(App::DualShock4, Some(host), &logger),
+                profile(App::DualShock4, Some(host), &logger),
                 Some(Model::DualShock4)
             );
-            assert_eq!(for_launch(App::Disabled, Some(host), &logger), None);
+            assert_eq!(profile(App::Disabled, Some(host), &logger), None);
         }
-        assert_eq!(for_launch(App::Inherit, None, &logger), None);
+        assert_eq!(profile(App::Inherit, None, &logger), None);
+        let sdl = for_launch(App::Inherit, Some("xone"), false, &logger);
+        assert_eq!(sdl.profile, Some(Model::XboxOne));
+        assert_eq!(sdl.xbox_route, MacXboxRoute::Sdl);
+        let native = for_launch(App::Auto, Some("xone"), true, &logger);
+        assert_eq!(native.profile, None);
+        assert_eq!(native.xbox_route, MacXboxRoute::GameController);
     }
 }

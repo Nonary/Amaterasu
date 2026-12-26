@@ -75,7 +75,7 @@ pub(crate) struct Session {
     pub(crate) client_disconnected: AtomicBool,
     pub(crate) gamepad: GamepadMode,
     #[cfg(target_os = "macos")]
-    pub(crate) mac_gamepad: Option<vibeshine_input_devices::usbip::GamepadProfile>,
+    pub(crate) mac_gamepad: vibeshine_input_devices::usbip::MacGamepadOptions,
     #[cfg(windows)]
     pub(crate) windows_gamepad: crate::moonlight::WindowsGamepad,
     #[cfg(any(windows, target_os = "macos"))]
@@ -141,7 +141,7 @@ impl Session {
             client_disconnected: AtomicBool::new(false),
             gamepad: GamepadMode::Inherit,
             #[cfg(target_os = "macos")]
-            mac_gamepad: None,
+            mac_gamepad: Default::default(),
             #[cfg(windows)]
             windows_gamepad: Default::default(),
             #[cfg(any(windows, target_os = "macos"))]

@@ -20,6 +20,11 @@ linked libraries. Opus loads separately from Homebrew.
    Xbox Series, DualShock 4, DualSense, Switch Pro or Steam Controller.
    Automatic uses the client family. Xbox defaults to Series, PlayStation
    to DualSense. An explicit application setting overrides this choice.
+   SDL games get Xbox rumble by default. For games that require Apple's
+   framework, enable **Use Apple GameController for Xbox** and reconnect.
+   Rumble may be unavailable with that setting. Native gyro is available
+   on DualShock 4, DualSense, Switch Pro and Steam Controller profiles
+   when the viewer supplies motion.
    See `Contents/Resources/Controllers/notices` for the third-party notices.
    Physical USB device forwarding is separate and off by default.
 

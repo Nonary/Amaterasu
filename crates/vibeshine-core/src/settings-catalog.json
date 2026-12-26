@@ -319,6 +319,10 @@
     "kind": "select",
     "default": "auto"
   },
+  "macos_xbox_gamecontroller": {
+    "kind": "boolean",
+    "default": false
+  },
   "gamepad": {
     "kind": "select",
     "default": "auto"

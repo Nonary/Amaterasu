@@ -933,3 +933,85 @@ fn an_optional_socket_error_does_not_hide_or_retire_required_traffic() {
             .is_err()
     );
 }
+
+#[test]
+fn initial_controller_metadata_waits_for_activation_and_current_grants() {
+    use crate::client::access::{CONTROLLER, Grants, VIEW};
+    use vibeshine_sdk::stream::GamepadFamily;
+
+    let (_db, pairing) = moonlight_pairing_fixture();
+    let cert = b"controller-setup";
+    pairing.host.trust(cert, None).unwrap();
+    let client = pairing.client(Some(cert), api::Signal::Ordinary).unwrap();
+    let session = Arc::new(Session::new(client, Arc::new(AtomicBool::new(false))));
+    let (sessions, _) = sessions_fixture();
+    let logger = Logger::stderr("controller-setup");
+    let mut hooks = crate::moonlight::extensions::Bindings::default();
+    hooks.client = Some(session.clone());
+    let ctx = Context {
+        pairing: &pairing,
+        host: &sessions.host,
+        hooks,
+        logger: &logger,
+        cancelled: &session.cancelled,
+        stopping: &sessions.stopping,
+    };
+    let (mut control, host, peer) = connected_control();
+    host.set_nonblocking(true).unwrap();
+    let route = ControlRoute {
+        socket: &host,
+        ip: host.local_addr().unwrap().ip(),
+        started: Instant::now() - Duration::from_millis(10),
+    };
+    let settings = StreamSettings {
+        audio: false,
+        controller: true,
+        sink: None,
+        local_audio: false,
+        #[cfg(target_os = "macos")]
+        macos_output: None,
+    };
+    let mut sealer = ControlSealer::new(&[42; 16], Direction::ClientToHost).unwrap();
+    let mut push = control_sender(&host, &peer);
+    let mut send = |pad: u8, family: u8| {
+        push(
+            &mut sealer,
+            0x0206,
+            &[0, 0, 0, 12, 4, 0, 0, 0x55, pad, family, 0x32, 0, 0, 0, 0, 0],
+        );
+    };
+    let mut tick = || {
+        control
+            .tick(Some(&ctx), route, 16, &settings, false)
+            .unwrap()
+            .inputs
+    };
+    session.update(Grants(VIEW | CONTROLLER));
+    send(0, 1);
+    assert!(tick().is_empty());
+    session.update(Grants(VIEW));
+    send(1, 2);
+    assert!(tick().is_empty());
+    session.update(Grants(VIEW | CONTROLLER));
+    send(2, 1);
+    send(2, 3);
+    send(3, 4);
+    // A press on slot 2 and a disconnect on slot 3 during setup.
+    for pad in [2, 3] {
+        let mut packet = vec![0, 0, 0, 30, 12, 0, 0, 0];
+        for word in [0x1a_u16, pad, 4, 0x14, 1, 0, 0, 0, 0, 0, 0x9c, 0, 0x55] {
+            packet.extend(word.to_le_bytes());
+        }
+        push(&mut sealer, 0x0206, &packet);
+    }
+    assert!(tick().is_empty());
+    session.connected.store(true, Ordering::Release);
+    let queued = tick();
+    assert!(matches!(
+        queued.as_slice(),
+        [(InputEvent::GamepadConnected {
+            pad: 2, family: GamepadFamily::Nintendo, capabilities
+        }, _)] if capabilities.gyroscope && capabilities.accelerometer && capabilities.rumble
+    ));
+    assert!(tick().is_empty());
+}

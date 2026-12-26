@@ -51,6 +51,14 @@ require them. Xbox 360 requests use Xbox One. An application's explicit
 choice, including Automatic, overrides the host default. See the
 [SDK profile table](../sdk/modules/usbip/README.md#choose-the-virtual-controller).
 
+Leave **Use Apple GameController for Xbox** off for SDL games that use
+rumble. Enable it for games that only recognize Apple GameController,
+then reconnect. Xbox rumble may be unavailable in that mode. Either
+choice applies to Xbox One and Series only. For native gyro and
+accelerometer input, use a motion-capable client with DualShock 4,
+DualSense, Switch Pro or Steam Controller selected. Xbox profiles
+leave the sticks unchanged.
+
 [Physical USB forwarding](usbip.md) is a separate opt-in. The app carries
 the controller sources list and licenses under
 `Contents/Resources/Controllers/notices`.

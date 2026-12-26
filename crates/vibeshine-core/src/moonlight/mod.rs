@@ -1078,6 +1078,7 @@ impl Sessions {
                 session.mac_gamepad = input::macusbip::for_launch(
                     session.gamepad,
                     settings.value.option("gamepad").and_then(|v| v.as_str()),
+                    settings.value.option("macos_xbox_gamecontroller").and_then(|v| v.as_bool()) == Some(true),
                     &self.logger,
                 );
             }

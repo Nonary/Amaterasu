@@ -751,6 +751,8 @@
     "gamepad_desc": "Choose the virtual controller model games see on the host.",
     "gamepad_desc_windows": "Automatic follows the client’s controller type and uses Xbox Series when no model is reported. For a fixed identity, choose a model supported by the installed Vibeshine VHF driver. Check Plugins → Drivers for available models. This provider supports standard rumble and selected controller effects. It cannot stream waveform haptics.",
     "gamepad_desc_linux": "Choose which virtual controller Linux exposes through UHID. Automatic follows the controller type reported by the client; select DS4 to force a DualShock 4 with rumble, touchpad, motion, battery, and lightbar support.",
+    "macos_xbox_gamecontroller": "Use Apple GameController for Xbox",
+    "macos_xbox_gamecontroller_desc": "Leave off for SDL games with rumble. Turn on for games that require Apple’s GameController framework. Xbox vibration may be unavailable in that mode. Reconnect to apply.",
     "gamepad_desc_macos": "The bundled MacUSBIP receiver creates a virtual controller for each connected pad. Automatic follows the controller family reported by the client. Choose a model here if a game requires it.",
     "gamepad_usbip_xbox_series": "Xbox Series",
     "gamepad_usbip_steam": "Steam Controller",

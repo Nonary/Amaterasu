@@ -2091,12 +2091,12 @@ fn open_input(
         // Keep the device inside both live grant checks, including after hook
         // transformations. Revocation retires the layer and its USB/IP devices.
         #[cfg(target_os = "macos")]
-        let provider = vibeshine_input_devices::usbip::with_macusbip_profile(
+        let provider = vibeshine_input_devices::usbip::with_macusbip_options(
             provider,
             context.logger().clone(),
             haptics_pcm,
             hooks.controller_pcm.as_deref(),
-            hooks.client.as_ref().and_then(|session| session.mac_gamepad),
+            hooks.client.as_ref().map(|session| session.mac_gamepad).unwrap_or_default(),
         );
         let (apply, feedback) = hooks.input(
             &context,
@@ -3011,6 +3011,7 @@ struct Control {
     sealer: ControlSealer,
     authenticated: Option<Instant>,
     client_epoch: u32,
+    initial_controllers: BTreeMap<u8, InputEvent>,
     skipped_input: super::input::SkippedInputWarnings,
     gamepad_feedback: Feedback,
     capture_timing: bool,
@@ -3047,6 +3048,7 @@ impl Control {
             sealer: ControlSealer::new(key, Direction::HostToClient)?,
             authenticated: None,
             client_epoch: 0,
+            initial_controllers: BTreeMap::new(),
             skipped_input: super::input::SkippedInputWarnings::default(),
             gamepad_feedback: Feedback::default(),
             capture_timing: false,
@@ -3058,6 +3060,23 @@ impl Control {
             client_intervals: [0; 4],
             warned_poll: false,
         })
+    }
+
+    // A paired client can announce each gamepad once before the video probe
+    // activates the session. Keep only the latest descriptor per wire slot
+    // (0..=15). Never replay buttons, axes or sensor samples from setup.
+    fn observe_initial_controller(&mut self, event: InputEvent) {
+        match event {
+            InputEvent::GamepadConnected { pad, .. } => {
+                self.initial_controllers.insert(pad, event);
+            }
+            InputEvent::GamepadState {
+                pad, active_mask, ..
+            } if active_mask & (1 << pad) == 0 => {
+                self.initial_controllers.remove(&pad);
+            }
+            _ => {}
+        }
     }
 
     fn set_hdr(&mut self, state: Option<HdrState>) {
@@ -3322,6 +3341,20 @@ impl Control {
                 ctx.warn("The connection closed or access changed during optional delivery",
                     "The host discards outstanding client output without delaying other control traffic");
             }
+            if epoch != self.client_epoch || terminal {
+                self.initial_controllers.clear();
+            } else if !self.initial_controllers.is_empty() && session.live() {
+                for event in std::mem::take(&mut self.initial_controllers).into_values() {
+                    if session.input(&event, ctx.logger) {
+                        let flow = self.trace.queue(
+                            "input.delivery",
+                            Track::Input,
+                            Duration::from_millis(8),
+                        );
+                        actions.queue_input(event, input_slots, settings, flow);
+                    }
+                }
+            }
             self.client_epoch = epoch;
         }
         match self.peer.poll(now) {
@@ -3398,9 +3431,19 @@ impl Control {
                             InputPacket::Event(event) => {
                                 if let Some(ctx) = ctx
                                     && let Some(session) = &ctx.hooks.client
-                                    && !session.input(&event, ctx.logger)
                                 {
-                                    continue;
+                                    if !session.connected.load(Ordering::Acquire)
+                                        && settings.controller
+                                        && event.controller_slot().is_some()
+                                        && session.can_view()
+                                        && session.controller_allowed()
+                                    {
+                                        self.observe_initial_controller(event);
+                                        continue;
+                                    }
+                                    if !session.input(&event, ctx.logger) {
+                                        continue;
+                                    }
                                 }
                                 let arrival = route.started + Duration::from_millis(received_ms);
                                 let flow = self.trace.queue_at(
