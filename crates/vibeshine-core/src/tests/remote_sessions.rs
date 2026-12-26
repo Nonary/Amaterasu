@@ -343,7 +343,7 @@ fn macos_existing_game_and_remote_input_obey_disabled_devices_independently() {
         .config
         .save(
             &json!({
-                "keyboard":false, "mouse":false, "controller":true, "native_pen_touch":true
+                "keyboard":false, "mouse":false, "controller":false, "native_pen_touch":true
             }),
             false,
             None,

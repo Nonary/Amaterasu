@@ -14,9 +14,9 @@ pub const LIST: u32 = 1 << 5;
 pub const VIEW: u32 = 1 << 6;
 pub const LAUNCH: u32 = 1 << 7;
 
-// macOS has no bundled virtual controller, touch or pen device.
+// Controller availability is checked separately against the signed USB/IP receiver.
 #[cfg(target_os = "macos")]
-pub(crate) const UNSUPPORTED_DESKTOP_INPUTS: u32 = CONTROLLER | TOUCH | PEN;
+pub(crate) const UNSUPPORTED_DESKTOP_INPUTS: u32 = TOUCH | PEN;
 #[cfg(windows)]
 pub(crate) const UNSUPPORTED_DESKTOP_INPUTS: u32 = 0;
 

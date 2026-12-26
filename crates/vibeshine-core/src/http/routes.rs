@@ -57,6 +57,11 @@ impl PairingHandler {
             "/launch" => (operations::LAUNCH, None),
             "/resume" => (operations::RESUME, None),
             "/cancel" => (operations::CANCEL, None),
+            // INPUT device rules are enforced at BeforeLaunch.
+            "/usbip/v1" => (
+                operations::INPUT,
+                Some((Stage::BeforeLaunch, Stage::AfterLaunch)),
+            ),
             "/pyrowave-bandwidth-probe" | "/pyrowave-udp-probe" => (operations::PROBE, None),
             _ => return run(),
         };

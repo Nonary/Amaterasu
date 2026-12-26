@@ -1,4 +1,6 @@
 mod routes;
+#[cfg(moonlight_host)]
+mod usbip;
 use crate::client::routes::metadata;
 
 use std::collections::BTreeMap;
@@ -516,6 +518,12 @@ impl PairingHandler {
             transport: &wire,
             target: &target,
         };
+        // A parameterized extension route must never receive a USB upgrade.
+        #[cfg(moonlight_host)]
+        if matches!(&source, vibeshine_sdk::client::Source::Get(path) if path == usbip::PATH) {
+            let result = self.observed_dispatch(incoming, || self.authorize_usbip(incoming));
+            return self.reply_usbip(wire, result, logger);
+        }
         {
             if let Some((_, route)) = self.pairing.protocol.route(&source) {
                 let result =
@@ -1372,6 +1380,10 @@ fn read_target(
     }
     use vibeshine_sdk::client::Source;
     let path = target.split('?').next().unwrap_or_default().to_owned();
+    #[cfg(moonlight_host)]
+    if path == usbip::PATH && !usbip::upgrade(&req) {
+        return Err(InvalidFraming);
+    }
     match req.method {
         Some("GET") if size.unwrap_or(0) == 0 => {
             let condition = req

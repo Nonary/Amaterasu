@@ -82,6 +82,7 @@ fn valid_endpoint(path: &str) -> bool {
                 | "/cancel"
                 | "/pyrowave-udp-probe"
                 | "/pyrowave-bandwidth-probe"
+                | "/usbip/v1"
         )
 }
 

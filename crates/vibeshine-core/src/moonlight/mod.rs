@@ -1022,7 +1022,6 @@ impl Sessions {
                 .sink
                 .clone_from(&primary.stream_settings.sink);
         }
-        #[cfg(not(target_os = "macos"))]
         if !grants.allows(access::CONTROLLER) && stream_settings.controller {
             let _ = self.logger.log_warning(
                 "Controller input restricted",
@@ -1057,20 +1056,34 @@ impl Sessions {
             );
         #[cfg(target_os = "macos")]
         {
-            let controller_requested = settings.value.options.contains_key("controller")
-                || session.gamepad != protocol::GamepadMode::Inherit;
             if preference("gcpersist", "Controller retention is unavailable on macOS") == Some(true)
-                || controller_requested
-                    && stream_settings.controller
-                    && grants.allows(access::CONTROLLER)
             {
                 let _ = self.logger.log_warning(
-                    "Controller input unavailable",
-                    "The macOS desktop provider has no virtual gamepad",
-                    "The session keeps supported keyboard and pointer input available",
+                    "Controller retention unavailable",
+                    "macOS USB/IP gamepads belong to a single connection",
+                    "Each connection releases its controllers on disconnect",
                 );
             }
-            stream_settings.controller = false;
+            if stream_settings.controller && !vibeshine_input_devices::usbip::macusbip_available() {
+                stream_settings.controller = false;
+                if grants.allows(access::CONTROLLER) {
+                    let _ = self.logger.log_warning(
+                        "Controller input unavailable",
+                        "The signed MacUSBIP receiver is unavailable",
+                        "The session keeps supported keyboard and pointer input available",
+                    );
+                }
+            }
+            if stream_settings.controller
+                && session.gamepad.family().is_some()
+                && session.gamepad != protocol::GamepadMode::DualSense
+            {
+                let _ = self.logger.log_warning(
+                    "Controller model substituted",
+                    "The macOS USB/IP provider supports only DualSense emulation",
+                    "The host selects DualSense emulation for this connection",
+                );
+            }
             session.disabled_desktop_inputs =
                 access::disabled_desktop_inputs(Some(&settings.value));
         }
@@ -1481,6 +1494,10 @@ impl Sessions {
         #[cfg(any(windows, target_os = "macos"))]
         {
             hooks.desktop_input = self.desktop_input.clone();
+            #[cfg(target_os = "macos")]
+            {
+                hooks.controller_pcm = scoped.controller_pcm.clone();
+            }
         }
         claim.watch.replace(watch);
         let admission = Arc::new(admission);
@@ -2241,7 +2258,9 @@ mod tests {
         assert!(!compatibility::virtual_ready(&pairing));
         assert_eq!(sessions.pyrowave_profiles(&pairing), 0);
         let grants = pairing.advertised_grants(access::Grants(u32::MAX), true);
-        assert!(!grants.allows(access::CONTROLLER | access::TOUCH | access::PEN));
+        let receiver = vibeshine_input_devices::usbip::macusbip_available();
+        assert_eq!(grants.allows(access::CONTROLLER), receiver);
+        assert!(!grants.allows(access::TOUCH | access::PEN));
         assert!(grants.view() && grants.catalog());
         if !vibeshine_input_devices::desktop_input_available() {
             assert!(!grants.allows(access::KEYBOARD | access::MOUSE));
@@ -2261,16 +2280,19 @@ mod tests {
         {
             let slot = sessions.lock();
             let current = slot.as_ref().unwrap();
-            assert!(!current.stream_settings.controller);
+            assert_eq!(current.stream_settings.controller, receiver);
             assert!(current.player_one(true, None).is_none());
             assert!(current.stream_settings.macos_output.is_none());
             let session = current.extension.as_ref().unwrap();
             session.update(access::Grants(u32::MAX));
-            assert!(
-                !session
-                    .grants()
-                    .allows(access::CONTROLLER | access::TOUCH | access::PEN)
-            );
+            assert!(!session.grants().allows(access::TOUCH | access::PEN));
+            assert_eq!(session.controller_allowed(), receiver);
+            let _ = session.take_input_reset();
+            session.update(access::Grants(!access::CONTROLLER));
+            assert!(!session.controller_allowed());
+            assert_eq!(session.take_input_reset(), receiver);
+            session.update(access::Grants(u32::MAX));
+            assert_eq!(session.controller_allowed(), receiver);
         }
         drop(launch);
         assert!(sessions.lock().is_none());

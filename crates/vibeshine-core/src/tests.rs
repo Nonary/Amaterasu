@@ -2477,6 +2477,8 @@ pub(crate) mod client_protocol;
 
 #[cfg(moonlight_host)]
 mod remote_sessions;
+#[cfg(moonlight_host)]
+mod usbip;
 
 #[cfg(moonlight_host)]
 fn encrypted_h264_play(xml: &str, key: &[u8; 16]) -> String {

@@ -164,6 +164,12 @@ impl Pairing {
         {
             grants.0 &= !access::CONTROLLER;
         }
+        #[cfg(target_os = "macos")]
+        if grants.allows(access::CONTROLLER)
+            && !vibeshine_input_devices::usbip::macusbip_available()
+        {
+            grants.0 &= !access::CONTROLLER;
+        }
         #[cfg(windows)]
         if _paired && grants.allows(access::CONTROLLER) && !crate::drivers::windows::gamepad_ready()
         {

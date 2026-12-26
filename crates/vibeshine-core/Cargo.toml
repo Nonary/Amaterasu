@@ -60,6 +60,9 @@ streaming-redirection = { path = "../../sdk/modules/redirection", features = ["h
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+streaming-usbip = { path = "../../sdk/modules/usbip" }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["test-capture"] }
 

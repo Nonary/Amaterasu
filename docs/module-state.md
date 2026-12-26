@@ -138,6 +138,8 @@ Launch the desktop host from the signed-in user's unlocked Mac desktop. A separa
 
 The SDK serializes credential changes across processes with an empty private file at `~/Library/Application Support/org.streaming-sdk.host.protected.lock`. The file contains no credentials. This macOS backend serves the built-in host only.
 
+For controller input, place the signed [MacUSBIP app](https://github.com/tarekwasfy01/MacUSBIP/releases) at `/Applications/USBIP Client.app` or bundle it in the host app at `Contents/Helpers/USBIP Client.app`. Enable the host controller setting and grant controller access to the paired client. The [SDK provider](../sdk/modules/usbip/README.md) attaches a virtual USB DualSense per active slot over localhost. Existing Moonlight clients can send normal controller packets. Connections release their controllers on disconnect. For [device forwarding and waveform haptics](usbip.md), opt in separately. Without the signed receiver, the host omits controller support and keeps the other granted inputs available.
+
 ## Pairing database upgrades
 
 Stop the old pairing process before upgrading. Core keeps paired client certificates in its ordinary private SDK namespace under `devices/<sha256-of-certificate>`. The host ID, TLS certificate and private key form one protected record. Only its locator and public fingerprint are kept alongside the device records.

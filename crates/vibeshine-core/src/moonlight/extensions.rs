@@ -23,12 +23,30 @@ mod graph;
 pub use sdk::SessionPlugins;
 pub(super) use sdk::Watch;
 
+#[cfg(target_os = "macos")]
+type ControllerPcm = Arc<dyn Fn(vibeshine_input_devices::usbip::SessionPcm) + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    #[cfg(target_os = "macos")]
+    pub(super) controller_pcm: Option<ControllerPcm>,
     registry: sdk::Extensions,
 }
 
 impl Pairing {
+    /// Supply controller audio from the embedding application instead of
+    /// native USB playback. Called for each negotiated input provider. Move
+    /// the handle to the audio producer and return promptly. Handles expire
+    /// on disconnect or loss of permission and never follow another player.
+    #[cfg(target_os = "macos")]
+    pub fn with_controller_pcm(
+        mut self,
+        open: impl Fn(vibeshine_input_devices::usbip::SessionPcm) + Send + Sync + 'static,
+    ) -> Self {
+        self.extensions.controller_pcm = Some(Arc::new(open));
+        self
+    }
+
     /// Install a trusted factory for all new Moonlight providers. Earlier
     /// registrations wrap later ones. Reopens build fresh, local hook stacks.
     pub fn with_stream_hooks(mut self, hooks: impl StreamHooks) -> Self {
@@ -125,6 +143,8 @@ impl Extensions {
 
 #[derive(Clone, Default)]
 pub(crate) struct Bindings {
+    #[cfg(target_os = "macos")]
+    pub(super) controller_pcm: Option<ControllerPcm>,
     sdk: sdk::Bindings,
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) desktop_input: super::input::DesktopInput,

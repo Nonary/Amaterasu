@@ -6,8 +6,8 @@ pub(super) use vhf::{PlayerOne, PlayerOneRoute};
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use vibeshine_input_devices::DesktopInput;
 
-// Player one is retained between PLAY generations only on platforms with
-// a real virtual gamepad provider. A Mac session cannot fabricate a route.
+// USB/IP gamepads are connection-scoped. macOS has no retained player-one
+// route across PLAY generations.
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 pub(super) enum PlayerOne {}

@@ -305,6 +305,63 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires signed MacUSBIP and an independent gamepad observer requesting rumble"]
+    fn macos_usbip_gamepad_session() {
+        use crate::client::access::{CONTROLLER, Grants, VIEW};
+        use crate::moonlight::tests::{reserve_desktop, sessions_fixture};
+        use vibeshine_sdk::stream::{GamepadEffect, InputEvent};
+        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let (sessions, _) = sessions_fixture();
+        reserve_desktop(&sessions, &pairing)
+            .unwrap_or_else(|_| panic!("launch refused"))
+            .sent();
+        let session = sessions.lock().as_ref().unwrap().extension.clone().unwrap();
+        session
+            .connected
+            .store(true, std::sync::atomic::Ordering::Release);
+        session.update(Grants(VIEW | CONTROLLER));
+        assert!(session.controller_allowed());
+        let mut hooks = crate::moonlight::extensions::Bindings::default();
+        hooks.client = Some(session.clone());
+        let logger = Logger::stderr("USB/IP gamepad test");
+        let layer = open_input(&logger, hooks, false, None).unwrap();
+        let mut rumble = false;
+        for tick in 0..400 {
+            let held = tick / 50 % 2 == 1;
+            layer
+                .submit(InputEvent::GamepadState {
+                    pad: 0,
+                    active_mask: 1,
+                    buttons: if held { 0x1000 } else { 0 },
+                    left_trigger: if held { 255 } else { 0 },
+                    right_trigger: 0,
+                    left_x: if held { 16384 } else { 0 },
+                    left_y: if held { 16384 } else { 0 },
+                    right_x: 0,
+                    right_y: 0,
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+            for event in layer.poll_feedback().unwrap().wait().unwrap() {
+                assert_eq!(event.pad, 0);
+                if let GamepadEffect::Rumble { low, high } = event.effect {
+                    rumble |= low != 0 && high != 0;
+                }
+            }
+            if rumble && !held && tick % 50 == 35 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = session.take_input_reset();
+        session.update(Grants(VIEW));
+        assert!(session.take_input_reset());
+        drop(layer);
+        assert!(rumble, "no nonzero motor report from the observer");
+    }
+
+    #[test]
     fn explicit_display_and_resume_never_fall_back_to_main() {
         assert_eq!(selected_id(None, None).unwrap(), None);
         assert_eq!(selected_id(None, Some(99)).unwrap(), Some(99));

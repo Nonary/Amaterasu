@@ -2054,7 +2054,9 @@ fn open_input(
     if hooks
         .client
         .as_ref()
-        .is_some_and(|c| !c.grants().uses_input_provider())
+        .map_or(cfg!(target_os = "macos"), |c| {
+            !c.grants().uses_input_provider()
+        })
     {
         return InputLayer::start_with_context(logger.clone(), move |context| {
             let (apply, feedback) = hooks.input(
@@ -2075,6 +2077,7 @@ fn open_input(
         let provider = {
             #[cfg(target_os = "macos")]
             let _ = player_one;
+            #[cfg(windows)]
             let _ = haptics_pcm;
             let member = hooks
                 .client
@@ -2085,6 +2088,15 @@ fn open_input(
                 .desktop_input
                 .attach(&member, context.logger().clone())?
         };
+        // Keep the device inside both live grant checks, including after hook
+        // transformations. Revocation retires the layer and its USB/IP devices.
+        #[cfg(target_os = "macos")]
+        let provider = vibeshine_input_devices::usbip::with_macusbip_source(
+            provider,
+            context.logger().clone(),
+            haptics_pcm,
+            hooks.controller_pcm.as_deref(),
+        );
         let (apply, feedback) = hooks.input(
             &context,
             #[cfg(windows)]

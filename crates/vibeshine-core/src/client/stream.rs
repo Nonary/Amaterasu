@@ -79,6 +79,7 @@ pub(crate) struct Session {
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) disabled_desktop_inputs: u32,
     pub(crate) controller_enabled: bool,
+    pub(crate) usbip_active: AtomicBool,
     pub(crate) client_commands: bool,
     pub(crate) terminate_on_pause: bool,
     pub(crate) connected: AtomicBool,
@@ -142,6 +143,7 @@ impl Session {
             #[cfg(any(windows, target_os = "macos"))]
             disabled_desktop_inputs: access::UNSUPPORTED_DESKTOP_INPUTS,
             controller_enabled: true,
+            usbip_active: AtomicBool::new(false),
             client_commands: false,
             terminate_on_pause: false,
             connected: AtomicBool::new(false),
