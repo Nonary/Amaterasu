@@ -1,4 +1,4 @@
-//! Opt-in Linux comparison. Only the endpoint is synthetic. The operator
+//! Opt-in Linux and Windows comparison. Only the endpoint is synthetic. The operator
 //! graph, process launch, repeated callbacks, revocation and input mailbox
 //! use the ordinary host paths. See the sibling signed plan fixture.
 use super::*;
@@ -84,13 +84,21 @@ impl Route {
     fn open(bindings: Bindings) -> Self {
         let logger = Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into()));
         let scope = ProviderScope::new(logger.clone());
-        let (direct, _) = bindings.input(&scope.context());
+        let (direct, _) = bindings.input(
+            &scope.context(),
+            #[cfg(windows)]
+            None,
+        );
         scope.started();
         let audio = bindings.audio_processing(&logger);
         let sink = Recorder::default();
         let device = sink.clone();
         let worker = InputLayer::start_with_context(logger, move |ctx| {
-            let (apply, feedback) = bindings.input(&ctx);
+            let (apply, feedback) = bindings.input(
+                &ctx,
+                #[cfg(windows)]
+                None,
+            );
             Ok(feedback.wrap(apply.wrap(device)))
         })
         .unwrap();
@@ -196,7 +204,9 @@ fn signed_processing_latency() {
             "columns":["pointer", "stick", "stereo_5ms", "worker_stick", "worker_feedback"],
             "batch":[EVENTS, EVENTS, BLOCKS, 1, 1],
             "warmup": WARMUP, "samples": SAMPLES,
-            "play_setup_ns": setup, "enabled_ns": enabled, "revoked_ns": revoked,
+            "backend": setup.isolation.backend, "active_workers": setup.isolation.active,
+            "debug_assertions": cfg!(debug_assertions),
+            "play_setup_ns": setup.pairs, "enabled_ns": enabled, "revoked_ns": revoked,
             "revoke_ns": revoke_ns, "first_revoked_ns": first_revoked,
         })
     );

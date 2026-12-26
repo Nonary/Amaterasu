@@ -1,8 +1,6 @@
 mod frame_plan;
-#[cfg(target_os = "linux")]
 mod native;
 mod processing;
-#[cfg(target_os = "linux")]
 mod processing_perf;
 use super::*;
 use crate::moonlight::{

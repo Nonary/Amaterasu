@@ -42,6 +42,37 @@ The harness records build hashes and order. It alternates the built-in encoder, 
 
 Compare time to first picture and encoder timing separately. The steady-state timer excludes the handshake picture. The trace begins at output observation and ends at the socket. Process CPU includes preparation, receiver and validation. A completed trace does not establish presentation-to-output latency or game pacing. Pair GPU trials independently using the [PyroWave](../crates/encode-pyrowave/README.md) and [NVENC](../crates/encode/src/nvenc/linux/convert/README.md) checks.
 
+## Qualify plugins on Windows x64
+
+Use a disposable Windows test host. Build from reviewed sources, record both revisions and hash the executables and DLLs before transfer. A Root image gets the host account's native authority. Use an administrator-controlled directory for privileged runs, including the scripts, dependencies, working directory and output parent. Never stage untrusted packages here. The runner checks its existing account. It does not elevate, create users or manage services.
+
+Build release fixtures with the Windows FFmpeg dependencies from the [Windows CI job](../.github/workflows/network-decision.yml). For a cross-build, use the project build helper and the same Windows target on every command. Native Cargo commands follow.
+
+```powershell
+cargo test --release --locked --no-run --message-format=json --lib -p vibeshine-core -p vibeshine-audio -p vibeshine-module-state -p vibeshine-worker-windows --test worker_isolation --test admin_display --test mixed_authorities --test session_worker
+cargo build --release --locked --message-format=json -p vibeshine-module-state --example qualification_worker
+cargo build --release --locked --message-format=json -p vibeshine --example plugin_baseline
+cargo test --manifest-path sdk/host/Cargo.toml --release --locked --no-run --message-format=json --lib --features worker
+cargo build --manifest-path sdk/host/Cargo.toml --release --locked --message-format=json --features worker --example session_hooks --example session_processing --example frame_plan --example native_provider --example qualification_prepare
+```
+
+For each Cargo artifact with a nonempty `executable` and target kind `lib`, `test` or `example`, copy that executable into a fresh bin directory as `<target.name>.exe`. Include the matching runtime DLLs and `libopus-0.dll`. In particular, `admin_display.exe` is the host integration test. Check hashes again at the destination. Keep the bin directory separate from test scratch data.
+
+Run the [suite](../scripts/qualify_windows_plugins.ps1) and [verification](../scripts/verify_windows_plugins.py) once for each identity. Choose `Desktop` for a non-elevated interactive user, `Elevated` for an elevated administrator, and `System` for LocalSystem in session zero. Use a fresh PowerShell process for each run and follow the host's script policy. Use a new output directory each time. Run verification on the collected files with Python 3.10+ and FFmpeg.
+
+```powershell
+powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Desktop -Bin .\bin -OutputDirectory .\desktop
+python scripts/verify_windows_plugins.py .\desktop
+powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Desktop -Bin .\bin -OutputDirectory .\desktop-perf -Performance
+python scripts/verify_windows_plugins.py .\desktop-perf
+```
+
+All modes check AppContainer isolation, scoped Admin display access on a test adapter, signed PLAY plans, control and launch defaults, and Opus. The runner exports the first and resumed pictures for the separate decoder check. Desktop must refuse a Root approval. Privileged runs also check native provider and layer pins, revocation, and the [mixed graph](../crates/module-state/tests/mixed_authorities.rs). Each withdrawal leaves both other roles usable. Reapproval alone cannot revive a stale endpoint.
+
+Keep profiles separate. Each performance series uses five fresh processes per workload. For prepare, compare the same typed request and response over built-in dispatch and three independently signed deployments of the SDK example. Each trial rotates order for 64 warmups and 512 measured rounds. A separate Admin probe reads the session snapshot. The User workload uses the Linux comparison below. The verifier reports median trial p99 and the average within-trial change in microseconds. Check the raw trace and hook samples alongside each report. These tests exclude worker startup, live input devices, GPU capture, game pacing and client presentation.
+
+After the runs, check worker exit, staging and profile cleanup. Preserve the reports and synthetic frames. Keep live databases, sessions and services separate from the test.
+
 ## Measure User processing on Linux
 
 Run as a non-root user with Bubblewrap and the locked dependencies available. From the host checkout, build the signed test's SDK worker and run one release comparison.

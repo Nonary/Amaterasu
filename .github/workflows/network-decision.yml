@@ -164,6 +164,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p vibeshine-module-state --lib interfaces:: -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Compile both account-specific tests without launching a full-trust image.
+          cargo test --locked -p vibeshine-module-state --test mixed_authorities --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked -p vibeshine-module-state --example qualification_worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_QUALIFICATION_WORKER = (Resolve-Path 'target/debug/examples/qualification_worker.exe').Path
@@ -194,7 +197,7 @@ jobs:
       - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example native_provider
+          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example native_provider --example qualification_prepare
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_SESSION_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_hooks.exe').Path
           cargo test --locked -p vibeshine-core --test session_worker

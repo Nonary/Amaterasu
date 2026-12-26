@@ -133,8 +133,12 @@ impl Signed {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn signed_bindings() -> (Bindings, impl Fn(), Vec<[u128; 2]>) {
+pub(super) struct PlaySetup {
+    pub pairs: Vec<[u128; 2]>,
+    pub isolation: permissions::Isolation,
+}
+
+pub(super) fn signed_bindings() -> (Bindings, impl Fn(), PlaySetup) {
     let fixture = Signed::install(ALL, 1);
     let blank = Extensions::default();
     // Registration, signature verification and worker startup are already
@@ -163,6 +167,28 @@ pub(super) fn signed_bindings() -> (Bindings, impl Fn(), Vec<[u128; 2]>) {
         .collect();
     let (bindings, watch) = fixture.begin(42, None, &settings());
     assert_eq!(states(&bindings), [true; 4]);
+    // Confirm the actual worker in this host before timing endpoint work.
+    // Never report a fallback route as an isolated-worker measurement.
+    let isolation = permissions::list(&fixture.pairing.host.database)
+        .unwrap()
+        .into_iter()
+        .find(|r| {
+            r.owner == fixture.review.owner
+                && r.scope == fixture.review.scope
+                && r.artifact == fixture.review.artifact
+                && r.revision == fixture.review.revision
+        })
+        .and_then(|r| r.isolation)
+        .unwrap();
+    assert_eq!(
+        isolation.backend,
+        if cfg!(windows) {
+            "appcontainer"
+        } else {
+            "bubblewrap"
+        }
+    );
+    assert_eq!(isolation.active, 1);
     (
         bindings,
         move || {
@@ -170,7 +196,10 @@ pub(super) fn signed_bindings() -> (Bindings, impl Fn(), Vec<[u128; 2]>) {
             let _keep_active = &watch;
             fixture.revoke();
         },
-        setup,
+        PlaySetup {
+            pairs: setup,
+            isolation,
+        },
     )
 }
 
