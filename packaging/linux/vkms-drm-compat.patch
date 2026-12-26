@@ -1,0 +1,337 @@
+--- a/Makefile
++++ b/Makefile
+@@ -16,3 +16,18 @@
+ 	vkms_luts.o
+ 
+ obj-m += vibeshine_drm.o
++
++# Use the target Kbuild flags and headers, including vendor backports. Probe
++# only during compilation, never in the clean pass or at package creation.
++ifneq ($(filter %/Makefile.build Makefile.build,$(firstword $(MAKEFILE_LIST))),)
++vibe-probe = $(call try-run,$(CC) $(KBUILD_CPPFLAGS) $(LINUXINCLUDE) $(KBUILD_CFLAGS) \
++	-DMODULE -DKBUILD_MODNAME='"vibe_probe"' -DTEST_$(1) -Werror \
++	-x c -c $(src)/vibeshine_drm_probe.h -o "$$TMP",1,0)
++ifeq ($(call vibe-probe,BASE),0)
++$(error Unable to compile the DRM probe. Check kernel headers and toolchain)
++endif
++vibe-features := PLANE_CREATE_STATE CRTC_CREATE_STATE CONNECTOR_CREATE_STATE \
++	INITIAL_STATE CONNECTOR_WRITEBACK DMA_SGT
++vibe-flags := $(foreach feature,$(vibe-features),-DVIBESHINE_DRM_HAS_$(feature)=$(call vibe-probe,$(feature)))
++ccflags-y += $(vibe-flags)
++endif
+--- a/vibeshine_drm_compat.h
++++ b/vibeshine_drm_compat.h
+@@ -18,6 +18,16 @@
+  */
+ #define VIBESHINE_DRM_MIN_KERNEL_VERSION KERNEL_VERSION(6, 16, 0)
+ 
++/* The connector now owns its writeback data. Older kernels instead
++ * embedded the connector in a writeback wrapper. */
++#if VIBESHINE_DRM_HAS_CONNECTOR_WRITEBACK
++typedef struct drm_connector vkms_writeback_connector;
++#define vkms_wb_base(wb) (wb)
++#else
++typedef struct drm_writeback_connector vkms_writeback_connector;
++#define vkms_wb_base(wb) (&(wb)->base)
++#endif
++
+ /* Keep the kernel's default PRIME import while overriding dumb allocation.
+  * Linux 6.17 switched shmem imports to the no-map callback.
+  */
+--- /dev/null
++++ b/vibeshine_drm_probe.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/* Compiled by Kbuild as a stand-alone translation unit, never linked. */
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_gem_atomic_helper.h>
++#include <drm/drm_writeback.h>
++#include <linux/dma-buf.h>
++
++#if defined(TEST_PLANE_CREATE_STATE)
++static_assert(sizeof_field(struct drm_plane_funcs, atomic_create_state));
++static_assert(sizeof(&__drm_gem_shadow_plane_state_init));
++#elif defined(TEST_CRTC_CREATE_STATE)
++static_assert(sizeof_field(struct drm_crtc_funcs, atomic_create_state));
++static_assert(sizeof(&__drm_atomic_helper_crtc_state_init));
++#elif defined(TEST_CONNECTOR_CREATE_STATE)
++static_assert(sizeof_field(struct drm_connector_funcs, atomic_create_state));
++static_assert(sizeof(&drm_atomic_helper_connector_create_state));
++#elif defined(TEST_INITIAL_STATE)
++static_assert(sizeof(&drm_mode_config_create_initial_state));
++#elif defined(TEST_CONNECTOR_WRITEBACK)
++static_assert(sizeof_field(struct drm_connector, writeback));
++#elif defined(TEST_DMA_SGT)
++static_assert(sizeof(&dma_buf_map_sgt));
++static_assert(sizeof(&dma_buf_unmap_sgt));
++#elif !defined(TEST_BASE)
++#error Unknown DRM probe
++#endif
+--- a/vkms_capture.c
++++ b/vkms_capture.c
+@@ -94,12 +94,20 @@
+ static struct sg_table *capture_map(struct dma_buf_attachment *attachment,
+ 				    enum dma_data_direction direction)
+ {
++#if VIBESHINE_DRM_HAS_DMA_SGT
++	return dma_buf_map_sgt(attachment->priv, direction);
++#else
+ 	return dma_buf_map_attachment(attachment->priv, direction);
++#endif
+ }
+ static void capture_unmap(struct dma_buf_attachment *attachment, struct sg_table *table,
+ 			  enum dma_data_direction direction)
+ {
++#if VIBESHINE_DRM_HAS_DMA_SGT
++	dma_buf_unmap_sgt(attachment->priv, table, direction);
++#else
+ 	dma_buf_unmap_attachment(attachment->priv, table, direction);
++#endif
+ }
+ /* No mmap/vmap forwarding: dma_buf_mmap(backing) replaces vm_file and
+  * would let a mapping outlive the wrapper lease. GPU importers retain the
+--- a/vkms_drv.h
++++ b/vkms_drv.h
+@@ -244,7 +244,7 @@
+  */
+ struct vkms_output {
+ 	struct drm_crtc crtc;
+-	struct drm_writeback_connector wb_connector;
++	vkms_writeback_connector wb_connector;
+ 	struct drm_encoder wb_encoder;
+ 	struct hrtimer vblank_hrtimer;
+ 	spinlock_t vblank_timer_lock;
+--- a/vkms_plane.c
++++ b/vkms_plane.c
+@@ -167,6 +167,21 @@
+ 	kfree(vkms_state);
+ }
+ 
++#if VIBESHINE_DRM_HAS_PLANE_CREATE_STATE
++static struct drm_plane_state *vkms_plane_create_state(struct drm_plane *plane)
++{
++	struct vkms_plane_state *vkms_state;
++
++	vkms_state = kzalloc_obj(*vkms_state);
++	if (!vkms_state) {
++		DRM_ERROR("Cannot allocate vkms_plane_state\n");
++		return ERR_PTR(-ENOMEM);
++	}
++
++	__drm_gem_shadow_plane_state_init(plane, &vkms_state->base);
++	return &vkms_state->base.base;
++}
++#else
+ static void vkms_plane_reset(struct drm_plane *plane)
+ {
+ 	struct vkms_plane_state *vkms_state;
+@@ -184,11 +199,16 @@
+ 
+ 	__drm_gem_reset_shadow_plane(plane, &vkms_state->base);
+ }
++#endif
+ 
+ static const struct drm_plane_funcs vkms_plane_funcs = {
+ 	.update_plane		= drm_atomic_helper_update_plane,
+ 	.disable_plane		= drm_atomic_helper_disable_plane,
++#if VIBESHINE_DRM_HAS_PLANE_CREATE_STATE
++	.atomic_create_state = vkms_plane_create_state,
++#else
+ 	.reset			= vkms_plane_reset,
++#endif
+ 	.atomic_duplicate_state = vkms_plane_duplicate_state,
+ 	.atomic_destroy_state	= vkms_plane_destroy_state,
+ 	.format_mod_supported	= vkms_format_mod_supported,
+--- a/vkms_crtc.c
++++ b/vkms_crtc.c
+@@ -220,6 +220,21 @@
+ 	kfree(vkms_state);
+ }
+ 
++#if VIBESHINE_DRM_HAS_CRTC_CREATE_STATE
++static struct drm_crtc_state *vkms_atomic_crtc_create_state(struct drm_crtc *crtc)
++{
++	struct vkms_crtc_state *vkms_state;
++
++	vkms_state = kzalloc_obj(*vkms_state);
++	if (!vkms_state)
++		return ERR_PTR(-ENOMEM);
++
++	__drm_atomic_helper_crtc_state_init(&vkms_state->base, crtc);
++	INIT_WORK(&vkms_state->composer_work, vkms_composer_worker);
++
++	return &vkms_state->base;
++}
++#else
+ static void vkms_atomic_crtc_reset(struct drm_crtc *crtc)
+ {
+ 	struct vkms_crtc_state *vkms_state = kzalloc_obj(*vkms_state);
+@@ -233,6 +248,7 @@
+ 	__drm_atomic_helper_crtc_reset(crtc, &vkms_state->base);
+ 	INIT_WORK(&vkms_state->composer_work, vkms_composer_worker);
+ }
++#endif
+ 
+ static u32 vkms_crtc_get_vblank_counter(struct drm_crtc *crtc)
+ {
+@@ -295,7 +311,11 @@
+ static const struct drm_crtc_funcs vkms_crtc_funcs = {
+ 	.set_config             = drm_atomic_helper_set_config,
+ 	.page_flip              = drm_atomic_helper_page_flip,
++#if VIBESHINE_DRM_HAS_CRTC_CREATE_STATE
++	.atomic_create_state = vkms_atomic_crtc_create_state,
++#else
+ 	.reset                  = vkms_atomic_crtc_reset,
++#endif
+ 	.atomic_duplicate_state = vkms_atomic_crtc_duplicate_state,
+ 	.atomic_destroy_state   = vkms_atomic_crtc_destroy_state,
+ 	.get_vblank_counter     = vkms_crtc_get_vblank_counter,
+--- a/vkms_connector.c
++++ b/vkms_connector.c
+@@ -22,7 +22,11 @@
+ static const struct drm_connector_funcs vkms_connector_funcs = {
+ 	.detect = vkms_connector_detect,
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
++#if VIBESHINE_DRM_HAS_CONNECTOR_CREATE_STATE
++	.atomic_create_state = drm_atomic_helper_connector_create_state,
++#else
+ 	.reset = drm_atomic_helper_connector_reset,
++#endif
+ 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+ 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+ };
+@@ -146,11 +150,6 @@
+ 	drm_connector_set_vrr_capable_property(&connector->base, true);
+ #endif
+ 
+-	/* The max-bpc helper initializes standardized atomic connector state. */
+-	connector->base.funcs->reset(&connector->base);
+-	ret = drm_connector_attach_max_bpc_property(&connector->base, 8, 16);
+-	if (ret)
+-		return ERR_PTR(ret);
+ 	drm_connector_attach_hdr_output_metadata_property(&connector->base);
+ 	ret = drm_mode_create_hdmi_colorspace_property(
+ 		&connector->base,
+--- a/vkms_output.c
++++ b/vkms_output.c
+@@ -14,7 +14,6 @@
+ 	struct vkms_config_encoder *encoder_cfg;
+ 	struct vkms_config_connector *connector_cfg;
+ 	int ret;
+-	int writeback;
+ 
+ 	if (!vkms_config_is_valid(vkmsdev->config))
+ 		return -EINVAL;
+@@ -42,9 +41,9 @@
+ 
+ 		/* Initialize the writeback component */
+ 		if (vkms_config_crtc_get_writeback(crtc_cfg)) {
+-			writeback = vkms_enable_writeback_connector(vkmsdev, crtc_cfg->crtc);
+-			if (writeback)
+-				DRM_ERROR("Failed to init writeback connector\n");
++			ret = vkms_enable_writeback_connector(vkmsdev, crtc_cfg->crtc);
++			if (ret)
++				return ret;
+ 		}
+ 	}
+ 
+@@ -119,7 +118,38 @@
+ 		}
+ 	}
+ 
++	/* Propagate allocation errors before registering the device. */
++#if VIBESHINE_DRM_HAS_INITIAL_STATE && VIBESHINE_DRM_HAS_PLANE_CREATE_STATE && \
++	VIBESHINE_DRM_HAS_CRTC_CREATE_STATE && VIBESHINE_DRM_HAS_CONNECTOR_CREATE_STATE
++	ret = drm_mode_config_create_initial_state(dev);
++	if (ret)
++		return ret;
++#else
+ 	drm_mode_config_reset(dev);
++	/* Legacy reset callbacks cannot report allocation failures. */
++	vkms_config_for_each_plane(vkmsdev->config, plane_cfg) {
++		if (!plane_cfg->plane->base.state)
++			return -ENOMEM;
++	}
++	vkms_config_for_each_crtc(vkmsdev->config, crtc_cfg) {
++		if (!crtc_cfg->crtc->crtc.state)
++			return -ENOMEM;
++		if (vkms_config_crtc_get_writeback(crtc_cfg) &&
++		    !vkms_wb_base(&crtc_cfg->crtc->wb_connector)->state)
++			return -ENOMEM;
++	}
++#endif
++	/* The max-bpc helper writes into connector->state. Attach it only
++	 * after initial allocation so a second reset cannot erase its defaults. */
++	vkms_config_for_each_connector(vkmsdev->config, connector_cfg) {
++		struct vkms_connector *connector = connector_cfg->connector;
++
++		if (!connector->base.state)
++			return -ENOMEM;
++		ret = drm_connector_attach_max_bpc_property(&connector->base, 8, 16);
++		if (ret)
++			return ret;
++	}
+ 
+ 	return 0;
+ }
+--- a/vkms_writeback.c
++++ b/vkms_writeback.c
+@@ -27,7 +27,11 @@
+ 
+ static const struct drm_connector_funcs vkms_wb_connector_funcs = {
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
++#if VIBESHINE_DRM_HAS_CONNECTOR_CREATE_STATE
++	.atomic_create_state = drm_atomic_helper_connector_create_state,
++#else
+ 	.reset = drm_atomic_helper_connector_reset,
++#endif
+ 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
+ 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
+ };
+@@ -73,7 +77,7 @@
+ 				    dev->mode_config.max_height);
+ }
+ 
+-static int vkms_wb_prepare_job(struct drm_writeback_connector *wb_connector,
++static int vkms_wb_prepare_job(vkms_writeback_connector *wb_connector,
+ 			       struct drm_writeback_job *job)
+ {
+ 	struct vkms_writeback_job *vkmsjob;
+@@ -104,7 +108,7 @@
+ 	return ret;
+ }
+ 
+-static void vkms_wb_cleanup_job(struct drm_writeback_connector *connector,
++static void vkms_wb_cleanup_job(vkms_writeback_connector *connector,
+ 				struct drm_writeback_job *job)
+ {
+ 	struct vkms_writeback_job *vkmsjob = job->priv;
+@@ -129,8 +133,8 @@
+ 	struct drm_connector_state *connector_state = drm_atomic_get_new_connector_state(state,
+ 											 conn);
+ 	struct vkms_output *output = drm_crtc_to_vkms_output(connector_state->crtc);
+-	struct drm_writeback_connector *wb_conn = &output->wb_connector;
+-	struct drm_connector_state *conn_state = wb_conn->base.state;
++	vkms_writeback_connector *wb_conn = &output->wb_connector;
++	struct drm_connector_state *conn_state = vkms_wb_base(wb_conn)->state;
+ 	struct vkms_crtc_state *crtc_state = output->composer_state;
+ 	struct drm_framebuffer *fb = connector_state->writeback_job->fb;
+ 	u16 crtc_height = crtc_state->base.mode.vdisplay;
+@@ -168,7 +172,7 @@
+ int vkms_enable_writeback_connector(struct vkms_device *vkmsdev,
+ 				    struct vkms_output *vkms_output)
+ {
+-	struct drm_writeback_connector *wb = &vkms_output->wb_connector;
++	vkms_writeback_connector *wb = &vkms_output->wb_connector;
+ 	int ret;
+ 
+ 	ret = drmm_encoder_init(&vkmsdev->drm, &vkms_output->wb_encoder,
+@@ -179,7 +183,7 @@
+ 	vkms_output->wb_encoder.possible_clones |=
+ 		drm_encoder_mask(&vkms_output->wb_encoder);
+ 
+-	drm_connector_helper_add(&wb->base, &vkms_wb_conn_helper_funcs);
++	drm_connector_helper_add(vkms_wb_base(wb), &vkms_wb_conn_helper_funcs);
+ 
+ 	return drmm_writeback_connector_init(&vkmsdev->drm, wb,
+ 					     &vkms_wb_connector_funcs,

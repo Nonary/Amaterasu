@@ -14,17 +14,25 @@ Driver readiness covers the running module and enabled pool. The capture check b
 
 For a host without an existing Vibeshine DRM installation, use Linux 6.16 or later with systemd, kmod, DKMS, the headers for the running kernel, its matching kernel build toolchain, a C++20 compiler, curl and patch. On a host that enforces kernel module signatures, configure DKMS signing and key enrollment using the distribution’s instructions.
 
-Run the installer from the trusted Vibeshine checkout as a local administrator. It verifies the SHA-256 digests of the pinned upstream archive and the bundled frame lease patch, applies the patch, and registers DKMS with automatic rebuilds for later kernels. It installs the upstream display pool and connector-control broker under Vibeshine v2’s service names. It leaves activation to the operator. It refuses an installed alternative build, an active alternative module or an existing native display-pool service.
+Run the installer from the trusted Vibeshine checkout as a local administrator. It verifies the SHA-256 digests of the pinned upstream archive and the bundled patches, applies them without fuzz, and registers DKMS with automatic rebuilds for later kernels. It installs the upstream display pool and connector-control broker under Vibeshine v2’s service names. It leaves activation to the operator. It refuses an installed alternative build, an active alternative module or an existing native display-pool service.
 
 ```sh
 sudo bash packaging/linux/install-vkms
 ```
 
+The DRM compatibility patch adapts [libvirtualdisplay PR 4](https://github.com/Nonary/libvirtualdisplay/pull/4)
+by [PhoenixtheII](https://github.com/PhoenixtheII) and the KWin baseline changes to this capture-specific
+source. Kbuild checks state creation, writeback and DMA-BUF mappings against
+each target's headers. Install matching headers for each kernel you use.
+The pinned revision and capture ABI stay unchanged.
+
 ### Upgrade the previous standalone driver
 
-The installer can upgrade its own `1.5.0.vibeshine2.40ae76f0.next-frame1`
-package to `next-frame2`. Schedule this while the virtual display is not in
-use: end streams and compositor sessions using the pool, stop the
+The installer upgrades either standalone `next-frame1` or `next-frame2` to
+`1.5.0.vibeshine2.40ae76f0.next.frame3`. Arch splits the source directory
+name at the final hyphen, so keep hyphens out of driver versions.
+Schedule this while the virtual display is idle. End streams and compositor sessions
+using the pool. Stop the
 `vibeshine2-virtual-capture.socket`, all `vibeshine2-virtual-capture@` broker
 instances, `vibeshine2-vkms-control.socket`, all `vibeshine2-vkms-control@`
 instances, and `vibeshine2-vkms.service`,
@@ -37,10 +45,13 @@ sudo bash packaging/linux/install-vkms --upgrade-standalone
 ```
 
 The upgrade verifies the previous sources against a reconstruction from the
-pinned archive and patch, builds the new version before replacement, and keeps
-the old source and DKMS tree for recovery. It replaces the module for the
-running kernel; other kernels retain their installed versions until separately
-updated. If installation fails, it attempts to reinstall the previous version
+pinned archive and patches and builds the replacement for the running kernel
+first. Other kernels retain their installations. After success the installer
+archives idle old sources under `/usr/src/vibeshine2.retired.*/`, outside the
+Arch hook's scan. It retains sources with remaining DKMS registrations and
+warns that Arch may try to build the obsolete version. Repeat the explicit
+upgrade on those kernels before retiring their installations. If installation
+fails, the installer attempts to reinstall the previous version
 for the running kernel and reports a failed restoration. Do not restart the
 pool until the installed module version has been checked. Retrying an upgrade
 with the retained previous tree also requires `--upgrade-standalone`. The
