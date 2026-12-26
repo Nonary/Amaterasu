@@ -587,3 +587,56 @@ test('Windows controller choices match VHF and retain unsupported saved settings
   await expect(drivers.getByText('Check the installed display driver.')).toBeVisible();
   await expect(drivers.locator('pre')).toHaveCount(0);
 });
+
+test('macOS controller choices save USB/IP profiles and preserve legacy values', async ({ page }) => {
+  const profiles = ['auto', 'xone', 'usbip_xbox_series', 'ds4', 'ds5', 'switch', 'usbip_steam'];
+  let platform = 'macos';
+  let gamepad = 'usbip_ds5';
+  let revision = 1;
+  const writes: unknown[] = [];
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/metadata':
+        return route.fulfill({ json: { platform } });
+      case '/api/display-devices':
+        return route.fulfill({ json: [] });
+      case '/api/config':
+        if (request.method() === 'PATCH') {
+          const patch = request.postDataJSON();
+          writes.push(patch);
+          gamepad = patch.gamepad;
+          revision++;
+        }
+        return route.fulfill({ json: { revision, controller: true, gamepad } });
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+  await page.goto(`${origin}/settings?category=input#setting-gamepad`);
+  const select = page.locator('#setting-gamepad');
+  const values = () => select.locator('option').evaluateAll((items) =>
+    items.map((item) => (item as HTMLOptionElement).value));
+  await expect(select).toHaveValue('usbip_ds5');
+  expect(await values()).toEqual([...profiles, 'usbip_ds5']);
+  await expect(page.locator('#setting-gamepad-description')).toContainText('MacUSBIP');
+  await expect(select.locator('option[value="usbip_xbox_series"]')).toHaveText('Xbox Series');
+  await expect(select.locator('option[value="usbip_steam"]')).toHaveText('Steam Controller');
+  expect(writes).toEqual([]);
+  await select.selectOption('usbip_steam');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.poll(() => writes).toEqual([{ gamepad: 'usbip_steam' }]);
+  await page.reload();
+  await expect(select).toHaveValue('usbip_steam');
+  expect(await values()).toEqual(profiles);
+
+  platform = 'linux';
+  gamepad = 'auto';
+  await page.reload();
+  await expect(select).toHaveValue('auto');
+  expect(await values()).toEqual(['auto', 'xone', 'ds4', 'ds5', 'switch']);
+});

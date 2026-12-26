@@ -1074,14 +1074,11 @@ impl Sessions {
                     );
                 }
             }
-            if stream_settings.controller
-                && session.gamepad.family().is_some()
-                && session.gamepad != protocol::GamepadMode::DualSense
-            {
-                let _ = self.logger.log_warning(
-                    "Controller model substituted",
-                    "The macOS USB/IP provider supports only DualSense emulation",
-                    "The host selects DualSense emulation for this connection",
+            if stream_settings.controller {
+                session.mac_gamepad = input::macusbip::for_launch(
+                    session.gamepad,
+                    settings.value.option("gamepad").and_then(|v| v.as_str()),
+                    &self.logger,
                 );
             }
             session.disabled_desktop_inputs =

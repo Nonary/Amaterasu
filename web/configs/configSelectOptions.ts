@@ -8,6 +8,15 @@ export const windowsGamepadModels = [
   'vhf_switch',
 ];
 
+export const macosGamepadModels = [
+  'xone',
+  'usbip_xbox_series',
+  'ds4',
+  'ds5',
+  'switch',
+  'usbip_steam',
+];
+
 export type ConfigSelectOption = { label: string; value: string | number; disabled?: boolean };
 
 export type ConfigSelectOptionsContext = {
@@ -177,6 +186,7 @@ export function getConfigSelectOptions(
       const prioritizedByPlatform: Record<string, string[]> = {
         freebsd: ['switch', 'xone'],
         linux: ['xone', 'ds4', 'ds5', 'switch'],
+        macos: macosGamepadModels,
         windows: windowsGamepadModels,
       };
       const fallbackOrder = ['x360', 'ds5', 'ds4'];
@@ -192,7 +202,7 @@ export function getConfigSelectOptions(
         seen.add(value);
       };
 
-      const platformOrder = prioritizedByPlatform[platform] ?? fallbackOrder;
+      const platformOrder = prioritizedByPlatform[platform === 'darwin' ? 'macos' : platform] ?? fallbackOrder;
       platformOrder.forEach(addOption);
       if (typeof ctx.currentValue === 'string' && ctx.currentValue !== 'auto') {
         addOption(ctx.currentValue);

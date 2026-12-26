@@ -1,4 +1,4 @@
-import { windowsGamepadModels } from './configSelectOptions.ts';
+import { macosGamepadModels, windowsGamepadModels } from './configSelectOptions.ts';
 import {
   advancedEncoderGroups,
   extendedDefaults,
@@ -270,11 +270,9 @@ export function captureOptionsForPlatform(platform: string): SettingsOption[] {
 
 const gamepadOptions = [
   option('auto', '_common.auto'),
-  option('xone', 'config.gamepad_xone'),
-  option('ds4', 'config.gamepad_ds4'),
-  option('ds5', 'config.gamepad_ds5'),
-  option('switch', 'config.gamepad_switch'),
-  ...windowsGamepadModels.map((value) => option(value, `config.gamepad_${value}`)),
+  ...[...macosGamepadModels, ...windowsGamepadModels].map((value) =>
+    option(value, `config.gamepad_${value}`),
+  ),
 ];
 
 export function gamepadOptionsForPlatform(platform: string): SettingsOption[] {
@@ -283,7 +281,9 @@ export function gamepadOptionsForPlatform(platform: string): SettingsOption[] {
     ? new Set(['auto', ...windowsGamepadModels])
     : normalized.includes('linux')
       ? new Set(['auto', 'xone', 'ds4', 'ds5', 'switch'])
-      : new Set(['auto']);
+      : matchesPlatform({ platform: 'macos' }, platform)
+        ? new Set(['auto', ...macosGamepadModels])
+        : new Set(['auto']);
   return gamepadOptions.filter((candidate) => supportedValues.has(candidate.value));
 }
 
@@ -867,7 +867,7 @@ export const settingsCategories: SettingsCategory[] = [
             { platform: 'windows', restartRequired: true },
           ),
           boolean('controller'),
-          select('gamepad', gamepadOptions, { platform: ['windows', 'linux'] }),
+          select('gamepad', gamepadOptions, { platform: ['windows', 'linux', 'macos'] }),
           boolean('proton_dualsense_compatibility', { platform: 'linux' }),
           number('dualsense_haptics_gain', {
             min: 0,

@@ -1,5 +1,9 @@
 # USB forwarding to a Mac host
 
+For ordinary gamepad input use [controller translation](macos.md#controller-setup).
+The host creates a virtual USB device locally from the stream's controller
+events. It needs no physical device export or USB/IP daemon on the viewer.
+
 Physical USB forwarding is off by default. To allow one device model, set
 `AMATERASU_USBIP_DEVICE=054c:0ce6` in the host process environment before
 launch. Replace the example with the device's two four-digit hexadecimal
@@ -33,7 +37,7 @@ and USB/IP.
 
 Install the [SDK CoreAudio output driver](../sdk/modules/host/input-devices/macos/hal/README.md)
 once on the Mac alongside the signed MacUSBIP receiver. The host creates
-a **DualSense Wireless Controller** playback output for each connected pad
+a **DualSense Wireless Controller** playback output for each virtual DualSense
 that negotiates waveform haptics. Games can target this four-channel output
 directly. The SDK discards the front pair and sends the rear pair through
 a session-local USB/IP audio device to the client's feedback channel.

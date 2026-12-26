@@ -2091,11 +2091,12 @@ fn open_input(
         // Keep the device inside both live grant checks, including after hook
         // transformations. Revocation retires the layer and its USB/IP devices.
         #[cfg(target_os = "macos")]
-        let provider = vibeshine_input_devices::usbip::with_macusbip_source(
+        let provider = vibeshine_input_devices::usbip::with_macusbip_profile(
             provider,
             context.logger().clone(),
             haptics_pcm,
             hooks.controller_pcm.as_deref(),
+            hooks.client.as_ref().and_then(|session| session.mac_gamepad),
         );
         let (apply, feedback) = hooks.input(
             &context,

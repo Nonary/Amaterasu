@@ -1,4 +1,6 @@
 pub(crate) mod direct;
+#[cfg(any(target_os = "macos", test))]
+pub(super) mod macusbip;
 #[cfg(any(windows, test))]
 pub(super) mod vhf;
 #[cfg(windows)]
