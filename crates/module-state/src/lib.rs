@@ -4,6 +4,7 @@ mod database;
 pub mod interfaces;
 pub mod logging;
 mod module;
+pub mod permissions;
 pub mod protected;
 #[cfg(target_os = "linux")]
 pub mod session_config;

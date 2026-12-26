@@ -482,6 +482,11 @@ fn receiver_service(db: &Database, disposable: bool) -> Service {
 #[ignore = "requires a Moonlight Common C receiver and FFmpeg"]
 fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
     use std::process::Command;
+    // Opt-in loopback qualification of the real host recorder. Run this
+    // fixture alone because the SDK installs one collector per process.
+    if let Some(dir) = std::env::var_os("VIBESHINE_TEST_VIDEO_TRACE_DIR") {
+        crate::logging::diagnostics::Diagnostics::start(std::path::Path::new(&dir)).unwrap();
+    }
     let db = Database::new();
     // Only the opt-in private Windows desktop checks injected events. The
     // ordinary video test never grants any local device access.

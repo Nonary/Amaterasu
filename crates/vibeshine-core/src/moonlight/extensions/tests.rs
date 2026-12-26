@@ -10,6 +10,7 @@ use std::{
     sync::{Mutex, mpsc},
     time::Duration,
 };
+use vibeshine_sdk::session::desktop::{Conflict, Provider as DesktopProvider, Resource};
 use vibeshine_sdk::{
     audio::{AudioPacket, AudioStream},
     lifecycle::ProviderScope,
@@ -34,8 +35,6 @@ fn config() -> Config {
         haptics_pcm: true,
         capture_timing: false,
         hdr_requested: false,
-        #[cfg(target_os = "linux")]
-        rtx_hdr: None,
         video: Default::default(),
         pyrowave: None,
     }
@@ -1006,4 +1005,280 @@ fn apollo_actions_are_scoped_to_connected_generations() {
     expect("disconnected", "PAUSING\nPAUSING\n");
     expect("state", "PAUSING\nRESUMING\nready\n");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replacement_owns_controller_lifetime_inside_live_grants() {
+    use crate::client::access::{CONTROLLER, Grants, VIEW};
+    use crate::moonlight::tests::reserve_desktop_with;
+
+    struct Replacement(mpsc::Sender<u8>);
+    impl StreamHooks for Replacement {
+        fn input(
+            &self,
+            _: &StreamInfo,
+            _: &ProviderContext,
+            input: &mut InputHooks,
+            feedback: &mut FeedbackHooks,
+        ) {
+            let writes = self.0.clone();
+            input.push(move |event, _, decision| {
+                writes.send(event.controller_slot().unwrap()).unwrap();
+                decision.fulfill(Ok(()))
+            });
+            feedback.push(|(), _, decision| {
+                decision.fulfill(Ok(vec![GamepadFeedback {
+                    pad: 0,
+                    effect: GamepadEffect::Lightbar([1, 2, 3]),
+                }]))
+            });
+        }
+    }
+
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (tx, rx) = mpsc::channel();
+    let order = Arc::default();
+    let mut pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_stream_hooks(Native(Arc::clone(&order), "filter"));
+    assert!(pairing.windows_provider_owners().is_empty());
+    pairing
+        .register_windows_providers(
+            "player",
+            [DesktopProvider::Gamepads {
+                hooks: Arc::new(Replacement(tx)),
+                game_environment: &[("TEST_CONTROLLER", "1")],
+            }],
+        )
+        .unwrap();
+    // Neither a checked competitor nor an older embedder can redirect input.
+    let other = || Native(Arc::clone(&order), "other");
+    let conflict = pairing
+        .register_windows_providers(
+            "second",
+            [DesktopProvider::Gamepads {
+                hooks: Arc::new(other()),
+                game_environment: &[],
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(
+        conflict.downcast_ref::<Conflict>(),
+        Some(&Conflict {
+            resource: Resource::Gamepads,
+            selected: "player",
+            requested: "second",
+        })
+    );
+    let pairing = pairing.with_windows_gamepad_hooks(other(), &[]);
+    assert_eq!(
+        pairing.windows_provider_owners()[&Resource::Gamepads],
+        "player"
+    );
+    assert!(pairing.extensions.gamepad_environment(None).is_empty());
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop_with(&sessions, &pairing, &[("gcpersist", "1")])
+        .unwrap_or_else(|_| panic!("desktop launch refused"))
+        .sent();
+    let session = {
+        let guard = sessions.lock();
+        let launch = guard.as_ref().unwrap();
+        assert!(launch.player_one(true, None).is_none());
+        launch.extension.clone().unwrap()
+    };
+    session.connected.store(true, Ordering::Release);
+    let (mut bindings, _watch) = bind(&pairing.extensions, None);
+    bindings.client = Some(session.clone());
+    let scope = ProviderScope::new(Logger::stderr("test"));
+    let (input, feedback) = bindings.input(
+        &scope.context(),
+        #[cfg(windows)]
+        None,
+    );
+    scope.started();
+    let mut provider = feedback.wrap(input.wrap(Device(None)));
+    for (grants, allowed) in [
+        (VIEW | CONTROLLER, true),
+        (VIEW, false),
+        (VIEW | CONTROLLER, true),
+    ] {
+        session.update(Grants(grants));
+        let settings = pairing.extensions.gamepad_environment(Some(&session));
+        assert_eq!(
+            settings.first().copied(),
+            allowed.then_some(("TEST_CONTROLLER", "1"))
+        );
+        let mut decision = Decision::default();
+        provider
+            .apply(InputEvent::GamepadArrival { pad: 0 }, &mut decision)
+            .unwrap();
+        assert_eq!(rx.try_recv().ok(), allowed.then_some(0));
+        let messages = provider.poll_feedback(&mut Decision::default()).unwrap();
+        assert_eq!(messages.len(), usize::from(allowed));
+    }
+    assert_eq!(*order.lock().unwrap(), ["filter"; 3]);
+}
+
+#[test]
+fn desktop_registration_conflict_preserves_original_even_without_diagnostics() {
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let mut pairing = Arc::into_inner(pairing).unwrap();
+    let (sink, warnings) = mpsc::channel();
+    pairing.protocol.logger = Logger::with_diagnostics(move |record| {
+        if let vibeshine_sdk::logging::Diagnostic::Warning(w) = record {
+            sink.send(w.reason.clone()).unwrap();
+        }
+        Err(std::io::Error::other("unavailable"))
+    });
+    let native = || Native(Arc::default(), "backend");
+    let pads = || DesktopProvider::Gamepads {
+        hooks: Arc::new(native()),
+        game_environment: &[],
+    };
+    for (owner, group) in [("bad id", vec![pads()]), ("player", vec![pads(), pads()])] {
+        assert!(pairing.register_windows_providers(owner, group).is_err());
+        assert!(pairing.windows_provider_owners().is_empty());
+        assert!(!pairing.extensions.replaces_gamepads());
+    }
+    let mut pairing = pairing.with_windows_gamepad_hooks(native(), &[("A", "1")]);
+    assert!(
+        pairing
+            .register_windows_providers("second", [pads()])
+            .is_err()
+    );
+    assert_eq!(pairing.extensions.gamepad_environment, [("A", "1")]);
+    // Legacy-to-legacy keeps its historic behavior and reports the overlap.
+    let pairing = pairing.with_windows_gamepad_hooks(native(), &[("B", "2")]);
+    assert_eq!(pairing.extensions.gamepad_environment, [("B", "2")]);
+    let warnings: Vec<_> = warnings.try_iter().collect();
+    assert_eq!(warnings.len(), 4);
+    assert!(warnings[2].contains("gamepads") && warnings[2].contains("second"));
+    assert!(warnings[3].contains("gamepads"));
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_desktop_owns_the_entire_group_and_binds_once_per_connection() {
+    use crate::client::stream::Session;
+    use std::sync::atomic::AtomicBool;
+    use vibeshine_sdk::{application::windows::ClientDesktop, client::Signal};
+
+    let calls = Arc::new(AtomicU64::new(0));
+    let factory: ClientDesktopFactory = {
+        let calls = calls.clone();
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            ClientDesktop {
+                worker: Arc::new(|_, _| panic!("registration cannot start a worker")),
+                preparation: Arc::new(Native(Arc::default(), "prep")),
+                gamepads: Arc::new(Native(Arc::default(), "pads")),
+                limiter: Arc::new(|_, _, _, _| panic!("no running game")),
+            }
+        })
+    };
+    let launch = DesktopLaunch {
+        handles: |_| false,
+        launch: |_, _, _, _| panic!("no command"),
+    };
+    let managed = || DesktopProvider::Managed {
+        launch,
+        desktops: factory.clone(),
+    };
+    let limiter = || DesktopProvider::JobLimiter(Arc::new(|_, _, _, _| panic!("no job")));
+    // Old factories also need an exclusive launch policy, in either order.
+    let (_legacy_db, legacy) = crate::tests::moonlight_pairing_fixture();
+    let mut legacy = Arc::into_inner(legacy)
+        .unwrap()
+        .with_windows_client_desktops(factory.clone());
+    assert!(
+        legacy
+            .register_windows_providers("unrelated", [DesktopProvider::DesktopLaunch(launch)])
+            .is_err()
+    );
+    let legacy = legacy.with_windows_desktop_launch(launch);
+    assert!(legacy.extensions.desktop_launch.is_some() && legacy.extensions.desktops.is_some());
+    let (_mixed_db, mixed) = crate::tests::moonlight_pairing_fixture();
+    let mut mixed = Arc::into_inner(mixed).unwrap();
+    mixed
+        .register_windows_providers("unrelated", [DesktopProvider::DesktopLaunch(launch)])
+        .unwrap();
+    let mixed = mixed.with_windows_client_desktops(factory.clone());
+    assert!(mixed.extensions.desktops.is_none());
+    assert_eq!(mixed.windows_provider_owners().len(), 1);
+
+    let (_first_db, first) = crate::tests::moonlight_pairing_fixture();
+    let mut first = Arc::into_inner(first).unwrap();
+    first
+        .register_windows_providers("limiter", [limiter()])
+        .unwrap();
+    let err = first
+        .register_windows_providers("managed", [managed()])
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<Conflict>().unwrap().resource,
+        Resource::JobLimiter
+    );
+    assert_eq!(first.windows_provider_owners().len(), 1);
+    assert!(first.extensions.desktop_launch.is_none());
+    assert!(first.extensions.desktops.is_none());
+    assert!(!first.extensions.replaces_gamepads());
+    first
+        .register_windows_providers("launcher", [DesktopProvider::DesktopLaunch(launch)])
+        .unwrap();
+
+    let (_second_db, second) = crate::tests::moonlight_pairing_fixture();
+    let mut second = Arc::into_inner(second).unwrap();
+    second
+        .register_windows_providers("managed", [managed()])
+        .unwrap();
+    assert!(
+        second
+            .register_windows_providers("limiter", [limiter()])
+            .is_err()
+    );
+    for resource in Resource::MANAGED {
+        assert_eq!(second.windows_provider_owners()[resource], "managed");
+    }
+    let pairing = Arc::new(second);
+    let unbound = pairing.extensions.for_connection(&pairing, None, true);
+    assert!(unbound.gamepads.is_some() && unbound.worker.is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let seat = |cert: &[u8]| {
+        pairing.host.trust(cert, None).unwrap();
+        let client = pairing.client(Some(cert), Signal::Ordinary).unwrap();
+        Arc::new(Session::new(client, Arc::new(AtomicBool::new(false))))
+    };
+    let a = seat(b"desktop-a");
+    let b = seat(b"desktop-b");
+    let open = |session| {
+        pairing
+            .extensions
+            .for_connection(&pairing, Some(session), true)
+    };
+    let first = open(&a);
+    let resumed = open(&a);
+    let other = open(&b);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let desktop = a.desktop.get().unwrap();
+    assert!(Arc::ptr_eq(first.worker.as_ref().unwrap(), &desktop.worker));
+    assert!(Arc::ptr_eq(
+        first.job_limiter.as_ref().unwrap(),
+        &desktop.limiter
+    ));
+    assert!(Arc::ptr_eq(
+        resumed.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
+    assert!(Arc::ptr_eq(
+        first.native.last().unwrap(),
+        &desktop.preparation
+    ));
+    assert!(!Arc::ptr_eq(
+        other.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
+    assert!(!Arc::ptr_eq(
+        unbound.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
 }

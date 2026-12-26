@@ -65,6 +65,10 @@ impl Request {
         self.headers.get(key).map(String::as_str).unwrap_or("")
     }
     pub fn json(&self) -> Result<Value, Fault> {
+        self.json_as()
+    }
+    // Deserialize strict request types directly so duplicate fields are rejected.
+    pub fn json_as<T: serde::de::DeserializeOwned>(&self) -> Result<T, Fault> {
         if !self
             .header("content-type")
             .split(';')

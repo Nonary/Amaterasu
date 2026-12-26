@@ -59,6 +59,8 @@ pub(crate) struct Session {
     frame: Option<FrameObserver>,
     pub(crate) video: std::sync::OnceLock<sdk::LiveVideo>,
     pub(crate) client: Client,
+    #[cfg(windows)]
+    pub(crate) desktop: std::sync::OnceLock<vibeshine_sdk::application::windows::ClientDesktop>,
     pub(crate) plan: Option<Plan>,
     // Viewers borrow their exact source. Only the host can retain the
     // application or publish its display to another connection.
@@ -101,6 +103,8 @@ impl Session {
     ) -> Self {
         let grants = client.profile.policy.grants();
         Self {
+            #[cfg(windows)]
+            desktop: Default::default(),
             channels: Default::default(),
             play_nonce,
             observe_stream: false,

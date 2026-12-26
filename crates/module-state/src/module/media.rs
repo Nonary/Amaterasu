@@ -1,4 +1,5 @@
 //! Worker-scoped outbound sockets. Retirement revokes only this worker's handles.
+use crate::permissions::Activation;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::{self, AddressFamily, SocketFlags, SocketType, sockopt},
@@ -23,6 +24,7 @@ const SLICE: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
 struct State {
+    activation: Option<Activation>,
     stopped: AtomicBool,
     sockets: Mutex<Vec<Socket>>,
 }
@@ -59,7 +61,12 @@ impl Revocation {
 }
 impl State {
     fn check(&self) -> io::Result<()> {
-        if self.stopped.load(Ordering::Acquire) {
+        if self.stopped.load(Ordering::Acquire)
+            || self
+                .activation
+                .as_ref()
+                .is_some_and(|grant| !grant.active())
+        {
             Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 "worker media retired",
@@ -108,8 +115,14 @@ pub(super) struct WorkerNetwork {
     state: Arc<State>,
 }
 impl WorkerNetwork {
-    pub(super) fn new(network: PluginNetwork) -> (Self, Revocation) {
-        let state = Arc::new(State::default());
+    pub(super) fn new(
+        network: PluginNetwork,
+        activation: Option<Activation>,
+    ) -> (Self, Revocation) {
+        let state = Arc::new(State {
+            activation,
+            ..State::default()
+        });
         (
             Self {
                 network,
@@ -151,7 +164,7 @@ impl WorkerNetwork {
         socket.set_write_timeout(Some(TIMEOUT))?;
         let socket = Arc::new(socket);
         self.state.register(Socket::Tcp(Arc::downgrade(&socket)))?;
-        Ok(Box::new(Tcp(socket)))
+        Ok(Box::new(Tcp(socket, self.state.clone())))
     }
     fn udp(&self, peer: SocketAddr) -> io::Result<Box<dyn UdpConnection>> {
         self.state.check()?;
@@ -167,7 +180,11 @@ impl WorkerNetwork {
         let local = socket.local_addr()?;
         let socket = Arc::new(socket);
         self.state.register(Socket::Udp(Arc::downgrade(&socket)))?;
-        Ok(Box::new(Udp { socket, local }))
+        Ok(Box::new(Udp {
+            socket,
+            local,
+            state: self.state.clone(),
+        }))
     }
 }
 impl Network for WorkerNetwork {
@@ -195,21 +212,25 @@ impl Network for WorkerNetwork {
         self.network.serve_rtsp(bind, purpose)
     }
 }
-struct Tcp(Arc<TcpStream>);
+struct Tcp(Arc<TcpStream>, Arc<State>);
 impl Read for Tcp {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        self.1.check()?;
         (&*self.0).read(b)
     }
 }
 impl Write for Tcp {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.1.check()?;
         (&*self.0).write(b)
     }
     fn flush(&mut self) -> io::Result<()> {
+        self.1.check()?;
         (&*self.0).flush()
     }
 }
 struct Udp {
+    state: Arc<State>,
     socket: Arc<UdpSocket>,
     local: SocketAddr,
 }
@@ -218,9 +239,11 @@ impl UdpConnection for Udp {
         self.local
     }
     fn send(&self, bytes: &[u8]) -> io::Result<usize> {
+        self.state.check()?;
         self.socket.send(bytes)
     }
     fn recv(&self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.state.check()?;
         self.socket.recv(bytes)
     }
 }
@@ -242,7 +265,7 @@ mod tests {
         if grant {
             grants.allow_tcp_connect(peer);
         }
-        WorkerNetwork::new(host.plugin_network("worker", grants))
+        WorkerNetwork::new(host.plugin_network("worker", grants), None)
     }
 
     #[test]
@@ -263,8 +286,9 @@ mod tests {
         let mut worker =
             super::super::WorkerProcess::test_child(Command::new("/bin/true").spawn().unwrap());
         let (ipc, _worker_ipc) = UnixStream::pair().unwrap();
-        worker.media_revocation = Some(revoke);
-        worker.channels.push(("media", ipc, writer));
+        let owner = worker.owner.as_mut().unwrap();
+        owner.media_revocation = Some(revoke);
+        owner.channels.push(("media", ipc, writer));
         assert!(
             result.recv_timeout(Duration::from_millis(150)).is_err(),
             "write must be blocked before retirement"
@@ -343,5 +367,9 @@ mod tests {
         let mut bytes = [0; 12];
         receiver.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"acknowledged");
+        assert_eq!(
+            socket.write(b"late").unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
     }
 }

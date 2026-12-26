@@ -2,6 +2,7 @@
 //! after all mandatory layers have been reserved. A worker controls neither
 //! its grant set nor its caller identity.
 use super::{Access, Backend, Grant, Routes, SessionInterfaces, WorkerMedia};
+use crate::permissions::{Activation, Deployment};
 use crate::{Error, PluginSettings, VerifiedModule, module::linux::Resources};
 use std::sync::{Arc, OnceLock, Weak};
 use vibeshine::stream_layers::{LayerError, ServiceLayer};
@@ -52,10 +53,17 @@ impl SessionInterfaces {
         module: &VerifiedModule,
         media: &'a WorkerMedia,
         access: &WorkerAccess,
+        role: String,
     ) -> Result<Resources<'a>, Error> {
         validate(&access.grants)?;
-        let mut resources = self.resources(module, media);
-        if access.private_state {
+        let activation = Deployment::new(role, self.account)
+            .services(&access.grants)
+            .media(media)
+            .channel("state", access.private_state && self.settings.is_some())
+            .channel("settings", self.settings.is_some())
+            .authorize(module, self.settings.as_ref().map(PluginSettings::database))?;
+        let mut resources = self.resources(module, media, activation.clone());
+        if access.private_state && activation.as_ref().is_none_or(|a| a.allows_worker("state")) {
             let db = self
                 .settings
                 .as_ref()
@@ -63,14 +71,25 @@ impl SessionInterfaces {
                 .ok_or("A private state grant requires a session database")?;
             resources.state = Some(Arc::new(db.worker_store(module)));
         }
-        if !access.grants.is_empty() {
-            resources.services = Some(self.dependencies(module.owner(), &access.grants));
+        if access
+            .grants
+            .iter()
+            .any(|g| activation.as_ref().is_none_or(|a| a.allows_service(g)))
+        {
+            resources.services =
+                Some(self.dependencies(module.owner(), &access.grants, activation));
         }
         Ok(resources)
     }
 
-    fn dependencies(&self, owner: &str, grants: &[Grant]) -> Arc<dyn Services> {
+    fn dependencies(
+        &self,
+        owner: &str,
+        grants: &[Grant],
+        activation: Option<Activation>,
+    ) -> Arc<dyn Services> {
         Arc::new(Dependencies {
+            activation,
             published: Arc::downgrade(&self.published),
             caller: owner.into(),
             grants: grants.to_vec(),
@@ -96,7 +115,7 @@ impl SessionInterfaces {
         validate(grants)?;
         self.check_registration(interface, major)?;
         let owner = format!("builtin:{owner}");
-        let services = self.dependencies(&owner, grants);
+        let services = self.dependencies(&owner, grants, None);
         let logger = crate::diagnostic_logger(&owner);
         let layer =
             InterfaceLayer::start_with_context(&logger, move |context| init(context, services))?;
@@ -151,6 +170,7 @@ impl InterfaceLayer {
 }
 
 struct Dependencies {
+    activation: Option<Activation>,
     published: Weak<OnceLock<Arc<Routes>>>,
     caller: String,
     grants: Vec<Grant>,
@@ -167,6 +187,7 @@ impl Dependencies {
             .and_then(|p| p.get().cloned())
             .ok_or(InterfaceError::Unavailable)?;
         call(Access {
+            activation: self.activation.as_ref(),
             request_deadline: None,
             routes: &routes,
             caller: &self.caller,

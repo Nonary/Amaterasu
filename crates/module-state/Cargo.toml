@@ -67,3 +67,7 @@ harness = false
 [[test]]
 name = "lifecycle_workers"
 harness = false
+
+[[test]]
+name = "permissions"
+harness = false

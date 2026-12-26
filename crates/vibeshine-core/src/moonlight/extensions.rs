@@ -18,6 +18,8 @@ use vibeshine_sdk::{
     stream::{CaptureHooks, FeedbackHooks, InputHooks},
 };
 
+#[cfg(any(windows, test))]
+mod desktop;
 mod events;
 #[cfg(target_os = "linux")]
 mod graph;
@@ -26,9 +28,25 @@ pub(super) use events::Watch;
 #[cfg(target_os = "linux")]
 pub use graph::SessionPlugins;
 
+#[cfg(windows)]
+pub(super) use vibeshine_sdk::application::windows::{
+    ClientDesktopFactory, DesktopLaunch, DesktopWorker, JobLimiter,
+};
+
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    #[cfg(windows)]
+    pub(super) job_limiter: Option<JobLimiter>,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
+    gamepads: Option<Arc<dyn StreamHooks>>,
+    #[cfg(any(windows, test))]
+    gamepad_environment: &'static [(&'static str, &'static str)],
+    #[cfg(windows)]
+    pub(super) desktop_launch: Option<DesktopLaunch>,
+    #[cfg(windows)]
+    pub(super) desktops: Option<ClientDesktopFactory>,
+    #[cfg(windows)]
+    pub(super) worker: Option<DesktopWorker>,
     listeners: Listeners,
 }
 
@@ -42,6 +60,27 @@ impl Pairing {
 }
 
 impl Extensions {
+    #[cfg(any(windows, test))]
+    pub(super) fn replaces_gamepads(&self) -> bool {
+        #[cfg(windows)]
+        if self.desktops.is_some() {
+            return true;
+        }
+        self.gamepads.is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn gamepad_environment(
+        &self,
+        session: Option<&crate::client::stream::Session>,
+    ) -> &'static [(&'static str, &'static str)] {
+        if session.is_some_and(|s| s.controller_allowed()) {
+            self.gamepad_environment
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn for_connection(
         &self,
         pairing: &Arc<Pairing>,
@@ -56,6 +95,16 @@ impl Extensions {
             scoped.listeners.monitor = None;
         }
         if let Some(session) = session {
+            #[cfg(windows)]
+            if let Some(factory) = &self.desktops {
+                let desktop = session
+                    .desktop
+                    .get_or_init(|| factory(&session.client.uuid(), &session.client.name));
+                scoped.worker = Some(desktop.worker.clone());
+                scoped.job_limiter = Some(desktop.limiter.clone());
+                scoped.gamepads = Some(desktop.gamepads.clone());
+                Arc::make_mut(&mut scoped.native).push(desktop.preparation.clone());
+            }
             if pairing.protocol.has_controls() {
                 pairing.protocol.actions.prepare(pairing);
             }
@@ -79,7 +128,7 @@ impl Extensions {
         retained: Option<u64>,
         deadline: Instant,
     ) -> (Bindings, Watch) {
-        if self.native.is_empty() && !self.listeners.needs_watch() {
+        if self.native.is_empty() && self.gamepads.is_none() && !self.listeners.needs_watch() {
             return Default::default();
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -114,6 +163,7 @@ impl Extensions {
         let bound = Bound {
             info,
             native: self.native.clone(),
+            gamepads: self.gamepads.clone(),
             listeners: self.listeners.clone(),
             plan,
         };
@@ -139,6 +189,7 @@ struct Bound {
     listeners: Listeners,
     info: StreamInfo,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
+    gamepads: Option<Arc<dyn StreamHooks>>,
     plan: StreamPlan,
 }
 
@@ -301,10 +352,9 @@ impl Bindings {
             if client.supports_pointer(crate::client::access::MOUSE) {
                 client.pointers.attach(&client, context);
             }
+            let enabled = client.controller_enabled;
             #[cfg(windows)]
-            // Plain Moonlight clients use this provider too. The inner
-            // permission hook checks current grants before any device I/O.
-            let gamepad = client.controller_enabled.then_some(client.windows_gamepad);
+            let mode = client.windows_gamepad;
             crate::client::input::protect_input(
                 &mut input,
                 &mut feedback,
@@ -317,9 +367,41 @@ impl Bindings {
                 },
                 context.logger().clone(),
             );
-            #[cfg(windows)]
-            if let Some(mode) = gamepad {
-                super::input::vhf::install(context, mode, player_one, &mut input, &mut feedback);
+            // Both backends run inside the translated-event permission
+            // check. Keep a failed replacement closed to the default route.
+            if enabled {
+                if let Some(bound) = &self.bound
+                    && let Some(factory) = &bound.gamepads
+                {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        let mut apply = InputHooks::default();
+                        let mut poll = FeedbackHooks::default();
+                        factory.input(&bound.info, context, &mut apply, &mut poll);
+                        (apply, poll)
+                    }));
+                    match result {
+                        Ok((apply, poll)) => {
+                            input.append(apply);
+                            feedback.append(poll);
+                        }
+                        Err(_) => {
+                            let _ = context.logger().log_warning(
+                                "Controller provider could not start",
+                                "The selected controller factory panicked",
+                                "Controller input is unavailable on this worker. Desktop input continues",
+                            );
+                        }
+                    }
+                } else {
+                    #[cfg(windows)]
+                    super::input::vhf::install(
+                        context,
+                        mode,
+                        player_one,
+                        &mut input,
+                        &mut feedback,
+                    );
+                }
             }
         }
         (input, feedback)

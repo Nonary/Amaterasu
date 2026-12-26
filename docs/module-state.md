@@ -6,7 +6,7 @@ A new signed release under the same key and ID sees the same records. Two module
 
 ## Write a worker
 
-Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/state_worker.rs)
+Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/state_worker.rs)
 
 ```rust
 use vibeshine_sdk::state::{JsonState, StateError, worker::WorkerState};
@@ -28,11 +28,11 @@ The host's application catalog is separate from worker state. Core stores ordere
 
 A serving worker uses stdio for its primary interface. On a configured Linux provider or layer, `"access": {"private_state": true}` grants its own ordinary store through `vibeshine_sdk::state::worker::private()?`. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
 
-Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs)
+Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_hooks.rs)
 
 ## Publish plugin settings
 
-The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/main/host/tools/settings-vue/README.md)
+The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/tools/settings-vue/README.md)
 
 Use `Schema::from_fields` for a simple form in declaration order. The [controller example](session-hooks.md) reads edited values on the next launch or resume. A custom declaration supplies typed fields, bounds, defaults, and a component tree of groups, text, and field bindings. The console renders these through its own Vue components. Use the protected state SDK for credentials. A settings registration and edits survive worker and console restart when their host commands use the same SQLite database. The signed publisher and module ID determine the scope, and `purge` removes that scope's settings along with its ordinary records.
 
@@ -88,6 +88,72 @@ openssl pkeyutl -sign -rawin -inkey publisher.key -in signing-input.bin -out wor
 ```
 
 Use the packaged artifact as the executable path in interface and capture observer configurations as well. The host verifies the complete artifact before reading the manifest and starts the original executable bytes in the sandbox. Existing executable-only signatures still work. The manifest supports up to 32 dependencies and 16 KiB of JSON. The host records requirements before launch, replacing old claims even when the new worker declares no drivers. Missing required drivers appear in the **Plugins** page when the worker and console use the same SQLite database. [Driver IDs, installation hints, and host configuration](linux-vkms.md#declare-a-plugin-dependency)
+
+### Approve a signed worker
+
+Use a v2 manifest when a package needs explicit operator review. The [SDK request](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/privileges.rs) declares the minimum operations for launch plus any optional features. The level defaults to `user`. This example permits the launch counter to use its existing private store. Settings remain optional.
+
+```json
+{
+  "version": 2,
+  "drivers": [],
+  "privileges": {
+    "level": "user",
+    "required": [{"interface":"vibeshine.worker","major":1,"operation":"state"}],
+    "optional": [{"interface":"vibeshine.worker","major":1,"operation":"settings"}]
+  }
+}
+```
+
+Package and sign the complete artifact. Use the service's private database and the same non-root account used for standalone execution. Inspection verifies the publisher, ID, signature and bytes without opening state. Review records a request without starting the executable.
+
+```sh
+"$broker" package-worker "$worker" permissions.json ./counter-v2.worker
+"$broker" signing-input example.counter counter-v2.worker > signing-input.bin
+openssl pkeyutl -sign -rawin -inkey publisher.key -in signing-input.bin -out counter-v2.sig
+"$broker" inspect-worker example.counter publisher.pub.pem counter-v2.sig counter-v2.worker
+"$broker" review-worker pairing.sqlite example.counter publisher.pub.pem counter-v2.sig counter-v2.worker > review.json
+```
+
+Open **Plugins → Permissions** as a signed-in operator. Verify the publisher fingerprint, package digest, account, role, resources and requested operations. Select optional operations individually. Approval applies at the next worker launch. Reload a persistent graph at a safe boundary. If a worker supplies the primary protocol, review it before selecting it as the only protocol.
+
+| Requested authority | Operator action |
+| --- | --- |
+| User | Approve in the console or locally. Every requested operation also needs a matching host resource or service grant. |
+| Admin | Approve locally on the host. The worker stays in the non-root sandbox and can only use approved broker operations. The console can deny or revoke. |
+| Root | Unsupported by the isolated launcher. The worker stays inactive. This mechanism never promotes linked native plugins or installs privileged helpers. |
+
+For a local decision, inspect the review first. This example approves only required operations. The local CLI trusts the account with write access to the private host database. Never feed it a decision file from the publisher.
+
+```sh
+"$broker" list-permissions pairing.sqlite
+jq '{owner,artifact,scope,revision,action:"approve",optional:[]}' review.json > decision.json
+"$broker" decide-permissions pairing.sqlite decision.json > approved.json
+"$broker" run pairing.sqlite example.counter publisher.pub.pem counter-v2.sig counter-v2.worker
+jq '{owner,artifact,scope,revision,action:"revoke",optional:[]}' approved.json > revoke.json
+"$broker" decide-permissions pairing.sqlite revoke.json
+```
+
+Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. Revoke first to change the optional set of an approved worker. A stale decision is rejected. A review is specific to one private database, publisher, module, artifact, platform, role, account and configured resource set. A changed signed package requires review again. Plain and v1 workers keep their configured grants. Once an owner has received v2 approval in this deployment, the host refuses a legacy downgrade for that owner.
+
+### Granted resources and revocation
+
+`vibeshine.worker` major 1 is reserved for host channels. A manifest cannot create a resource the deployment did not configure.
+
+| Operation | Additional condition |
+| --- | --- |
+| `state` | Private state for the signed identity. Providers and layers also need `access.private_state`. |
+| `settings` | Host settings registration for this worker. |
+| `protected` | Must be required on an Admin package. Use `review-protected` and `run-protected` with the separately provisioned protected store. |
+| `network` | Only the UDP and TCP peers in this deployment. |
+| `encoder` | The configured encoder device and libraries. A signed video encoder must require this operation to receive frames. |
+| `observe` | A capture observer must require this operation. It receives capture metadata only. |
+
+For [interface sessions](plugin-interfaces.md#run-a-general-interface-session), name each outbound service by interface, major version and operation. Review the whole configuration with `"$broker" review-interfaces pairing.sqlite session.json`. This command returns an array. Choose the exact record before preparing a decision. A live encoder or observer also registers its request on the first attempted open.
+
+Revocation closes the local in-memory gate as part of the decision. A worker in another process observes the durable revision through a background check every 100 ms with an 80 ms SQLite busy timeout. A failed check retires that activation. The worker owner stops the exact child and closes broker channels. A process-exit claim stays reserved until the reaper confirms exit. The displayed decision describes authorization. It does not certify completed cleanup or undo work already performed. Reapproval cannot revive an older handle.
+
+Operators can use authenticated `GET /api/plugins/permissions` and `PUT /api/plugins/permissions` with the existing console session and CSRF protection. Bearer tokens cannot administer permissions. Use `EffectiveGrants::from_env()` from the worker SDK for startup discovery. The host checks actual access independently.
 
 ## Isolation boundary
 

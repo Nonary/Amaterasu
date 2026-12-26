@@ -116,9 +116,17 @@ impl SignedEncoderProvider {
             let (media, media_endpoint) = UnixStream::pair()?;
             let input = OwnedFd::from(endpoint.try_clone()?);
             let output = OwnedFd::from(endpoint);
+            let activation =
+                crate::permissions::Deployment::new("video encoder", self.interfaces.account)
+                    .media(&self.media)
+                    .channel("settings", db.is_some())
+                    .requiring("encoder")
+                    .authorize(module.module(), db)?;
             let resources = linux::Resources {
                 encoder_channel: Some(&media_endpoint),
-                ..self.interfaces.resources(module.module(), &self.media)
+                ..self
+                    .interfaces
+                    .resources(module.module(), &self.media, activation)
             };
             let mut connection = Connection {
                 control: TimedStream::new(control, deadline)?,
@@ -245,6 +253,12 @@ impl Connection {
         timeout: Duration,
         invoke: impl FnOnce(&Client, &mut TimedStream, Instant) -> io::Result<EncoderResult<T>>,
     ) -> EncoderResult<EncoderResult<T>> {
+        if !self.worker.active() {
+            return Err(EncoderError::new(
+                EncoderErrorKind::Interrupted,
+                "The isolated encoder permission was revoked",
+            ));
+        }
         let activity = self.worker.trace.action(operation, timeout);
         let _scope = activity.enter();
         let deadline = Instant::now() + timeout;

@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
+use vibeshine_module_state::permissions;
 use vibeshine_sdk::{
     logging::{FailureAction, Logger, Warning},
     network::{Purpose, TcpConnection, TcpServiceNetwork},
@@ -434,6 +435,26 @@ impl Console {
                 .as_ref()
                 .ok_or(Fault::Unavailable)?
                 .request(req.json()?)?,
+            // Keep permission decisions on the operator session even if
+            // future integrations add wider token scopes.
+            (_, "/api/plugins/permissions") if !session || bearer.is_some() => {
+                return Err(Fault::Forbidden);
+            }
+            ("GET", "/api/plugins/permissions") => {
+                let reviews = permissions::list(&self.pairing.host.database)
+                    .map_err(|_| Fault::Unavailable)?;
+                json!({"reviews": reviews})
+            }
+            ("PUT", "/api/plugins/permissions") => {
+                let saved = permissions::decide(&self.pairing.host.database, req.json_as()?)
+                    .map_err(|error| {
+                        match error.downcast::<vibeshine_sdk::state::StateError>() {
+                            Ok(state) => Fault::from(*state),
+                            Err(_) => Fault::Unavailable,
+                        }
+                    })?;
+                serde_json::to_value(saved).map_err(|_| Fault::Unavailable)?
+            }
             ("GET", "/api/plugins/settings") => {
                 let entries = self.pairing.plugin_settings.catalog()?;
                 json!({"plugins": entries, "client":self.pairing.protocol.console()})

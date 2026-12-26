@@ -1,0 +1,65 @@
+# Measure Amaterasu video latency
+
+Use the same build options, selected provider, GPU and driver, capture mode, codec, frame rate and workload in each run. Record both repository revisions, local changes and the executable digest. Check the actual encoder selection in the host log. Repeat the baseline before changing a plugin to estimate run-to-run variation.
+
+## Record one run
+
+1. Add `VIBESHINE_VIDEO_TRACE_SECONDS=150` to the test host's environment before startup. Keep its database and log directory private. The setting is off by default.
+2. Stream moving content for the full 150 seconds. The collector starts timing when it receives the first terminal video flow. Each process creates one `video-<run>.jsonl` in `DATABASE.logs`. Check that its last line contains `"finished":true` before stopping the host.
+3. Save the trace alongside the configuration and test notes. Start a fresh host for each recording. Unset the variable for ordinary playback and repeat key checks without recording.
+
+Skip the first 30 seconds per run and compare the separate reports in input order.
+
+```sh
+python3 scripts/plugin_performance.py baseline-1.jsonl baseline-2.jsonl candidate.jsonl --warmup 30
+```
+
+The export accepts 1–3600 seconds, keeps at most one million terminal video flows per process and counts excess rows as lost. It contains timing, numeric IDs and outcomes only. A separate writer drains a bounded queue with periodic checkpoints. The operator manages retention.
+
+## Read the results
+
+Each group covers one stream instance, frame budget and clock origin. Instance IDs are local to a process. Check `first_us` and `last_us` for actual coverage relative to the first terminal flow. The recording timer continues through pauses. A finished file can still contain a short session.
+
+- `presentation` starts at the host presentation timestamp. Compare `output_us` across runs in this group for presentation-to-encoder-output latency.
+- `capture_observed` starts when the host first observes capture because the presentation timestamp was unavailable or unusable.
+- `output_observed` starts at encoder output when no matching capture flow was retained. This group measures downstream timing only.
+
+Stages are elapsed microseconds from that group's origin. `submit_to_output_us` is the difference between encoder submission and observed output. `ready_us` only appears when transport readiness was deferred. `socket_us` ends at local socket acceptance. Client presentation requires a separate measurement.
+
+Percentiles use nearest rank over completed flows with both endpoints available. Check sample counts and missing markers alongside outcomes and the count over the host frame budget. Replaced and discarded frames still count toward outcomes. Compare identical paths across paired runs. A single percentile cannot establish performance parity.
+
+A missing final checkpoint, lost observations or no completed samples produce a report and exit code 1. `diagnostics_dropped` is process-wide and includes other diagnostic events since host startup. `export_dropped` counts lost video rows. Invalid input returns 2. The ordinary console diagnostics report groups slow incidents and cannot supply full-frame percentiles.
+
+## Repeatable component checks
+
+Run these separately on an idle test host. On a checkout without the local build helper, use Cargo and its target directory.
+
+```sh
+codex-project-build cargo build --locked --release --example plugin_baseline
+out=$(codex-project-build cargo-dir)
+for depth in 0 1 3; do
+  "$out/release/examples/plugin_baseline" 15000 "$depth" 1000 > "layers-$depth.csv"
+done
+```
+
+Each timed sample sends an eight-byte token through capture and video workers with the selected number of hooks per stage. The harness checks hook order and token identity outside the timer. Discarded warmup samples precede the CSV. This measures scheduling, queues and callbacks. It excludes codec work, OS isolation and GPU transfer.
+
+For an offscreen GPU comparison set `VIBESHINE_PYROWAVE_LIBRARY` to the selected runtime and `VIBESHINE_TEST_PYROWAVE_ADAPTER` to the render node. The following Linux test submits a repeated DMA-BUF pattern at 157 fps. It measures submit through poll at 1440p output, with alternating 1440p and 4K sources. Each leg warms up for 32 frames.
+
+```sh
+PYRO_SAMPLES=785 PYRO_PACED=1 codex-project-build cargo test --locked --release \
+  -p vibeshine-encode-pyrowave --lib actual_dmabuf_downscale_157 -- --ignored --nocapture
+```
+
+To exercise the trace writer with a local stream, build the [independent receiver](apollo-compatibility.md) and set `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE` and `VIBESHINE_TEST_FFMPEG` to the executable paths. Use an empty, private directory for the trace.
+
+```sh
+trace_dir=$(mktemp -d)
+VIBESHINE_TEST_VIDEO_TRACE_DIR="$trace_dir" VIBESHINE_VIDEO_TRACE_SECONDS=1 \
+  codex-project-build cargo test --locked -p vibeshine-core --lib \
+  tests::remote_sessions::vibeshine_input_delivers_continuous_black_video_without_a_desktop \
+  -- --exact --ignored --nocapture
+python3 scripts/plugin_performance.py "$trace_dir"/video-*.jsonl
+```
+
+This synthetic black stream can use the output-observed clock. Qualify actual capture, gameplay, frame editing and multi-seat interference separately.

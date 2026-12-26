@@ -1425,8 +1425,60 @@
         "download": "Could not download the package. Check the connection and try again.",
         "stage": "Could not verify or save the download. Check the signed file and storage permissions.",
         "install": "The download changed or could not be installed. Check for updates again.",
+        "permissions": "The current version remains selected. Review the worker in Permissions before retrying installation.",
         "worker": "The update task stopped unexpectedly. Try again."
       }
+    },
+    "permissions": {
+      "title": "Permissions",
+      "description": "Each decision applies to one signed package and scope. Select any optional operations before approval.",
+      "refresh": "Refresh permissions",
+      "level": {
+        "user": "User",
+        "admin": "Admin",
+        "root": "Root"
+      },
+      "status": {
+        "pending": "Needs review",
+        "approved": "Approved",
+        "denied": "Denied",
+        "revoked": "Revoked",
+        "unsupported": "Unsupported"
+      },
+      "publisher": "Publisher SHA-256",
+      "artifact": "Package SHA-256",
+      "scope": "Scope",
+      "platform": "Platform",
+      "required": "Required",
+      "optional": "Optional",
+      "granted": "Granted",
+      "unavailable": "Unavailable",
+      "ungranted": "Not granted",
+      "empty": "This package requests no additional operations.",
+      "local": "Admin requests require local approval. Use list-permissions and decide-permissions on the host.",
+      "unsupported": "The signed request must declare the worker operation for this role as required. Review the scope and update the package.",
+      "root": "Root requires full machine trust. This host cannot launch Root packages.",
+      "activation": "Approval applies at the next worker launch. Revoke access before changing the selection.",
+      "retirement": "The host has withdrawn approval. An existing worker may still be stopping.",
+      "missing": "The current configuration does not provide every required operation.",
+      "action": {
+        "approve": "Approve",
+        "deny": "Deny",
+        "revoke": "Revoke access"
+      },
+      "confirm": {
+        "approve": "Approve {name}?",
+        "deny": "Deny {name}?",
+        "revoke": "Revoke access for {name}?"
+      },
+      "detail": {
+        "approve": "This package can run with the selected operations at its next launch.",
+        "deny": "The host will keep this package inactive until you approve it.",
+        "revoke": "Revocation blocks future launches and starts retiring the worker. Its current work may be interrupted."
+      },
+      "load_failed": "The host could not load permissions. Refresh to try again.",
+      "save_failed": "The host could not confirm the decision. Refresh permissions before deciding again.",
+      "conflict": "Permissions changed. Refresh and review the current request before deciding again."
     },
     "plugins": {
       "jump": "Jump to settings",

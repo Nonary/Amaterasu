@@ -1,5 +1,6 @@
 //! Bounded operator diagnostics. The collector never makes policy decisions.
 mod journal;
+mod video_trace;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -232,7 +233,8 @@ impl Diagnostics {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         let run = format!("{}-{}", wall.as_nanos(), std::process::id());
-        let collector = Collector::new(start, millis(wall), run);
+        let mut collector = Collector::new(start, millis(wall), run);
+        collector.video_trace = video_trace::VideoTrace::configured(log_directory, &collector.run);
         let diagnostics = Self(Arc::new(Mutex::new(Arc::new(collector.snapshot(0, false)))));
         let publish = diagnostics.clone();
         std::thread::Builder::new()
@@ -258,6 +260,7 @@ struct Collector {
     stages: VecDeque<WorkerStage>,
     windows: VecDeque<Window>,
     window: Window,
+    video_trace: Option<video_trace::VideoTrace>,
     omitted: u64,
     changed: bool,
 }
@@ -276,6 +279,7 @@ impl Collector {
                 at_ms: wall_ms,
                 ..Window::default()
             },
+            video_trace: None,
             omitted: 0,
             changed: false,
         }
@@ -316,6 +320,13 @@ impl Collector {
                 checkpoint = now + Duration::from_secs(1);
             }
             let snapshot = self.snapshot(dropped.load(Ordering::Relaxed), history.healthy());
+            if self
+                .video_trace
+                .as_ref()
+                .is_some_and(|trace| trace.checkpoint(now, snapshot.dropped))
+            {
+                self.video_trace = None;
+            }
             *output.0.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(snapshot);
             next = now + REPORT_INTERVAL;
         }
@@ -452,6 +463,13 @@ impl Collector {
         };
         live.observe(now);
         live.action.outcome = Some(state);
+        if live.action.track == Kind::Video
+            && let Some(trace) = &mut self.video_trace
+        {
+            // Cut the window on the collector's clock, including delayed SDK
+            // events consistently. Action and stage timings use the event clock.
+            trace.record(&live.action, state, Instant::now());
+        }
         let timing = match live.action.track {
             Kind::Input => &mut self.window.input,
             Kind::Video => &mut self.window.video,
@@ -708,6 +726,21 @@ mod tests {
 
     #[test]
     fn a_live_worker_reports_its_queue_hook_warning_and_recovery() {
+        // The SDK recorder is process-wide and intentionally lossy. Keep
+        // concurrent log saturation tests out of this worker's event queue.
+        const CHILD: &str = "VIBESHINE_DIAGNOSTICS_WORKER_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("logging::diagnostics::tests::a_live_worker_reports_its_queue_hook_warning_and_recovery")
+                .env(CHILD, "1")
+                .env_remove("VIBESHINE_VIDEO_TRACE_SECONDS")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
         struct Device {
             entered: mpsc::Sender<()>,
             release: Option<mpsc::Receiver<()>>,

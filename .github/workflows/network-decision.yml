@@ -72,8 +72,14 @@ jobs:
         run: |
           python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
           sudo python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
+      - name: Check local decisions and operation grants with the SDK state worker
+        run: |
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example state_worker
+          python3 crates/module-state/tests/permission_cli.py target/debug/vibeshine-module-state sdk/host/target/debug/examples/state_worker
       - name: Exercise the signed C worker's software fallback and completion
-        run: python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
+        run: |
+          python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
+          python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only --reviewed
       - run: sudo sh crates/module-state/tests/protected-linux.sh target/debug/vibeshine-module-state target/debug/vibeshine-core
 
   linux-encoder-vulkan:
@@ -111,6 +117,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y zbar-tools
           VIBESHINE_TEST_ZBAR="$(command -v zbarimg)" cargo test --locked -p vibeshine-core --lib -- tests::apollo::console_in_browser tests::client_protocol::primary::replacement_console_in_browser --ignored --test-threads=1
+      - name: Verify signed worker permission decisions through the live console
+        run: cargo test --locked -p vibeshine-core --lib tests::package_updates::permissions::permissions_in_browser -- --ignored
       - name: Verify signed updates on desktop and mobile
         run: cargo test --locked -p vibeshine-core --lib tests::package_updates::package_updates_in_browser -- --ignored
       - name: Exercise first use, live config and restart on the real host

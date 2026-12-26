@@ -47,6 +47,9 @@ pub struct Pairing {
     pub(crate) display: crate::display::DisplayModule,
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     pub(crate) extensions: crate::moonlight::extensions::Extensions,
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(test, target_os = "linux")))]
+    pub(crate) windows_owners:
+        std::collections::BTreeMap<vibeshine_sdk::session::desktop::Resource, &'static str>,
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     streams: Mutex<Vec<std::sync::Weak<crate::moonlight::Sessions>>>,
     attempts: Mutex<HashMap<Client, Attempt>>,
@@ -175,6 +178,8 @@ impl Pairing {
             attempts: Mutex::default(),
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             extensions: Default::default(),
+            #[cfg(any(all(windows, target_arch = "x86_64"), all(test, target_os = "linux")))]
+            windows_owners: Default::default(),
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             streams: Mutex::default(),
             next_ticket: AtomicU64::new(1),

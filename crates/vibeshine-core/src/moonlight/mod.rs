@@ -23,8 +23,6 @@ pub(crate) use input::vhf::{Preference as WindowsGamepad, inspect_driver};
 mod client_library;
 mod library;
 mod media;
-#[cfg(target_os = "linux")]
-mod rtx_hdr;
 mod negotiation;
 pub(crate) mod routed_link;
 mod selection;
@@ -1028,7 +1026,7 @@ impl Sessions {
                     "The host uses Windows SendInput for keyboard and relative pointer events",
                 );
             }
-            if session.controller_enabled {
+            if session.controller_enabled && !pairing.extensions.replaces_gamepads() {
                 session.windows_gamepad = WindowsGamepad::for_launch(
                     session.gamepad,
                     &settings.value,
@@ -1057,12 +1055,6 @@ impl Sessions {
             negotiation.enable_direct_pointers();
         }
         negotiation.set_hdr_requested(hdr_requested);
-        #[cfg(target_os = "linux")]
-        if hdr_requested && !input_only && remote_role.is_none() {
-            negotiation.rtx_hdr = app.as_ref().and_then(|app| {
-                rtx_hdr::request(app, &settings.value, &self.logger)
-            });
-        }
         negotiation.set_audio_enabled(stream_settings.audio);
         negotiation.set_host_link_bps(routed_link::routed_link_bps(local, peer));
         // The launch pins the same already-qualified profiles as discovery.
@@ -1135,6 +1127,25 @@ impl Sessions {
             shared_display
         };
         game.terminate_on_pause |= session.terminate_on_pause;
+        let force_player_one = preference(
+            "gcpersist",
+            "The host keeps the existing player-one retention policy",
+        );
+        // The retained route opens a built-in device before input hooks run.
+        // A replacement owns its whole lifetime, including resume.
+        #[cfg(any(windows, test))]
+        let force_player_one = if pairing.extensions.replaces_gamepads() {
+            if force_player_one == Some(true) {
+                let _ = self.logger.log_warning(
+                    "Persistent player one is unavailable",
+                    "The selected controller provider manages device lifetime",
+                    "The stream uses only the selected provider's controllers",
+                );
+            }
+            Some(false)
+        } else {
+            force_player_one
+        };
         let launch = Launch {
             game,
             display: shared_display,
@@ -1151,10 +1162,7 @@ impl Sessions {
             sockets: Some(channel.sockets.clone()),
             active: false,
             resume: role == Role::Resume,
-            force_player_one: preference(
-                "gcpersist",
-                "The host keeps the existing player-one retention policy",
-            ),
+            force_player_one,
             app,
             global_prep,
             stream_settings,
@@ -1491,8 +1499,6 @@ impl Sessions {
         if stopped() || !admission.exchange_is_pending() || Instant::now() >= deadline {
             return Ok(claim.preparation_ended(deadline));
         }
-        #[cfg(target_os = "linux")]
-        let ready_session = ready_session.with_foreground(config, app.as_ref(), &self.logger);
         // Reserve media execution before starting any application commands.
         // Only the worker creation is repeatable, never an application launch.
         let deadline = expires.min(started + PLAY_RESPONSE_BUDGET);
@@ -1616,8 +1622,6 @@ impl Sessions {
                 )
                 .with_limiter(limiter.clone(), config.mode.fps, limiter_backend.clone())
                 .with_pairing(pairing.clone());
-                #[cfg(target_os = "linux")]
-                let provider = provider.with_launch_color(prepared.launch_color());
                 #[cfg(windows)]
                 let provider = provider.with_virtual_display(prepared.virtual_display_active());
                 provider

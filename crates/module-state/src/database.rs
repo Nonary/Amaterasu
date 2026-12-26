@@ -65,6 +65,7 @@ impl Database {
                 PRIMARY KEY (owner, key)
             ) WITHOUT ROWID;",
         )?;
+        db.execute_batch(crate::permissions::SCHEMA)?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 

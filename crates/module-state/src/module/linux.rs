@@ -4,6 +4,7 @@ mod media;
 use crate::{
     Database, Error, PluginSettings, VerifiedModule,
     interfaces::{CaptureDiagnostics, EncoderDevice, WorkerAccount, worker_outcome_logger},
+    permissions::{Activation, check_launch},
 };
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
@@ -17,8 +18,9 @@ use std::{
         unix::net::UnixStream,
     },
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc::{self, Receiver, Sender},
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -34,6 +36,7 @@ use vibeshine_sdk::trace::{Outcome, Trace};
 
 #[derive(Default)]
 pub(crate) struct Resources<'a> {
+    pub activation: Option<Activation>,
     pub network: Option<vibeshine::PluginNetwork>,
     pub encoder: Option<&'a EncoderDevice>,
     /// Separate from the GPU grant. Only an approved encoder session receives it.
@@ -49,13 +52,58 @@ type Reap = (Child, ResourceClaim, Vec<(&'static str, JoinHandle<()>)>);
 
 pub(crate) struct WorkerProcess {
     pub(crate) trace: Trace,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    owner: Option<Owner>,
+    watch: Option<Watch>,
+}
+
+// Exactly one party can take this instance for retirement. Moving Child and
+// its claim together keeps a late revocation from touching a replacement.
+struct Owner {
     channels: Vec<(&'static str, UnixStream, JoinHandle<()>)>,
-    child: Option<Child>,
+    child: Child,
     media_revocation: Option<media::Revocation>,
-    claim: Option<ResourceClaim>,
+    claim: ResourceClaim,
     reaper: Sender<Reap>,
     finished: Receiver<()>,
     logger: Logger,
+}
+
+struct Watch {
+    activation: Activation,
+    owner: Arc<Mutex<Option<Owner>>>,
+}
+
+impl Watch {
+    // Start supervision before spawning a worker or transferring any grants.
+    // A failed launch drops this slot and the background reader stops.
+    fn start(activation: Activation, trace: Trace) -> std::io::Result<Self> {
+        let watch = Self {
+            activation: activation.clone(),
+            owner: Arc::new(Mutex::new(None)),
+        };
+        let pending = Arc::downgrade(&watch.owner);
+        // Query the durable policy only on this thread, never while holding
+        // the ownership lock. Local decisions also close broker gates directly.
+        thread::Builder::new()
+            .name("plugin-permissions".into())
+            .spawn(move || {
+                while pending.strong_count() != 0 {
+                    if !activation.refresh() {
+                        if let Some(owner) = pending
+                            .upgrade()
+                            .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
+                        {
+                            owner.retire_by(&trace, false, Instant::now() + CLEANUP_GRACE, true);
+                        }
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            })?;
+        Ok(watch)
+    }
 }
 
 fn cleanup_warning(logger: &Logger, reason: impl Into<String>) {
@@ -139,8 +187,69 @@ impl WorkerProcess {
     }
 
     pub(crate) fn retire_by(&mut self, report_exit: bool, deadline: Instant) -> Option<ExitStatus> {
-        let mut child = self.child.take()?;
-        let retiring = self.trace.action(
+        let revoked = !self.active();
+        drop(self.stdin.take());
+        drop(self.stdout.take());
+        let owner = if let Some(watch) = self.watch.take() {
+            watch.owner.lock().unwrap_or_else(|e| e.into_inner()).take()
+        } else {
+            self.owner.take()
+        }?;
+        owner.retire_by(&self.trace, report_exit && !revoked, deadline, revoked)
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.owner.is_some()
+            || self
+                .watch
+                .as_ref()
+                .is_some_and(|watch| watch.activation.active())
+    }
+
+    pub(crate) fn activation(&self) -> Option<Activation> {
+        self.watch.as_ref().map(|watch| watch.activation.clone())
+    }
+
+    fn new(trace: Trace, mut owner: Owner) -> Self {
+        Self {
+            trace,
+            stdin: owner.child.stdin.take(),
+            stdout: owner.child.stdout.take(),
+            owner: Some(owner),
+            watch: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_child(child: Child) -> Self {
+        let logger = Logger::stderr("test worker");
+        let (child, reaper, finished) =
+            start_reaper(logger.clone(), thread::spawn(|| {}), move || Ok(child)).unwrap();
+        Self::new(
+            Trace::default(),
+            Owner {
+                child,
+                channels: Vec::new(),
+                media_revocation: None,
+                claim: ResourceReuse::Independent.claim(&logger).unwrap(),
+                reaper,
+                finished,
+                logger,
+            },
+        )
+    }
+}
+
+impl Owner {
+    fn retire_by(
+        mut self,
+        trace: &Trace,
+        report_exit: bool,
+        deadline: Instant,
+        revoked: bool,
+    ) -> Option<ExitStatus> {
+        let mut child = self.child;
+        let retiring = trace.action(
             "worker.cleanup",
             deadline.saturating_duration_since(Instant::now()),
         );
@@ -160,8 +269,19 @@ impl WorkerProcess {
                 deadline.saturating_duration_since(Instant::now()),
             )
         };
-        drop(child.stdin.take());
-        drop(child.stdout.take());
+        if revoked {
+            // The exact child has not been reaped or handed to anyone else.
+            if let Err(e) = child.kill() {
+                warn(format!("Stopping the revoked worker failed ({})", e.kind()));
+            }
+            warn_within(
+                &self.logger,
+                "The activation is no longer approved or its policy could not be verified",
+                "Worker permissions withdrawn",
+                "This worker is retiring. Independent routes remain available.",
+                Duration::ZERO,
+            );
+        }
         let channels = self
             .channels
             .drain(..)
@@ -210,11 +330,7 @@ impl WorkerProcess {
         };
         // The dedicated reaper owns the final wait, independently of diagnostics
         // and channel joins, even after our deadline.
-        if self
-            .reaper
-            .send((child, self.claim.take().unwrap(), channels))
-            .is_err()
-        {
+        if self.reaper.send((child, self.claim, channels)).is_err() {
             warn("The worker reaper exited prematurely".into());
         } else if self
             .finished
@@ -236,23 +352,6 @@ impl WorkerProcess {
             Outcome::TimedOut
         });
         exit
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_child(child: Child) -> Self {
-        let logger = Logger::stderr("test worker");
-        let (child, reaper, finished) =
-            start_reaper(logger.clone(), thread::spawn(|| {}), move || Ok(child)).unwrap();
-        Self {
-            child: Some(child),
-            trace: Trace::default(),
-            channels: Vec::new(),
-            media_revocation: None,
-            claim: Some(ResourceReuse::Independent.claim(&logger).unwrap()),
-            reaper,
-            finished,
-            logger,
-        }
     }
 }
 
@@ -282,10 +381,30 @@ fn send_fd(host: &UnixStream, tag: &[u8; 1], fd: std::os::fd::BorrowedFd<'_>) ->
 pub(crate) fn spawn(
     module: &VerifiedModule,
     account: WorkerAccount,
-    resources: Resources<'_>,
+    mut resources: Resources<'_>,
     input: Stdio,
     output: Stdio,
 ) -> Result<WorkerProcess, Error> {
+    let activation = resources.activation.take();
+    check_launch(module, activation.as_ref())?;
+    if let Some(approval) = &activation {
+        if !approval.allows_worker("network") {
+            resources.network = None;
+        }
+        if !approval.allows_worker("encoder") {
+            resources.encoder = None;
+            resources.encoder_channel = None;
+        }
+        if !approval.allows_worker("state") {
+            resources.state = None;
+        }
+        if !approval.allows_worker("settings") {
+            resources.settings = None;
+        }
+        if resources.observer_error_replies && !approval.allows_worker("observe") {
+            return Err("The worker does not have a capture observer grant".into());
+        }
+    }
     // Give the launcher the verified image as sealed data. A later rename
     // or edit of the original package cannot change the running code.
     let mut image = File::from(memfd_create(
@@ -343,6 +462,13 @@ pub(crate) fn spawn(
         "3",
         "/worker",
     ]);
+    if let Some(approval) = &activation {
+        launch.args([
+            "--setenv",
+            vibeshine_sdk::privileges::EFFECTIVE_GRANTS_ENV,
+            approval.grants_json(),
+        ]);
+    }
     // Make only individual system runtime files available, never a host directory.
     // Statically linked workers need no additional files.
     #[cfg(target_arch = "x86_64")]
@@ -407,10 +533,13 @@ pub(crate) fn spawn(
         ]);
     }
     if resources.stdio_settings {
+        if activation
+            .as_ref()
+            .is_none_or(|a| a.allows_worker("settings"))
+        {
+            launch.args(["--setenv", worker::STDIO_SETTINGS_ENV, "1"]);
+        }
         launch.args([
-            "--setenv",
-            worker::STDIO_SETTINGS_ENV,
-            "1",
             "--setenv",
             worker::COMPLETION_ENV,
             "2",
@@ -448,6 +577,17 @@ pub(crate) fn spawn(
                 Err(_) => cleanup_warning(&log, "The worker diagnostic reader panicked"),
             }
         })?;
+    let watch = activation
+        .clone()
+        .map(|approved| Watch::start(approved, trace.clone()))
+        .transpose()
+        .inspect_err(|error| {
+            let _ = logger.log_warning(
+                "Could not supervise worker permissions",
+                &format!("The policy watcher could not start ({})", error.kind()),
+                "This worker will not launch. Other providers remain available.",
+            );
+        })?;
     let key = format!("worker:{}", module.owner());
     let reuse = match module.reuse {
         super::manifest::WorkerReuse::Independent => ResourceReuse::Shared(key),
@@ -461,8 +601,18 @@ pub(crate) fn spawn(
         .stdin(input)
         .stdout(output)
         .stderr(OwnedFd::from(diagnostics));
+    if let Err(error) = check_launch(module, activation.as_ref()) {
+        claim.confirm_release();
+        return Err(error);
+    }
+    let permit = activation.clone();
     let (child, reaper, finished) =
-        match start_reaper(logger.clone(), diagnostics_thread, move || launch.spawn()) {
+        match start_reaper(logger.clone(), diagnostics_thread, move || {
+            if permit.as_ref().is_some_and(|a| !a.active()) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            launch.spawn()
+        }) {
             Ok(owner) => owner,
             Err(error) => {
                 // No process ever received the reserved resources.
@@ -470,19 +620,22 @@ pub(crate) fn spawn(
                 return Err(error.into());
             }
         };
-    let mut process = WorkerProcess {
+    let mut process = WorkerProcess::new(
         trace,
-        child: Some(child),
-        media_revocation: None,
-        channels: Vec::new(),
-        claim: Some(claim),
-        reaper,
-        finished,
-        logger: logger.clone(),
-    };
+        Owner {
+            child,
+            media_revocation: None,
+            channels: Vec::new(),
+            claim,
+            reaper,
+            finished,
+            logger: logger.clone(),
+        },
+    );
+    let owner = process.owner.as_mut().unwrap();
     if let Some((broker, network)) = media {
-        let (network, revoke) = media::WorkerNetwork::new(network);
-        process.media_revocation = Some(revoke);
+        let (network, revoke) = media::WorkerNetwork::new(network, activation.clone());
+        owner.media_revocation = Some(revoke);
         let log = logger.clone();
         let stop = broker.try_clone()?;
         let thread = thread::Builder::new()
@@ -498,18 +651,23 @@ pub(crate) fn spawn(
                     );
                 }
             })?;
-        process.channels.push(("media", stop, thread));
+        owner.channels.push(("media", stop, thread));
     }
     if let Some(broker) = capabilities {
         let stop = broker.try_clone()?;
         let requests = broker.try_clone()?;
+        let permit = activation.clone();
         let thread = thread::Builder::new()
             .name("plugin-capabilities".into())
             .spawn(move || {
-                if let Err(error) = worker::serve_with_settings(
-                    resources.state.as_deref(), None, resources.services.as_deref(),
-                    resources.settings.as_deref(), requests, broker,
-                ) {
+                let host = worker::Broker {
+                    ordinary: resources.state.as_deref(),
+                    protected: None,
+                    services: resources.services.as_deref(),
+                    settings: resources.settings.as_deref(),
+                };
+                let active = || permit.as_ref().is_none_or(Activation::active);
+                if let Err(error) = host.serve_while(requests, broker, active) {
                     let _ = logger.log_warning(
                         "Lost the worker capability channel",
                         &format!("The private exchange failed ({})", error.kind()),
@@ -517,7 +675,16 @@ pub(crate) fn spawn(
                     );
                 }
             })?;
-        process.channels.push(("capabilities", stop, thread));
+        owner.channels.push(("capabilities", stop, thread));
+    }
+    if let Some(watch) = watch {
+        // Revocation during startup can invalidate the grant before there is
+        // an owner to take. In that case Drop immediately retires this child.
+        *watch.owner.lock().unwrap_or_else(|e| e.into_inner()) = process.owner.take();
+        process.watch = Some(watch);
+        if !process.active() {
+            return Err("Worker approval was withdrawn during startup".into());
+        }
     }
     starting.finish(Outcome::Completed);
     Ok(process)
@@ -530,47 +697,62 @@ pub(crate) fn run(
     services: Option<&dyn Services>,
     account: WorkerAccount,
     mut resources: Resources<'_>,
+    activation: Option<Activation>,
 ) -> Result<(), Error> {
     // Stdio and the optional private channel belong to the same worker instance.
-    let settings = match &resources.settings {
-        Some(registration) => registration.clone(),
-        None => std::sync::Arc::new(PluginSettings::for_worker(db, module)?),
+    check_launch(module, activation.as_ref())?;
+    let allowed = |name| activation.as_ref().is_none_or(|a| a.allows_worker(name));
+    let settings = if allowed("settings") {
+        Some(match &resources.settings {
+            Some(registration) => registration.clone(),
+            None => Arc::new(PluginSettings::for_worker(db, module)?),
+        })
+    } else {
+        None
     };
-    let store = db.worker_store(module);
+    let store = allowed("state").then(|| db.worker_store(module));
+    let host = worker::Broker {
+        ordinary: store
+            .as_ref()
+            .map(|s| s as &dyn vibeshine_sdk::state::StateStore),
+        protected: protected.filter(|_| allowed("protected")),
+        services,
+        settings: settings.as_deref(),
+    };
     resources.stdio_settings = true;
+    resources.activation = activation.clone();
     let mut process = spawn(module, account, resources, Stdio::piped(), Stdio::piped())?;
     let running = process.trace.action("worker.run", Duration::from_secs(1));
     let _scope = running.enter();
-    let child = process.child.as_mut().unwrap();
-    let reported = worker::serve_run_reported(
-        Some(&store),
-        protected,
-        services,
-        Some(settings.as_ref()),
-        child.stdout.take().unwrap(),
-        child.stdin.take().unwrap(),
-    )
-    .inspect_err(|error| {
-        let logger = worker_outcome_logger(module.owner(), &process.logger);
-        if let Some(violation) = error.get_ref().and_then(|e| e.downcast_ref::<Violation>()) {
-            report_violation(
-                &logger,
-                "worker.run",
-                violation.0,
-                "The host cannot confirm the worker operation.",
-            );
-        } else {
-            let _ = logger.log_warning(
-                "Lost the worker operation channel",
-                &format!("The state exchange failed ({})", error.kind()),
-                "The host cannot confirm the worker operation.",
-            );
-        }
-    })?;
+    let operation_logger =
+        || worker_outcome_logger(module.owner(), &crate::diagnostic_logger(module.owner()));
+    let reported = host
+        .serve_run_while(
+            process.stdout.take().unwrap(),
+            process.stdin.take().unwrap(),
+            || activation.as_ref().is_none_or(Activation::active),
+        )
+        .inspect_err(|error| {
+            let logger = operation_logger();
+            if let Some(violation) = error.get_ref().and_then(|e| e.downcast_ref::<Violation>()) {
+                report_violation(
+                    &logger,
+                    "worker.run",
+                    violation.0,
+                    "The host cannot confirm the worker operation.",
+                );
+            } else {
+                let _ = logger.log_warning(
+                    "Lost the worker operation channel",
+                    &format!("The state exchange failed ({})", error.kind()),
+                    "The host cannot confirm the worker operation.",
+                );
+            }
+        })?;
     let Some(completion) = reported else {
         process.retire(false);
         report_violation(
-            &worker_outcome_logger(module.owner(), &process.logger),
+            &operation_logger(),
             "worker.run",
             "The worker exited without a completion record",
             "The host cannot confirm the worker operation.",
@@ -586,7 +768,7 @@ pub(crate) fn run(
     process.retire(completion.result && checked.is_ok());
     if let Err(reason) = checked {
         report_violation(
-            &worker_outcome_logger(module.owner(), &process.logger),
+            &operation_logger(),
             "worker.run",
             reason,
             if completion.result {
@@ -611,7 +793,7 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::Condvar;
     use vibeshine_sdk::logging::{Failure, FailureAction};
 
     #[test]

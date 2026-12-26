@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use vibeshine_sdk::drivers::{DriverDependency, Requirement};
 
+use vibeshine_sdk::privileges::Request;
+
 use super::MAX_ARTIFACT;
 
 const MAGIC: &[u8] = b"\x1fVIBESHINE-WORKER-MANIFEST\x1e";
@@ -16,6 +18,17 @@ pub(super) struct Manifest {
     pub(super) drivers: Vec<DriverDependency>,
     #[serde(default)]
     pub(super) reuse: WorkerReuse,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "request"
+    )]
+    pub(super) privileges: Option<Request>,
+}
+
+// An absent field is valid only in v1. Explicit null must never downgrade v2.
+fn request<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Request>, D::Error> {
+    Request::deserialize(data).map(Some)
 }
 
 /// Only a verified publisher can request serialization of its own package.
@@ -33,8 +46,10 @@ fn parse(data: &[u8]) -> Result<Manifest, Error> {
     }
     let manifest: Manifest =
         serde_json::from_slice(data).map_err(|_| "invalid worker driver manifest JSON")?;
-    if manifest.version != 1 {
-        return Err("unsupported worker driver manifest version".into());
+    match (manifest.version, &manifest.privileges) {
+        (1, None) => (),
+        (2, Some(request)) => request.validate()?,
+        _ => return Err("incompatible worker manifest version or privilege request".into()),
     }
     if !DriverDependency::valid_list(&manifest.drivers) {
         return Err("invalid or duplicate signed driver declaration".into());
@@ -49,6 +64,9 @@ pub fn package_worker(mut executable: Vec<u8>, data: &[u8]) -> Result<Vec<u8>, E
         return Err("expected a plain nonempty worker executable".into());
     }
     let data = serde_json::to_vec(&parse(data)?)?;
+    if data.len() > MAX_MANIFEST_BYTES {
+        return Err("serialized worker manifest exceeds 16 KiB".into());
+    }
     if executable.len() > MAX_ARTIFACT - data.len() - LENGTH_BYTES - MAGIC.len() {
         return Err("worker package exceeds the artifact size limit".into());
     }
@@ -125,6 +143,11 @@ mod tests {
     fn strict_version_and_footer_reject_ambiguous_packages() -> Result<(), Error> {
         for invalid in [
             br#"{"version":2,"drivers":[]}"#.as_slice(),
+            br#"{"version":1,"drivers":[],"privileges":null}"#,
+            br#"{"version":1,"drivers":[],"privileges":{"level":"root"}}"#,
+            br#"{"version":2,"drivers":[],"privileges":null}"#,
+            br#"{"version":2,"drivers":[],"privileges":{"level":"system"}}"#,
+            br#"{"version":2,"drivers":[],"privileges":{"optional":[{"interface":"bad","major":0,"operation":"x"}]}}"#,
             br#"{"version":1,"drivers":[],"extra":true}"#,
             br#"{"version":1,"version":1,"drivers":[]}"#,
             br#"{"version":1,"drivers":[{"id":"example","requirement":"optional","command":"test"}]}"#,

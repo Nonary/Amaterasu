@@ -1,4 +1,5 @@
 //! Operator-supplied configuration for one session of signed workers.
+use crate::permissions::{Deployment, Review};
 use crate::{
     ConfiguredPackage as Package, Database, Error, PluginSettings, VerifiedModule, WorkerLaunch,
     interfaces::{
@@ -8,6 +9,7 @@ use crate::{
 use serde::Deserialize;
 use std::path::Path;
 use vibeshine_sdk::logging::Logger;
+use vibeshine_sdk::privileges::Operation;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
@@ -42,6 +44,10 @@ struct Consumer {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Session {
+    #[serde(default)]
+    admin_operations: Vec<Operation>,
+    #[serde(skip)]
+    binding: String,
     worker_account: Option<WorkerAccount>,
     providers: Vec<Registration>,
     #[serde(default)]
@@ -116,7 +122,103 @@ fn register(
 
 fn read(config: &Path) -> Result<Session, Error> {
     let data = crate::read_regular_file(config, 1024 * 1024)?;
-    Ok(serde_json::from_slice(&data)?)
+    use sha2::{Digest, Sha256};
+    let mut session: Session = serde_json::from_slice(&data)?;
+    for op in &session.admin_operations {
+        vibeshine_sdk::interfaces::Requirement::new(&op.interface, op.major, 0)
+            .validate_call(&op.operation, "")?;
+        if op.interface == vibeshine_sdk::privileges::WORKER_INTERFACE {
+            return Err("reserved worker capability in service policy".into());
+        }
+    }
+    // Bind reviewed access to this exact operator graph, including provider
+    // pins, routing, layers, listeners and host-specified privilege floors.
+    session.binding = data_encoding::HEXLOWER.encode(&Sha256::digest(&data));
+    Ok(session)
+}
+
+// The package cannot grade its own access. An operation marked Admin by
+// this deployment is unavailable on ordinary and legacy service channels.
+fn bind(
+    module: &mut VerifiedModule,
+    grants: &mut Vec<Grant>,
+    binding: &str,
+    elevated: &[Operation],
+) {
+    module.graph = Some(binding.into());
+    module.admin_operations = elevated.to_vec();
+    if module.privilege_request().is_none() {
+        grants.retain(|g| {
+            !elevated.iter().any(|op| {
+                op.interface == g.interface && op.major == g.major && op.operation == g.operation
+            })
+        });
+    }
+}
+
+/// Verify and enqueue a graph for review without publishing a provider or
+/// running a consumer. Use the same resource descriptions as the real launcher.
+pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
+    let session = read(config)?;
+    let account = WorkerAccount::select(session.worker_account)?;
+    let directory = config.parent().unwrap_or(Path::new("."));
+    let mut reviews = Vec::new();
+    let mut inspect = |package: Package,
+                       role: String,
+                       mut grants: Vec<Grant>,
+                       media: WorkerMedia,
+                       state: bool|
+     -> Result<(), Error> {
+        let mut module = package
+            .verify(directory)?
+            .with_configured_drivers(package.drivers)?;
+        bind(
+            &mut module,
+            &mut grants,
+            &session.binding,
+            &session.admin_operations,
+        );
+        if let Some(review) = Deployment::new(role, account)
+            .services(&grants)
+            .media(&media)
+            .channel("state", state)
+            .channel("settings", true)
+            .preview(&module, db)?
+        {
+            reviews.push(review);
+        }
+        Ok(())
+    };
+    for provider in session.providers {
+        let id = provider.interface;
+        let major = provider.major;
+        inspect(
+            provider.package,
+            format!("provider {id} v{major}"),
+            provider.access.grants,
+            provider.media,
+            provider.access.private_state,
+        )?;
+        for layer in provider.layers {
+            inspect(
+                layer.package,
+                format!("layer {id} v{major} {:?}", layer.operations),
+                layer.access.grants,
+                layer.media,
+                layer.access.private_state,
+            )?;
+        }
+    }
+    for consumer in session.consumers {
+        inspect(
+            consumer.package,
+            "interface consumer".into(),
+            consumer.grants,
+            consumer.media,
+            true,
+        )?;
+    }
+    Ok(reviews)
 }
 
 /// Discover the same packages as the live host without launching workers.
@@ -170,23 +272,39 @@ fn compose(
     for hook in session.hooks {
         interfaces.register_hook(hook)?;
     }
-    for provider in session.providers {
-        let module = verify(
+    for mut provider in session.providers {
+        let mut module = verify(
             directory,
             &logger,
             &provider.package,
             "provider",
             provider_outcome,
         )?;
+        if let Some(module) = &mut module {
+            bind(
+                module,
+                &mut provider.access.grants,
+                &session.binding,
+                &session.admin_operations,
+            );
+        }
         let mut layers = Vec::with_capacity(provider.layers.len());
-        for layer in &provider.layers {
-            let module = verify(
+        for layer in &mut provider.layers {
+            let mut module = verify(
                 directory,
                 &logger,
                 &layer.package,
                 "layer",
                 provider_outcome,
             )?;
+            if let Some(module) = &mut module {
+                bind(
+                    module,
+                    &mut layer.access.grants,
+                    &session.binding,
+                    &session.admin_operations,
+                );
+            }
             layers.push(module);
         }
         let provider_launch = prepare(&db, &provider.package, module.as_ref());
@@ -204,18 +322,24 @@ fn compose(
             );
             continue;
         };
+        let result = interfaces.register_with_access(
+            provider_launch,
+            &provider.interface,
+            provider.major,
+            &provider.media,
+            &provider.access,
+        );
+        if result.as_ref().is_err_and(crate::permissions::blocked) {
+            // The rejected worker has no registered endpoint. Unrelated
+            // signed providers can still start and keep their own grants.
+            continue;
+        }
         register(
             &logger,
             &provider.package,
             "provider",
             provider_outcome,
-            interfaces.register_with_access(
-                provider_launch,
-                &provider.interface,
-                provider.major,
-                &provider.media,
-                &provider.access,
-            ),
+            result,
         )?;
         for (layer, launch) in provider.layers.into_iter().zip(layer_launches) {
             let result = match launch {
@@ -243,6 +367,8 @@ fn compose(
 pub fn run(database: &Path, config: &Path) -> Result<(), Error> {
     let mut session = read(config)?;
     let consumers = std::mem::take(&mut session.consumers);
+    let binding = session.binding.clone();
+    let elevated = session.admin_operations.clone();
     let db = Database::open(database)?;
     let interfaces = SessionInterfaces::new(session.worker_account)?;
     let interfaces = compose(
@@ -254,10 +380,13 @@ pub fn run(database: &Path, config: &Path) -> Result<(), Error> {
     )?;
     let directory = config.parent().unwrap_or(Path::new("."));
     let logger = crate::diagnostic_logger("interface host");
-    for consumer in consumers {
+    for mut consumer in consumers {
         let outcome =
             "The interface session will stop and any remaining consumers will be skipped.";
-        let module = verify(directory, &logger, &consumer.package, "consumer", outcome)?;
+        let mut module = verify(directory, &logger, &consumer.package, "consumer", outcome)?;
+        if let Some(module) = &mut module {
+            bind(module, &mut consumer.grants, &binding, &elevated);
+        }
         let Some(launch) = prepare(&db, &consumer.package, module.as_ref()) else {
             continue;
         };

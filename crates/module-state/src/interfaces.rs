@@ -9,6 +9,7 @@ pub use encoder::SignedEncoderProvider;
 pub use extensions::{HookConfig, Participant, TopicConfig};
 pub use monitor::SessionMonitor;
 
+use crate::permissions::{Activation, Deployment};
 use crate::{Database, Error, PluginSettings, VerifiedModule, WorkerLaunch};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::{BTreeMap, VecDeque};
@@ -217,6 +218,7 @@ pub struct CaptureObserver {
 }
 
 struct ObserverConnection {
+    activation: Option<Activation>,
     trace: trace::Trace,
     // EOF gives the worker a chance to exit before retirement starts.
     transport: TimedStream,
@@ -276,6 +278,12 @@ impl CaptureObserver {
             .connection
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?;
+        if connection.activation.as_ref().is_some_and(|a| !a.active()) {
+            let error = io::Error::from(io::ErrorKind::PermissionDenied);
+            warn_observer_retired(&self.logger, &error, None);
+            self.connection.take();
+            return Err(error);
+        }
         let activity = connection.trace.action(
             "virtual_screen.observe",
             deadline.saturating_duration_since(Instant::now()),
@@ -396,6 +404,7 @@ enum Role {
 }
 
 struct Endpoint {
+    activation: Option<Activation>,
     role: Role,
     process: Mutex<Option<ProviderProcess>>,
     owner: String,
@@ -531,7 +540,11 @@ impl SessionInterfaces {
         &self,
         module: &VerifiedModule,
         logger: &Logger,
+        activation: Option<&Activation>,
     ) -> Option<Arc<dyn SettingsRegistration>> {
+        if activation.is_some_and(|a| !a.allows_worker("settings")) {
+            return None;
+        }
         self.settings
             .as_ref()?
             .grant(module)
@@ -577,7 +590,7 @@ impl SessionInterfaces {
         let (descriptor, endpoint) = Self::launch(
             module,
             self.account,
-            self.resources_with_access(module, media, access)?,
+            self.resources_with_access(module, media, access, format!("provider {id} v{major}"))?,
             Role::Provider,
         )?;
         self.insert_provider(
@@ -710,7 +723,12 @@ impl SessionInterfaces {
             .map(PluginSettings::database)
             .cloned();
         let account = self.account;
-        let resources = self.resources_with_access(module, media, access);
+        let resources = self.resources_with_access(
+            module,
+            media,
+            access,
+            format!("layer {interface} v{major} {operations:?}"),
+        );
         let provider = self
             .configuring()?
             .providers
@@ -719,12 +737,19 @@ impl SessionInterfaces {
             .ok_or("a layer requires a registered interface provider")?;
         // Reserve the route before checking the driver or starting the worker.
         let slot = provider.reserve_layer(Some(module.owner()), operations, retryable)?;
-        let resources = resources.inspect_err(|_| {
-            provider.warn_unavailable(
-                operations,
-                "The operator did not supply valid layer capabilities",
-            );
-        })?;
+        let resources = match resources {
+            Ok(resources) => resources,
+            Err(error) => {
+                provider.warn_unavailable(
+                    operations,
+                    "The configured layer capabilities are invalid or lack approval",
+                );
+                if !retryable && crate::permissions::blocked(&error) {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+        };
         let start = launch
             .resolve(db.as_ref())
             .and_then(|module| Self::launch(module, account, resources, Role::Layer));
@@ -795,6 +820,7 @@ impl SessionInterfaces {
         Ok((
             descriptor,
             Endpoint {
+                activation: process.worker.activation(),
                 role,
                 process: Mutex::new(Some(process)),
                 owner: module.owner().into(),
@@ -864,11 +890,16 @@ impl SessionInterfaces {
             self.settings.as_ref().map(PluginSettings::database),
             &logger,
         )?;
+        let activation = Deployment::new("capture metadata observer", self.account)
+            .channel("settings", self.settings.is_some())
+            .requiring("observe")
+            .authorize(module, self.settings.as_ref().map(PluginSettings::database))?;
         let (descriptor, process) = Self::launch_process(
             module,
             self.account,
             crate::module::linux::Resources {
-                settings: self.settings_for(module, &logger),
+                settings: self.settings_for(module, &logger, activation.as_ref()),
+                activation: activation.clone(),
                 observer_error_replies: true,
                 ..Default::default()
             },
@@ -894,6 +925,7 @@ impl SessionInterfaces {
             })?;
         Ok(CaptureObserver {
             connection: Some(ObserverConnection {
+                activation,
                 trace,
                 transport,
                 _retire: retire,
@@ -917,11 +949,17 @@ impl SessionInterfaces {
         &self,
         module: &VerifiedModule,
         media: &'a WorkerMedia,
+        activation: Option<Activation>,
     ) -> crate::module::linux::Resources<'a> {
         crate::module::linux::Resources {
             network: Some(self.network.plugin_network(module.owner(), media.grants())),
             encoder: media.encoder.as_ref(),
-            settings: self.settings_for(module, &crate::diagnostic_logger(module.owner())),
+            settings: self.settings_for(
+                module,
+                &crate::diagnostic_logger(module.owner()),
+                activation.as_ref(),
+            ),
+            activation,
             ..Default::default()
         }
     }
@@ -935,24 +973,33 @@ impl SessionInterfaces {
     ) -> Result<(), Error> {
         access::validate(grants)?;
         let module = module.into().resolve(Some(db))?;
+        let activation = Deployment::new("interface consumer", self.account)
+            .services(grants)
+            .media(media)
+            .channel("state", true)
+            .channel("settings", true)
+            .authorize(module, Some(db))?;
         self.activate();
         crate::module::linux::run(
             module,
             db,
             None,
             Some(&Access {
+                activation: activation.as_ref(),
                 request_deadline: None,
                 routes: &self.routes,
                 caller: module.owner(),
                 grants,
             }),
             self.account,
-            self.resources(module, media),
+            self.resources(module, media, activation.clone()),
+            activation.clone(),
         )
     }
 }
 
 struct Access<'a> {
+    activation: Option<&'a Activation>,
     // Only a top-level host request can wait for a slot. Nested worker
     // calls must immediately report a busy provider to avoid cycles.
     request_deadline: Option<Instant>,
@@ -963,7 +1010,8 @@ struct Access<'a> {
 impl Access<'_> {
     fn allowed(&self, interface: &Requirement, operation: Option<&str>) -> bool {
         self.grants.iter().any(|g| {
-            g.interface == interface.id
+            self.activation.is_none_or(|a| a.allows_service(g))
+                && g.interface == interface.id
                 && g.major == interface.major
                 && operation.is_none_or(|name| g.operation == name)
         })
@@ -986,6 +1034,9 @@ impl Access<'_> {
             .get(&interface.major)
             .filter(|p| p.descriptor.minor >= interface.min_minor)
             .ok_or(InterfaceError::IncompatibleVersion)?;
+        if matches!(&provider.endpoint,Backend::Signed(endpoint) if !endpoint.active()) {
+            return Err(InterfaceError::Unavailable);
+        }
         if operation.is_some_and(|name| !provider.descriptor.operations.iter().any(|op| op == name))
         {
             return Err(InterfaceError::UnknownOperation);
@@ -1059,20 +1110,15 @@ impl Access<'_> {
         } else {
             None
         };
-        provider.dispatch(
-            &provider.layers,
-            self.caller,
-            operation,
-            payload.into(),
-            deadline,
-        )
+        provider.dispatch(&provider.layers, self, operation, payload.into(), deadline)
     }
 }
 
 impl Provider {
     fn missing_layer(&self, operation: &str) -> bool {
         self.layers.iter().any(|layer| {
-            layer.endpoint.is_none() && layer.operations.iter().any(|op| op == operation)
+            layer.endpoint.as_ref().is_none_or(|e| !e.active())
+                && layer.operations.iter().any(|op| op == operation)
         })
     }
 
@@ -1140,13 +1186,16 @@ impl Provider {
     fn dispatch(
         &self,
         layers: &[Layer],
-        caller: &str,
+        access: &Access<'_>,
         operation: &str,
         payload: String,
         deadline: Instant,
     ) -> Result<worker::Reply, InterfaceError> {
+        if access.activation.is_some_and(|a| !a.active()) {
+            return Err(InterfaceError::Denied);
+        }
         let request = worker::Invocation {
-            caller: caller.into(),
+            caller: access.caller.into(),
             operation: operation.into(),
             payload,
         };
@@ -1169,8 +1218,11 @@ impl Provider {
         endpoint.exchange(&self.descriptor, operation, deadline, |stream| {
             worker::layer::exchange(stream, request, |payload| {
                 trace::stage("continuation.start");
-                let result =
-                    self.dispatch(&layers[index + 1..], caller, operation, payload, deadline);
+                let result = if endpoint.active() {
+                    self.dispatch(&layers[index + 1..], access, operation, payload, deadline)
+                } else {
+                    Err(InterfaceError::Unavailable)
+                };
                 trace::stage("continuation.complete");
                 result
             })
@@ -1179,6 +1231,9 @@ impl Provider {
 }
 
 impl Endpoint {
+    fn active(&self) -> bool {
+        self.activation.as_ref().is_none_or(Activation::active)
+    }
     fn exchange(
         &self,
         interface: &Descriptor,
@@ -1194,7 +1249,7 @@ impl Endpoint {
         let Some(process) = slot.as_mut() else {
             return Err(InterfaceError::Unavailable);
         };
-        if Instant::now() >= deadline {
+        if !self.active() || Instant::now() >= deadline {
             return Err(InterfaceError::Unavailable);
         }
         let activity = process.worker.trace.action(
@@ -1401,6 +1456,7 @@ mod tests {
             let worker = crate::module::linux::WorkerProcess::test_child(child);
             let owner = format!("interface-retirement-test-{panics}");
             let endpoint = Arc::new(Endpoint {
+                activation: None,
                 role: Role::Provider,
                 process: Mutex::new(Some(ProviderProcess { transport, worker })),
                 owner: owner.clone(),
@@ -1461,6 +1517,7 @@ mod tests {
                     let worker = crate::module::linux::WorkerProcess::test_child(child);
                     let owner = format!("interface-retirement-repeat-{index}");
                     let endpoint = Endpoint {
+                        activation: None,
                         role: Role::Provider,
                         process: Mutex::new(Some(ProviderProcess { transport, worker })),
                         owner: owner.clone(),
@@ -1561,6 +1618,7 @@ mod tests {
         });
         let mut observer = CaptureObserver {
             connection: Some(ObserverConnection {
+                activation: None,
                 trace: trace::Trace::default(),
                 transport: TimedStream::new(socket, Instant::now() + Duration::from_secs(1))
                     .unwrap(),
@@ -1687,6 +1745,7 @@ mod tests {
                             owner: "test provider".into(),
                             layers: Vec::new(),
                             endpoint: Backend::Signed(Box::new(Endpoint {
+                                activation: None,
                                 role: Role::Provider,
                                 process: Mutex::new(None),
                                 owner: "test provider".into(),
@@ -1710,6 +1769,7 @@ mod tests {
             operation: operation.into(),
         };
         let caller = Access {
+            activation: None,
             request_deadline: None,
             routes: &session.routes,
             caller: "signed-caller",
@@ -1804,6 +1864,7 @@ mod tests {
             operation: op.into(),
         });
         let caller = Access {
+            activation: None,
             request_deadline: None,
             routes: &session.routes,
             caller: "test-consumer",

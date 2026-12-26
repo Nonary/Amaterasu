@@ -30,31 +30,50 @@ impl ConfiguredPackage {
                     &self.pinned_key,
                     source,
                     self.drivers.clone(),
+                    (&self.executable, &self.signature),
                 )
             })
             .transpose()
     }
 
     pub fn verify(&self, directory: &Path) -> Result<VerifiedModule, Error> {
-        match self
-            .update_package(directory)
-            .and_then(|package| package.map_or(Ok(None), |package| package.installed_worker()))
-        {
-            Ok(Some(module)) => return Ok(module),
+        let mut guarded = false;
+        let selected = self.update_package(directory).and_then(|package| {
+            let Some(package) = package else {
+                return Ok(None);
+            };
+            guarded = package.has_reviewed_selection().unwrap_or(true);
+            package.installed_worker()
+        });
+        match selected {
+            Ok(Some(module)) => return Ok(module.track_updates()),
             Ok(None) => (),
             Err(_) => {
                 let _ = crate::diagnostic_logger("package-updates").log_warning(
                     "Could not load a managed worker",
                     "The update configuration or installed release failed verification",
-                    "The host will verify the original configured worker instead.",
+                    "The host will check the original worker against the deployment policy.",
                 );
             }
         }
-        VerifiedModule::verify_files(
+        let module = VerifiedModule::verify_files(
             &self.id,
             &directory.join(&self.pinned_key),
             &directory.join(&self.executable),
             &directory.join(&self.signature),
-        )
+        )?;
+        if guarded && module.privilege_request().is_none() {
+            let _ = crate::diagnostic_logger("package-updates").log_warning(
+                "A worker fallback requires permission review",
+                "The original worker has no privilege declaration for this managed selection",
+                "The worker is unavailable. Other approved workers can continue.",
+            );
+            return Err(crate::updates::PermissionRequired.into());
+        }
+        Ok(if self.updates.is_some() {
+            module.track_updates()
+        } else {
+            module
+        })
     }
 }

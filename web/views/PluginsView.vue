@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import CommandList from '@/components/plugins/CommandList.vue';
 import { validCommands } from '@/components/plugins/commands';
 import PackageUpdates from '@/components/plugins/PackageUpdates.vue';
+import PluginPermissions from '@/components/plugins/PluginPermissions.vue';
 import PluginDriverList from '@/components/plugins/PluginDriverList.vue';
 import PluginSettingsEditor from '@/components/plugins/PluginSettingsEditor.vue';
 import VirtualScreenCheck from '@/components/plugins/VirtualScreenCheck.vue';
@@ -12,6 +13,7 @@ import { useUnsavedChanges } from '@/composables/useUnsavedChanges';
 import { loadPluginSettings, type PluginSettings, type PluginSettingsCatalog } from '@/services/pluginSettings';
 
 const { t } = useI18n();
+const permissions = ref<InstanceType<typeof PluginPermissions>>();
 const catalog = shallowRef<PluginSettingsCatalog>();
 const loading = ref(true);
 const failed = ref(false);
@@ -106,7 +108,8 @@ onBeforeUnmount(() => lifetime.abort());
         </select>
       </template>
     </PageHeader>
-    <PackageUpdates :plugins="catalog?.plugins" />
+    <PackageUpdates :plugins="catalog?.plugins" @permission-hold="permissions?.refresh()" />
+    <PluginPermissions ref="permissions" />
     <PluginDriverList />
     <LoadingSkeleton v-if="loading" :lines="4" :label="t('ui.plugins.loading')" />
     <InlineAlert v-else-if="failed" tone="danger" announce="assertive">

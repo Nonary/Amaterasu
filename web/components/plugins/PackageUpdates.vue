@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AppButton, InlineAlert, LoadingSkeleton, UiIcon } from '@/components/ui';
 import { updateModes, usePackageUpdates, type PluginPackage, type UpdateAction } from '@/composables/usePackageUpdates';
@@ -9,6 +9,7 @@ import type { PluginSettings } from '@/services/pluginSettings';
 import PackageSourceGuide from './PackageSourceGuide.vue';
 import PackageUpdateRow from './PackageUpdateRow.vue';
 
+const emit = defineEmits<{ permissionHold: [] }>();
 const props = defineProps<{ plugins?: readonly PluginSettings[] }>();
 const { t } = useI18n();
 const system = useSystemStore();
@@ -16,6 +17,9 @@ const { status, pending, disabled, unavailable, warning, saved, selectedMode, sa
 const headline = ref<HTMLElement>();
 const setup = ref(false);
 const packages = computed(() => status.value?.packages ?? []);
+// A held installation can add a permission review while this page is open.
+watch(() => packages.value.filter((p) => p.error === 'permissions').map((p) => p.id + '/' + p.available).join(','),
+  (held) => { if (held) emit('permissionHold'); });
 const managed = computed(() => packages.value.filter((p) => p.managed));
 const offers = computed(() => packages.value.filter((p) => p.available).length);
 const downloaded = computed(() => packages.value.filter((p) => p.downloaded).length);

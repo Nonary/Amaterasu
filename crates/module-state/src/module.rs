@@ -94,15 +94,20 @@ pub(crate) fn validate_id(id: &str) -> Result<(), Error> {
 
 /// Exact bytes signed by the publisher with its offline Ed25519 key.
 pub fn signing_message(id: &str, artifact: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(signing_input(id, artifact)?.0)
+}
+
+fn signing_input(id: &str, artifact: &[u8]) -> Result<(Vec<u8>, String), Error> {
     validate_id(id)?;
     if artifact.is_empty() || artifact.len() > MAX_ARTIFACT {
         return Err("invalid module size".into());
     }
+    let digest = Sha256::digest(artifact);
     let mut message = b"vibeshine.native-state-worker.v1\n".to_vec();
     message.extend_from_slice(id.as_bytes());
     message.push(b'\n');
-    message.extend_from_slice(&Sha256::digest(artifact));
-    Ok(message)
+    message.extend_from_slice(&digest);
+    Ok((message, HEXLOWER.encode(&digest)))
 }
 
 pub(crate) fn publisher_owner(id: &str, key: &VerifyingKey) -> String {
@@ -110,7 +115,88 @@ pub(crate) fn publisher_owner(id: &str, key: &VerifyingKey) -> String {
     format!("publisher:{fingerprint}:{id}")
 }
 
+/// Authentication and operator authorization are independent. Keep the
+/// digest of the complete signed image before removing its manifest.
+struct SignedImage {
+    digest: String,
+    owner: String,
+    artifact: Vec<u8>,
+    manifest: Option<manifest::Manifest>,
+}
+
+impl SignedImage {
+    fn verify(
+        id: &str,
+        approved_public_key_pem: &str,
+        mut artifact: Vec<u8>,
+        signature: &[u8],
+    ) -> Result<Self, Error> {
+        let (message, digest) = signing_input(id, &artifact)?;
+        let key = VerifyingKey::from_public_key_pem(approved_public_key_pem)?;
+        key.verify_strict(&message, &Signature::from_slice(signature)?)?;
+        let manifest = manifest::read(&mut artifact)?;
+        Ok(Self {
+            digest,
+            owner: publisher_owner(id, &key),
+            artifact,
+            manifest,
+        })
+    }
+
+    fn read(
+        id: &str,
+        approved_public_key: &Path,
+        artifact: &Path,
+        signature: &Path,
+    ) -> Result<Self, Error> {
+        validate_id(id)?;
+        let key = String::from_utf8(read_regular_file(approved_public_key, MAX_PUBLIC_KEY)?)?;
+        let signature = read_regular_file(signature, Signature::BYTE_SIZE)?;
+        if signature.len() != Signature::BYTE_SIZE {
+            return Err("expected a raw Ed25519 signature".into());
+        }
+        Self::verify(
+            id,
+            &key,
+            VerifiedModule::read_artifact(artifact)?,
+            &signature,
+        )
+    }
+
+    fn into_module(self) -> VerifiedModule {
+        let (drivers, _reuse, request) = self
+            .manifest
+            .map(|m| (m.drivers, m.reuse, m.privileges))
+            .unwrap_or_default();
+        VerifiedModule {
+            owner: self.owner,
+            artifact: self.artifact,
+            digest: self.digest,
+            request,
+            #[cfg(target_os = "linux")]
+            track_updates: false,
+            #[cfg(target_os = "linux")]
+            graph: None,
+            #[cfg(target_os = "linux")]
+            admin_operations: Vec::new(),
+            drivers,
+            #[cfg(target_os = "linux")]
+            reuse: _reuse,
+        }
+    }
+}
+
+/// Authenticated image. Every launch independently checks the deployment's
+/// current permission decision before issuing any worker capabilities.
 pub struct VerifiedModule {
+    digest: String,
+    request: Option<vibeshine_sdk::privileges::Request>,
+    #[cfg(target_os = "linux")]
+    track_updates: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) graph: Option<String>,
+    #[cfg(target_os = "linux")]
+    pub(crate) admin_operations: Vec<vibeshine_sdk::privileges::Operation>,
     owner: String,
     artifact: Vec<u8>,
     drivers: Vec<DriverDependency>,
@@ -123,22 +209,10 @@ impl VerifiedModule {
     pub fn verify(
         id: &str,
         approved_public_key_pem: &str,
-        mut artifact: Vec<u8>,
+        artifact: Vec<u8>,
         signature: &[u8],
     ) -> Result<Self, Error> {
-        let message = signing_message(id, &artifact)?;
-        let key = VerifyingKey::from_public_key_pem(approved_public_key_pem)?;
-        key.verify_strict(&message, &Signature::from_slice(signature)?)?;
-        let (drivers, _reuse) = manifest::read(&mut artifact)?
-            .map(|manifest| (manifest.drivers, manifest.reuse))
-            .unwrap_or_default();
-        Ok(Self {
-            owner: publisher_owner(id, &key),
-            artifact,
-            drivers,
-            #[cfg(target_os = "linux")]
-            reuse: _reuse,
-        })
+        Ok(SignedImage::verify(id, approved_public_key_pem, artifact, signature)?.into_module())
     }
 
     /// Load and verify the operator's pinned key, raw Ed25519 signature and image.
@@ -148,17 +222,43 @@ impl VerifiedModule {
         artifact: &Path,
         signature: &Path,
     ) -> Result<Self, Error> {
-        validate_id(id)?;
-        let key = String::from_utf8(read_regular_file(approved_public_key, MAX_PUBLIC_KEY)?)?;
-        let signature = read_regular_file(signature, Signature::BYTE_SIZE)?;
-        if signature.len() != Signature::BYTE_SIZE {
-            return Err("expected a raw Ed25519 signature".into());
-        }
-        Self::verify(id, &key, Self::read_artifact(artifact)?, &signature)
+        Ok(SignedImage::read(id, approved_public_key, artifact, signature)?.into_module())
+    }
+
+    /// Inspect the verified package without creating a worker, opening state
+    /// or authorizing any declared operation. Plain images have no manifest.
+    pub fn inspect_files(
+        id: &str,
+        approved_public_key: &Path,
+        artifact: &Path,
+        signature: &Path,
+    ) -> Result<serde_json::Value, Error> {
+        let image = SignedImage::read(id, approved_public_key, artifact, signature)?;
+        Ok(serde_json::json!({
+            "owner": image.owner,
+            "artifact":image.digest,
+            "requires_approval":image.manifest.as_ref().is_some_and(|m|m.privileges.is_some()),
+            "manifest": image.manifest,
+        }))
     }
 
     pub fn read_artifact(path: &Path) -> Result<Vec<u8>, Error> {
         Ok(read_regular_file(path, MAX_ARTIFACT)?)
+    }
+    pub fn artifact_digest(&self) -> &str {
+        &self.digest
+    }
+    pub fn privilege_request(&self) -> Option<&vibeshine_sdk::privileges::Request> {
+        self.request.as_ref()
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn track_updates(mut self) -> Self {
+        self.track_updates = true;
+        self
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn tracks_updates(&self) -> bool {
+        self.track_updates
     }
     pub(crate) fn owner(&self) -> &str {
         &self.owner
@@ -207,18 +307,37 @@ impl VerifiedModule {
             })
     }
 
+    /// Record the same standalone deployment the launcher would use, without
+    /// starting the executable, accessing its state or activating a worker.
+    #[cfg(target_os = "linux")]
+    pub fn review_standalone(
+        &self,
+        db: &Database,
+        protected: bool,
+    ) -> Result<Option<crate::permissions::Review>, Error> {
+        crate::permissions::Deployment::standalone(
+            crate::interfaces::WorkerAccount::select(None)?,
+            protected,
+        )
+        .preview(self, db)
+    }
+
     /// Launch with an additional operator-provisioned protected-state grant.
     #[cfg(target_os = "linux")]
     pub fn run_with_protected_state(&self, db: &Database) -> Result<(), Error> {
         WorkerLaunch::from(self).resolve(Some(db))?;
+        let account = crate::interfaces::WorkerAccount::select(None)?;
+        let activation =
+            crate::permissions::Deployment::standalone(account, true).authorize(self, Some(db))?;
         let grant = crate::protected::linux::worker_store(self)?;
         linux::run(
             self,
             db,
             Some(grant.as_ref()),
             None,
-            crate::interfaces::WorkerAccount::select(None)?,
+            account,
             linux::Resources::default(),
+            activation,
         )
     }
 
@@ -227,13 +346,17 @@ impl VerifiedModule {
         #[cfg(target_os = "linux")]
         {
             WorkerLaunch::from(self).resolve(Some(db))?;
+            let account = crate::interfaces::WorkerAccount::select(None)?;
+            let activation = crate::permissions::Deployment::standalone(account, false)
+                .authorize(self, Some(db))?;
             linux::run(
                 self,
                 db,
                 None,
                 None,
-                crate::interfaces::WorkerAccount::select(None)?,
+                account,
                 linux::Resources::default(),
+                activation,
             )
         }
         #[cfg(not(target_os = "linux"))]
@@ -327,6 +450,31 @@ mod tests {
         assert!(verify("display", &a, b"different").is_err());
         assert!(verify("display", &b, b"module").is_err());
         assert!(verify("display\n", &a, b"module").is_err());
+    }
+
+    #[test]
+    fn signed_requests_are_bound_to_the_full_authenticated_image() -> Result<(), Error> {
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let pem = key.verifying_key().to_public_key_pem(Default::default())?;
+        for level in ["user", "admin", "root"] {
+            let declaration =
+                serde_json::json!({"version":2, "drivers":[], "privileges":{"level":level}});
+            let image = package_worker(b"worker".to_vec(), &serde_json::to_vec(&declaration)?)?;
+            let sig = key.sign(&signing_message("display", &image)?).to_bytes();
+            let signed = SignedImage::verify("display", &pem, image.clone(), &sig)?;
+            assert_eq!(signed.digest, HEXLOWER.encode(&Sha256::digest(&image)));
+            assert_eq!(
+                serde_json::to_value(signed.manifest)?["privileges"]["level"],
+                level
+            );
+            assert!(
+                VerifiedModule::verify("display", &pem, image.clone(), &sig)?
+                    .privilege_request()
+                    .is_some()
+            );
+            assert!(SignedImage::verify("other", &pem, image, &sig).is_err());
+        }
+        Ok(())
     }
 
     #[test]

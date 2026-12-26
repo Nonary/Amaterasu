@@ -11,8 +11,8 @@ use std::{
 };
 use vibeshine::NetworkHost;
 use vibeshine_module_state::{
-    diagnostic_logger, read_regular_file,
-    updates::{BUNDLE_ID, MAX_RELEASE, Package, Release},
+    Database, diagnostic_logger, read_regular_file,
+    updates::{BUNDLE_ID, MAX_RELEASE, Package, PermissionRequired, Release},
 };
 use vibeshine_sdk::state::config::ConfigRecord;
 
@@ -149,6 +149,9 @@ impl Entry {
             "stage" => {
                 "The artifact failed verification or could not be written to the package directory"
             }
+            "permissions" => {
+                "The worker lacks operator approval for this deployment. The verified update remains staged"
+            }
             "install" => "The verified download changed or could not be selected for installation",
             _ => "The update worker stopped unexpectedly",
         };
@@ -166,6 +169,7 @@ impl Entry {
     fn run(
         &mut self,
         host: &NetworkHost,
+        db: &Database,
         check: bool,
         action: Action,
         progress: impl Fn(Phase),
@@ -230,13 +234,22 @@ impl Entry {
             package.stage(release, bytes).map_err(|_| "stage")?;
             self.downloaded = true;
         }
+        let held = |error: Error| {
+            if error.is::<PermissionRequired>() {
+                "permissions"
+            } else {
+                "install"
+            }
+        };
         if action == Action::Install {
             progress(Phase::Install);
-            package.install(release).map_err(|_| "install")?;
+            package.install_with_policy(release, db).map_err(held)?;
             self.installed = Some(release.version().into());
             self.restart_required = true;
             self.candidate = None;
             self.downloaded = false;
+        } else {
+            package.review_download(release, db).map_err(held)?;
         }
         Ok(())
     }
@@ -348,6 +361,7 @@ impl State {
 #[derive(Clone)]
 pub struct PackageUpdates {
     host: NetworkHost,
+    db: Database,
     policy: Arc<ConfigRecord<Mode>>,
     state: Arc<Mutex<State>>,
 }
@@ -384,6 +398,7 @@ impl PackageUpdates {
         let _ = (sessions, capture);
         Ok(Self {
             host,
+            db: pairing.plugin_settings().database().clone(),
             policy: Arc::new(ConfigRecord::new(
                 pairing.host.records.clone(),
                 "packages/automatic-v1",
@@ -528,7 +543,7 @@ impl PackageUpdates {
                 let mut jobs = jobs.into_iter().peekable();
                 while let Some((index, mut entry)) = jobs.next() {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        entry.run(&queue.host, check, action, |phase| {
+                        entry.run(&queue.host, &queue.db, check, action, |phase| {
                             if let Ok(mut state) = queue.state.lock()
                                 && let Some(progress) = &mut state.progress
                             {

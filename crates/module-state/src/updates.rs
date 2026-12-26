@@ -1,7 +1,7 @@
 //! Signed plugin releases. Only the deployment configuration selects a publisher,
 //! repository and local directory. Repository data never supplies paths or grants.
 use crate::{
-    Error, VerifiedModule,
+    Database, Error, VerifiedModule,
     module::{MAX_ARTIFACT, MAX_PUBLIC_KEY},
     read_regular_file,
 };
@@ -54,6 +54,18 @@ impl Release {
     }
 }
 
+/// Verified bytes are still staged. No change to the active version was made.
+#[derive(Debug)]
+pub struct PermissionRequired;
+
+impl std::fmt::Display for PermissionRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The signed worker update lacks approval for its deployment")
+    }
+}
+
+impl std::error::Error for PermissionRequired {}
+
 #[derive(Clone, PartialEq)]
 pub struct Package {
     id: String,
@@ -62,6 +74,7 @@ pub struct Package {
     repository: String,
     directory: PathBuf,
     base: Version,
+    original_worker: Option<(PathBuf, PathBuf)>,
     // A bundle has its own signing domain and can never be selected by a worker.
     drivers: Option<Vec<DriverDependency>>,
 }
@@ -93,12 +106,15 @@ impl Package {
         pin: &Path,
         source: &Source,
         drivers: Vec<DriverDependency>,
+        original: (&Path, &Path),
     ) -> Result<Self, Error> {
         crate::module::validate_id(id)?;
         if id == BUNDLE_ID {
             return Err("reserved bundle ID".into());
         }
-        Self::open(id, root, pin, source, Some(drivers))
+        let mut package = Self::open(id, root, pin, source, Some(drivers))?;
+        package.original_worker = Some((root.join(original.0), root.join(original.1)));
+        Ok(package)
     }
 
     fn open(
@@ -124,6 +140,7 @@ impl Package {
                 .join(&source.directory)
                 .join(format!("{id}-{fingerprint}")),
             base: version(&source.version)?,
+            original_worker: None,
             repository: source.repository.clone(),
             drivers,
         })
@@ -186,6 +203,7 @@ impl Package {
 
     fn read(&self, slot: &str) -> Result<Option<Release>, Error> {
         match read_regular_file(&self.directory.join(slot), MAX_RELEASE) {
+            Ok(data) if slot == "previous.json" && data == b"null" => Ok(None),
             Ok(data) => Ok(Some(self.verify_release(&data)?)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -340,17 +358,96 @@ impl Package {
         Ok(())
     }
 
-    pub fn install(&self, release: &Release) -> Result<(), Error> {
-        let _lock = self.lock()?;
-        let old = self.read("installed.json")?;
-        if self.downloaded()?.as_ref() != Some(release) {
+    // A reviewed selection keeps its previous signed pointer (or null for
+    // the configured original). Never silently fall back to a legacy artifact.
+    pub(crate) fn has_reviewed_selection(&self) -> Result<bool, Error> {
+        Ok(self.directory.join("previous.json").try_exists()?)
+    }
+
+    /// Register a verified staged request for operator review, without selecting it.
+    pub fn review_download(&self, release: &Release, db: &Database) -> Result<(), Error> {
+        if self.drivers.is_some() {
+            let _lock = self.lock()?;
+            self.check_selection(release, Some(db))?;
+        }
+        Ok(())
+    }
+
+    // The pointer, digest and signature are all rechecked under the deployment
+    // lock. Never authorize a release based on an earlier download or review.
+    fn check_selection(&self, release: &Release, db: Option<&Database>) -> Result<bool, Error> {
+        if self.read("downloaded.json")?.as_ref() != Some(release) || !self.newer(release)? {
             return Err("download changed before install".into());
         }
+        let Some(module) = self.verify_image(
+            release,
+            read_regular_file(&self.image(release), self.limit())?,
+        )?
+        else {
+            return Ok(false); // separately authenticated host bundle
+        };
+        let reviewed = module.privilege_request().is_some();
+        if !reviewed {
+            if self.has_reviewed_selection()? {
+                return Err(PermissionRequired.into());
+            }
+            // A configured v2 may not yet have launched or produced a DB record.
+            // Update-only deployments need not have a local original.
+            if let Some((image, signature)) = &self.original_worker
+                && image.try_exists()?
+                && VerifiedModule::verify(
+                    &self.id,
+                    &self.key,
+                    VerifiedModule::read_artifact(image)?,
+                    &read_regular_file(signature, Signature::BYTE_SIZE)?,
+                )?
+                .privilege_request()
+                .is_some()
+            {
+                return Err(PermissionRequired.into());
+            }
+        }
+        match db {
+            Some(db) => {
+                crate::permissions::approve_update(db, &module).map_err(|_| PermissionRequired)?
+            }
+            None if reviewed => return Err(PermissionRequired.into()),
+            None => (),
+        }
+        Ok(reviewed)
+    }
+
+    /// Compatibility API for distribution bundles and legacy workers only.
+    pub fn install(&self, release: &Release) -> Result<(), Error> {
+        self.install_checked(release, None)
+    }
+
+    /// Automatic and manual installs share this gate. The selected artifact
+    /// still needs a fresh launch decision for each concrete resource scope.
+    pub fn install_with_policy(&self, release: &Release, db: &Database) -> Result<(), Error> {
+        self.install_checked(release, Some(db))
+    }
+
+    fn install_checked(&self, release: &Release, db: Option<&Database>) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        let old = self.read("installed.json")?;
+        let reviewed = self.check_selection(release, db)?;
+        let retiring = if reviewed {
+            let previous = self.read("previous.json")?;
+            atomic_write(
+                &self.directory.join("previous.json"),
+                &serde_json::to_vec(&old)?,
+                false,
+            )?;
+            previous
+        } else {
+            old
+        };
         fs::rename(
             self.directory.join("downloaded.json"),
             self.directory.join("installed.json"),
         )?;
-        self.retire(old, release);
+        self.retire(retiring, release);
         Ok(())
     }
 
@@ -359,6 +456,9 @@ impl Package {
             && old.sha256 != current.sha256
             && let Ok(installed) = self.read("installed.json")
             && installed.is_none_or(|v| v.sha256 != old.sha256)
+            && self
+                .read("previous.json")
+                .is_ok_and(|previous| previous.is_none_or(|v| v.sha256 != old.sha256))
             && let Err(e) = fs::remove_file(self.image(&old))
             && e.kind() != io::ErrorKind::NotFound
         {

@@ -60,6 +60,8 @@ test('plugin forms isolate declarations, validate edits, and resolve a stale sav
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -206,6 +208,8 @@ test('the built-in Virtual Screen checks the saved capture source', async ({ pag
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -292,6 +296,8 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return updates(route);
       case '/api/metadata':
@@ -545,6 +551,8 @@ test('Windows controller choices match VHF and retain unsupported saved settings
         return route.fulfill({ json: [] });
       case '/api/config':
         return route.fulfill({ json: { revision: 1, controller: true, gamepad: model } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -586,4 +594,140 @@ test('Windows controller choices match VHF and retain unsupported saved settings
   await drivers.getByText('Driver setup instructions').click();
   await expect(drivers.getByText('Check the installed display driver.')).toBeVisible();
   await expect(drivers.locator('pre')).toHaveCount(0);
+});
+
+test('permission reviews pin identity, limit approvals and recover from stale decisions', async ({ page }) => {
+  const required = { interface: 'example.display', major: 1, operation: 'create' };
+  const optional = { ...required, operation: 'inspect' };
+  const blocked = { ...required, major: 2, operation: 'inspect' };
+  const publisher = 'a'.repeat(64);
+  const review = {
+    owner: `publisher:${publisher}:example.worker`, artifact: 'c'.repeat(64),
+    platform: 'linux-x86_64', scope: 'Seat 2 <img src="/plugin-content">', revision: 1, status: 'pending',
+    request: { level: 'user', required: [required], optional: [optional, blocked] },
+    available: [required, optional], approved: [] as typeof required[],
+  };
+  const other = {
+    ...review, owner: `publisher:${'b'.repeat(64)}:example.worker`, request: { ...review.request, level: 'admin' },
+  };
+  const root = {
+    ...review, owner: `publisher:${publisher}:example.system`, status: 'unsupported',
+    request: { level: 'root', optional: [], required: [] },
+  };
+  const unavailable = { ...review, owner: `publisher:${publisher}:example.unavailable`, available: [optional] };
+  const writes: unknown[] = [];
+  const errors: Error[] = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'operator' } });
+      case '/api/plugins/updates':
+        return route.fulfill({ json: { packages: [], mode: 'off' } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins: [] } });
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [] } });
+      case '/api/plugins/permissions': {
+        if (request.method() === 'GET') return route.fulfill({ json: { reviews: [review, other, root, unavailable] } });
+        const body = request.postDataJSON();
+        writes.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
+        if (body.revision !== review.revision) return route.fulfill({ status: 409, json: { error: 'changed' } });
+        review.revision++;
+        review.status = body.action === 'approve' ? 'approved' : body.action === 'deny' ? 'denied' : 'revoked';
+        review.approved = body.action === 'approve' ? [required, ...body.optional] : [];
+        return route.fulfill({ json: review });
+      }
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+  await page.goto(origin + '/plugins');
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ hasText: 'User' }).first();
+  await expect(row.getByText(review.scope)).toBeVisible();
+  await expect(row.getByText(publisher)).toBeVisible();
+  await expect(row.getByText(review.artifact, { exact: true })).toBeVisible();
+  await expect(page.locator('img[src="/plugin-content"]')).toHaveCount(0);
+  const admin = panel.locator('details').filter({ hasText: 'Admin' });
+  await expect(admin.getByText(/require local approval/)).toBeVisible();
+  await expect(admin.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  const system = panel.locator('details').filter({ hasText: 'example.system' });
+  await system.locator('summary').click();
+  await expect(system.getByText(/full machine trust/)).toBeVisible();
+  await expect(system.getByRole('button')).toHaveCount(0);
+  await expect(panel.locator('details').filter({ hasText: 'example.unavailable' })
+    .getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(row.getByRole('checkbox')).toHaveCount(1);
+  const extra = row.getByRole('checkbox', { name: 'example.display v1 · inspect' });
+  await expect(extra).not.toBeChecked();
+  await extra.check();
+  await panel.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'permissions-desktop');
+  await page.setViewportSize({ width: 360, height: 844 });
+  await panel.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'permissions-mobile');
+  const approve = row.getByRole('button', { name: 'Approve' });
+  await approve.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(review.artifact)).toBeVisible();
+  await expect(dialog.getByText(publisher)).toBeVisible();
+  await packageLayout(page, 'permissions-confirm');
+  await expect(dialog.getByText('example.display v1 · inspect')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toEqual([]);
+  await approve.click();
+  await dialog.getByRole('button', { name: 'Approve' }).click();
+  await expect(row.getByText('Approved', { exact: true })).toBeVisible();
+  const identity = { owner: review.owner, scope: review.scope, artifact: review.artifact };
+  expect(writes).toEqual([{ method: 'PUT', token: 'operator', body: { ...identity, revision: 1, action: 'approve', optional: [optional] } }]);
+  await expect(row.getByText('Optional · Granted')).toBeVisible();
+  const revoke = row.getByRole('button', { name: 'Revoke access' });
+  await revoke.click();
+  review.revision++;
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(panel.getByText(/Permissions changed/)).toBeVisible();
+  await expect(revoke).toBeDisabled();
+  expect(writes).toHaveLength(2);
+  await panel.getByRole('button', { name: 'Refresh permissions' }).click();
+  await expect(panel.getByText(/Permissions changed/)).toHaveCount(0);
+  await revoke.click();
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({ body: { ...identity, revision: 3, action: 'revoke', optional: [] } });
+  await admin.getByRole('button', { name: 'Deny' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toHaveLength(3);
+  expect(errors).toEqual([]);
+});
+
+test('an installation held for permissions surfaces the new review on the same page', async ({ page }) => {
+  let held = false;
+  const packages = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') held = true;
+    return route.fulfill({ json: { ...checked, packages: [{
+      ...bundle, id: 'example.capture', available: '4.0.0', downloaded: true, error: held ? 'permissions' : null,
+    }] } });
+  });
+  const permissions = page.getByRole('region', { name: 'Permissions' });
+  const install = packages.getByRole('button', { name: 'Install example.capture' });
+  await expect(install).toBeEnabled();
+  await expect(permissions).toHaveCount(0);
+  await page.route('**/api/plugins/permissions', (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { reviews: held ? [{
+      owner: `publisher:${'a'.repeat(64)}:example.capture`, artifact: 'b'.repeat(64),
+      platform: 'linux-x86_64', scope: 'Capture observer', revision: 1, status: 'unsupported',
+      request: { level: 'user', required: [], optional: [] }, available: [], approved: [],
+    }] : [] } });
+  });
+  await install.click();
+  await expect(packages.getByText(/Review the worker in Permissions/)).toBeVisible();
+  await expect(permissions.getByText('example.capture')).toBeVisible();
+  await permissions.locator('summary').click();
+  await expect(permissions.getByText(/must declare the worker operation/)).toBeVisible();
+  await expect(permissions.getByRole('button', { name: 'Approve' })).toHaveCount(0);
 });
