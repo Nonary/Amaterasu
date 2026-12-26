@@ -548,11 +548,10 @@ impl WorkerAccount {
 
 impl SessionInterfaces {
     pub fn new(account: Option<WorkerAccount>) -> Result<Self, Error> {
-        let audit = MemoryAuditRecorder::new(std::num::NonZeroUsize::new(1024).unwrap());
-        Self::with_network(
-            account,
-            NetworkHost::new(Arc::new(audit), Arc::new(StderrEmergencyLog)),
-        )
+        Ok(Self::from_selected_account(
+            WorkerAccount::select(account)?,
+            None,
+        ))
     }
 
     /// Share the host's decision authority and audit recorder with isolated workers.
@@ -560,13 +559,27 @@ impl SessionInterfaces {
         account: Option<WorkerAccount>,
         network: NetworkHost,
     ) -> Result<Self, Error> {
-        Ok(Self {
-            account: WorkerAccount::select(account)?,
+        Ok(Self::from_selected_account(
+            WorkerAccount::select(account)?,
+            Some(network),
+        ))
+    }
+
+    pub(crate) fn from_selected_account(
+        account: WorkerAccount,
+        network: Option<NetworkHost>,
+    ) -> Self {
+        let network = network.unwrap_or_else(|| {
+            let audit = MemoryAuditRecorder::new(std::num::NonZeroUsize::new(1024).unwrap());
+            NetworkHost::new(Arc::new(audit), Arc::new(StderrEmergencyLog))
+        });
+        Self {
+            account,
             network,
             settings: None,
             published: Arc::default(),
             routes: Arc::default(),
-        })
+        }
     }
 
     /// Let admitted providers, layers and observers publish and read their scoped settings.
@@ -1018,7 +1031,8 @@ impl SessionInterfaces {
         activation: Option<Activation>,
     ) -> crate::module::backend::Resources<'a> {
         crate::module::backend::Resources {
-            network: Some(self.network.plugin_network(module.owner(), media.grants())),
+            network: (!module.native_registration())
+                .then(|| self.network.plugin_network(module.owner(), media.grants())),
             encoder: media.encoder.as_ref(),
             settings: self.settings_for(
                 module,

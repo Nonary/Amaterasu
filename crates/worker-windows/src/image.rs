@@ -1,5 +1,6 @@
-//! Run only the exact bytes the publisher verifier supplied. The worker has
-//! execute and read rights in its staging folder, never create or modify.
+//! Stage the verified executable once, lock it and compare the entire image.
+//! AppContainers get read and execute access only. Native images live under
+//! Program Files with an administrator-only protected DACL.
 use super::{SystemLibrary, check, cleanup_warning, wide};
 use std::{
     ffi::OsString,
@@ -21,13 +22,19 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetDriveTypeW, GetVolumeInformationW,
     },
-    UI::Shell::FOLDERID_LocalAppData,
+    System::{SystemServices::FILE_PERSISTENT_ACLS, WindowsProgramming::DRIVE_FIXED},
+    UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFiles, KF_FLAG_DEFAULT_PATH},
 };
 
 // The shell and COM libraries load desktop components. Keep them out of
 // the worker's import table in service and SSH sessions without a desktop.
 pub(super) fn local_folder() -> io::Result<PathBuf> {
+    known_folder(&FOLDERID_LocalAppData, 0)
+}
+
+fn known_folder(id: &windows_sys::core::GUID, flags: u32) -> io::Result<PathBuf> {
     use windows_sys::core::{GUID, w};
     type KnownFolder =
         unsafe extern "system" fn(*const GUID, u32, *mut std::ffi::c_void, *mut *mut u16) -> i32;
@@ -40,10 +47,12 @@ pub(super) fn local_folder() -> io::Result<PathBuf> {
         let com = SystemLibrary::load(w!("ole32.dll"))?;
         let known_folder: KnownFolder = std::mem::transmute(shell.symbol(c"SHGetKnownFolderPath")?);
         let free: TaskMemFree = std::mem::transmute(com.symbol(c"CoTaskMemFree")?);
-        let status = known_folder(&FOLDERID_LocalAppData, 0, null_mut(), &mut raw);
+        let status = known_folder(id, flags, null_mut(), &mut raw);
         if status != 0 || raw.is_null() {
             free(raw.cast());
-            return Err(io::Error::other("no local AppData directory"));
+            return Err(io::Error::other(
+                "required Windows known folder unavailable",
+            ));
         }
         let mut len = 0;
         while *raw.add(len) != 0 {
@@ -73,13 +82,11 @@ fn lock_directory(path: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
-fn make_directory(path: &Path, account: &str, package: &str) -> io::Result<()> {
+fn make_directory(path: &Path, acl: &str) -> io::Result<()> {
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    let acl = wide(&format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{account})(A;OICI;FRFX;;;{package})(A;OICI;RC;;;OW)"
-    ));
+    let acl = wide(acl);
     let mut descriptor = null_mut();
-    // SAFETY: both SID strings originate from system tokens. Set a protected
+    // SAFETY: all SIDs are OS-provided or well-known. Set a protected
     // DACL during creation, never open an existing staging directory.
     unsafe {
         check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -101,7 +108,7 @@ fn make_directory(path: &Path, account: &str, package: &str) -> io::Result<()> {
 
 pub(super) struct Image {
     directory: PathBuf,
-    _parent: File,
+    _parents: Vec<File>,
     lock: Option<File>,
     file: Option<File>,
     created: bool,
@@ -117,10 +124,74 @@ impl Image {
         let parent = fs::canonicalize(app_data)?;
         let parent_lock = lock_directory(&parent)?;
         let directory = parent.join(format!("Amaterasu.{package}"));
-        make_directory(&directory, user, package)?;
+        let acl = format!(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})(A;OICI;FRFX;;;{package})(A;OICI;RC;;;OW)"
+        );
+        Self::create(bytes, directory, vec![parent_lock], &acl)
+    }
+
+    /// Use the machine's default Program Files location. Reject network
+    /// drives, redirecting links and volumes unable to enforce the DACL.
+    pub(super) fn native(bytes: &[u8]) -> io::Result<Self> {
+        let programs = known_folder(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT_PATH as u32)?;
+        if !programs.is_absolute()
+            || !matches!(programs.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let parents: Vec<_> = programs.ancestors().collect();
+        let root: Vec<_> = parents
+            .last()
+            .unwrap()
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let mut flags = 0;
+        // SAFETY: root is a NUL-terminated local drive root. The flags
+        // pointer is the only requested output from GetVolumeInformationW.
+        unsafe {
+            if GetDriveTypeW(root.as_ptr()) != DRIVE_FIXED {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            check(GetVolumeInformationW(
+                root.as_ptr(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &mut flags,
+                null_mut(),
+                0,
+            ))?;
+        }
+        if flags & FILE_PERSISTENT_ACLS == 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let locks = parents
+            .into_iter()
+            .rev()
+            .map(lock_directory)
+            .collect::<io::Result<_>>()?;
+        let directory = programs.join(format!(
+            "Amaterasu.Native.{:032x}",
+            super::identity::nonce()?
+        ));
+        // A filtered token for the same desktop user must not be able to
+        // modify the files, including via the owner's implicit WRITE_DAC.
+        Self::create(
+            bytes,
+            directory,
+            locks,
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)",
+        )
+    }
+
+    fn create(bytes: &[u8], directory: PathBuf, parents: Vec<File>, acl: &str) -> io::Result<Self> {
+        make_directory(&directory, acl)?;
         let mut image = Self {
             directory,
-            _parent: parent_lock,
+            _parents: parents,
             lock: None,
             file: None,
             created: false,

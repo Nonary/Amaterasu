@@ -17,6 +17,8 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 
 An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
 
+A [third-party Root provider or layer](module-state.md#approve-a-third-party-root-plugin) can use the ordinary session interfaces. The [SDK fixture](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.rs) proposes a stick deadzone at PLAY. Revoking the plugin excludes it from future callbacks. An already accepted `StreamPlan` stays fixed for that PLAY. The separately leased frame, audio, input, gamepad and launch plan hooks below remain User-only.
+
 ## Configure User processing
 
 These optional hooks let a third-party worker propose settings at PLAY. The built-in audio, input, gamepad and launch providers continue running natively with the host's authority. They do not need a worker, a manifest or a package approval. When no extension is configured, they use their existing paths.

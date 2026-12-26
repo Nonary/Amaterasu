@@ -63,9 +63,13 @@ fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         #[cfg(any(target_os = "linux", windows))]
-        [mode, database, config] if mode == "run-interfaces" => {
+        [mode, database, config, flags @ ..] if mode == "run-interfaces" => {
+            let (trust, trailing) = permissions::RootTrust::parse_prefix(flags)?;
+            if !trailing.is_empty() {
+                return Err("unexpected run-interfaces argument".into());
+            }
             let logs = init_logs(Path::new(database))?;
-            let result = session_config::run(Path::new(database), Path::new(config));
+            let result = session_config::run_with_trust(Path::new(database), Path::new(config), &trust);
             let _ = logs.flush();
             result?;
         },
@@ -87,6 +91,13 @@ fn main() -> Result<(), Error> {
         [mode, database] if mode == "list-permissions" => {
             let reviews=permissions::list(&Database::open(Path::new(database))?)?;
             println!("{}",serde_json::to_string_pretty(&reviews)?);
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        [mode, database, decision, consent] if mode == "approve-root" && consent == "--accept-full-trust" => {
+            let choice = serde_json::from_slice(&read_regular_file(Path::new(decision), 128 * 1024)?)?;
+            let approval = permissions::approve_root(&Database::open(Path::new(database))?, choice)?;
+            eprintln!("Full machine access approved. The native plugin runs outside the sandbox. Revocation cannot undo system changes.");
+            println!("{}",serde_json::to_string_pretty(&approval)?);
         }
         [mode, database, decision] if mode == "decide-permissions" => {
             let choice=serde_json::from_slice(&read_regular_file(Path::new(decision), 128 * 1024)?)?;
@@ -147,7 +158,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | approve-root DATABASE DECISION.json --accept-full-trust | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json [--trust-root-plugin PIN]... | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

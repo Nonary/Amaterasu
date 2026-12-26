@@ -3,10 +3,7 @@
 use super::events::merge;
 use crate::Pairing;
 use std::{path::Path, sync::Arc};
-use vibeshine_module_state::{
-    interfaces::{Grant, SessionInterfaces},
-    session_config,
-};
+use vibeshine_module_state::interfaces::{Grant, SessionInterfaces};
 use vibeshine_sdk::{
     interfaces::{InterfaceError, extensions::Answer},
     lifecycle::ProviderContext,
@@ -25,7 +22,7 @@ impl Pairing {
     /// and package pins must come from a trusted operator. Streaming remains
     /// available if optional hooks cannot be loaded.
     pub fn with_session_workers(self, config: &Path, host: vibeshine::NetworkHost) -> Self {
-        let graph = session_config::load(config, self.plugin_settings.clone(), host);
+        let graph = self.load_worker_graph(config, host);
         self.attach_session_interfaces(graph)
     }
 

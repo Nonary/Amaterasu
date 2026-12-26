@@ -76,6 +76,13 @@ jobs:
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example state_worker
           python3 crates/module-state/tests/permission_cli.py target/debug/vibeshine-module-state sdk/host/target/debug/examples/state_worker
+      - name: Check third-party Root admission and live revocation without host privileges
+        run: |
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example native_provider
+          host_test=$(cargo test --no-run --offline --locked -p vibeshine-core --lib --message-format=json |
+            jq -r 'select(.target.name == "vibeshine_core" and .executable != null) | .executable')
+          python3 crates/module-state/tests/native_provider.py target/debug/vibeshine-module-state \
+            sdk/host/target/debug/examples/native_provider --namespace --host-test "$host_test"
       - name: Qualify signed User session plans on Linux
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing
@@ -152,7 +159,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path sdk/host/Cargo.toml --features worker --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p vibeshine-worker-windows -- --include-ignored --test-threads=1
+          # The full-trust fixture requires an explicitly provisioned, disposable elevated host.
+          cargo test --locked -p vibeshine-worker-windows -- --include-ignored --skip full_trust_worker_rechecks_identity_approval_and_cleanup --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p vibeshine-module-state --lib interfaces:: -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -186,7 +194,7 @@ jobs:
       - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing
+          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example native_provider
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_SESSION_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_hooks.exe').Path
           cargo test --locked -p vibeshine-core --test session_worker

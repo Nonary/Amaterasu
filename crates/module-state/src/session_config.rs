@@ -1,5 +1,5 @@
 //! Operator-supplied configuration for one session of signed workers.
-use crate::permissions::{Deployment, Review};
+use crate::permissions::{Deployment, Review, RootTrust};
 use crate::{
     ConfiguredPackage as Package, Database, Error, PluginSettings, VerifiedModule, WorkerLaunch,
     interfaces::{
@@ -10,10 +10,53 @@ use crate::{
 use serde::Deserialize;
 use std::path::Path;
 use vibeshine_sdk::logging::Logger;
-use vibeshine_sdk::privileges::Operation;
+use vibeshine_sdk::privileges::{Level, Operation};
+
+/// This selector belongs to the operator's deployment. A package declaration
+/// alone cannot switch launchers, including on update or fallback.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Execution {
+    #[default]
+    Sandbox,
+    Root,
+}
+
+impl Execution {
+    fn bind(self, module: &mut VerifiedModule, trust: &RootTrust) -> Result<(), Error> {
+        if self == Self::Root {
+            if module
+                .privilege_request()
+                .is_none_or(|r| r.level != Level::Root)
+                || module.tracks_updates()
+            {
+                return Err("native execution requires a fixed, signed v2 Root package".into());
+            }
+            module.native_trust = Some(trust.clone());
+        }
+        Ok(())
+    }
+
+    fn validate(self, package: &Package, media: &WorkerMedia) -> Result<(), Error> {
+        if self == Self::Root
+            && (package.updates.is_some()
+                || media.encoder.is_some()
+                || !media.udp_peers.is_empty()
+                || !media.tcp_peers.is_empty())
+        {
+            return Err(
+                "native providers require a fixed package without sandbox media channels".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default)]
+    execution: Execution,
     #[serde(default)]
     access: WorkerAccess,
     #[serde(default)]
@@ -27,6 +70,8 @@ struct Registration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layer {
+    #[serde(default)]
+    execution: Execution,
     #[serde(default)]
     access: WorkerAccess,
     package: Package,
@@ -60,6 +105,26 @@ struct Session {
     topics: Vec<TopicConfig>,
     #[serde(default)]
     consumers: Vec<Consumer>,
+}
+
+impl Session {
+    fn account(&self) -> Result<WorkerAccount, Error> {
+        // The native-only route does not need an unused sandbox account.
+        // Its identity is internal. User input cannot select UID 0 for a
+        // sandbox and the sandbox launcher revalidates independently.
+        #[cfg(target_os = "linux")]
+        if self.worker_account.is_none()
+            && self.consumers.is_empty()
+            && !self.providers.is_empty()
+            && self.providers.iter().all(|p| {
+                p.execution == Execution::Root
+                    && p.layers.iter().all(|l| l.execution == Execution::Root)
+            })
+        {
+            return Ok(WorkerAccount { uid: 0, gid: 0 });
+        }
+        WorkerAccount::select(self.worker_account)
+    }
 }
 
 fn verify(
@@ -131,6 +196,14 @@ fn read(config: &Path) -> Result<Session, Error> {
     if let Some(display) = &session.display {
         display.validate()?;
     }
+    for provider in &session.providers {
+        provider
+            .execution
+            .validate(&provider.package, &provider.media)?;
+        for layer in &provider.layers {
+            layer.execution.validate(&layer.package, &layer.media)?;
+        }
+    }
     for op in &session.admin_operations {
         vibeshine_sdk::interfaces::Requirement::new(&op.interface, op.major, 0)
             .validate_call(&op.operation, "")?;
@@ -167,10 +240,11 @@ fn bind(
 /// running a consumer. Use the same resource descriptions as the real launcher.
 pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
     let session = read(config)?;
-    let account = WorkerAccount::select(session.worker_account)?;
+    let account = session.account()?;
     let directory = config.parent().unwrap_or(Path::new("."));
     let mut reviews = Vec::new();
-    let mut inspect = |package: Package,
+    let mut inspect = |execution: Execution,
+                       package: Package,
                        role: String,
                        mut grants: Vec<Grant>,
                        media: WorkerMedia,
@@ -186,6 +260,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             &session.binding,
             &session.admin_operations,
         );
+        execution.bind(&mut module, &RootTrust::default())?;
         if let Some(review) = Deployment::new(role, account)
             .services(&grants)
             .display(session.display.as_ref())
@@ -203,6 +278,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
         let id = provider.interface;
         let major = provider.major;
         inspect(
+            provider.execution,
             provider.package,
             format!("provider {id} v{major}"),
             provider.access.grants,
@@ -212,6 +288,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
         )?;
         for layer in provider.layers {
             inspect(
+                layer.execution,
                 layer.package,
                 format!("layer {id} v{major} {:?}", layer.operations),
                 layer.access.grants,
@@ -223,6 +300,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
     }
     for consumer in session.consumers {
         inspect(
+            Execution::Sandbox,
             consumer.package,
             "interface consumer".into(),
             consumer.grants,
@@ -254,16 +332,27 @@ pub fn load(
     settings: PluginSettings,
     network: vibeshine::NetworkHost,
 ) -> Result<SessionInterfaces, Error> {
+    load_with_trust(config, settings, network, &RootTrust::default())
+}
+
+/// Load a graph for a host with independent, local Root launch pins.
+pub fn load_with_trust(
+    config: &Path,
+    settings: PluginSettings,
+    network: vibeshine::NetworkHost,
+    trust: &RootTrust,
+) -> Result<SessionInterfaces, Error> {
     let session = read(config)?;
     if !session.consumers.is_empty() {
         return Err("Live interface sessions cannot contain one-shot consumers".into());
     }
-    let interfaces = SessionInterfaces::with_network(session.worker_account, network)?;
+    let interfaces = SessionInterfaces::from_selected_account(session.account()?, Some(network));
     compose(
         config,
         settings,
         interfaces,
         session,
+        trust,
         "The host will not activate this interface configuration.",
     )
 }
@@ -273,6 +362,7 @@ fn compose(
     settings: PluginSettings,
     interfaces: SessionInterfaces,
     session: Session,
+    trust: &RootTrust,
     provider_outcome: &str,
 ) -> Result<SessionInterfaces, Error> {
     let directory = config.parent().unwrap_or(Path::new("."));
@@ -298,6 +388,7 @@ fn compose(
             provider_outcome,
         )?;
         if let Some(module) = &mut module {
+            provider.execution.bind(module, trust)?;
             bind(
                 module,
                 &mut provider.access.grants,
@@ -315,6 +406,7 @@ fn compose(
                 provider_outcome,
             )?;
             if let Some(module) = &mut module {
+                layer.execution.bind(module, trust)?;
                 bind(
                     module,
                     &mut layer.access.grants,
@@ -382,17 +474,23 @@ fn compose(
 
 /// Run configured consumers in order against the same graph.
 pub fn run(database: &Path, config: &Path) -> Result<(), Error> {
+    run_with_trust(database, config, &RootTrust::default())
+}
+
+/// Run a CLI graph using pins from the operator's process arguments.
+pub fn run_with_trust(database: &Path, config: &Path, trust: &RootTrust) -> Result<(), Error> {
     let mut session = read(config)?;
+    let interfaces = SessionInterfaces::from_selected_account(session.account()?, None);
     let consumers = std::mem::take(&mut session.consumers);
     let binding = session.binding.clone();
     let elevated = session.admin_operations.clone();
     let db = Database::open(database)?;
-    let interfaces = SessionInterfaces::new(session.worker_account)?;
     let interfaces = compose(
         config,
         PluginSettings::new(db.clone()),
         interfaces,
         session,
+        trust,
         "The interface session will stop before any consumers run.",
     )?;
     let directory = config.parent().unwrap_or(Path::new("."));

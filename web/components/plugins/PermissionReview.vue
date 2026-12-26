@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { AppButton, ConfirmDialog, StatusBadge, UiIcon, type StatusTone } from '@/components/ui';
+import { AppButton, ConfirmDialog, InlineAlert, StatusBadge, UiIcon, type StatusTone } from '@/components/ui';
 import type { Action, Operation, Review } from '@/services/pluginPermissions';
 
 const props = defineProps<{ review: Review; disabled: boolean; isolation?: Review['isolation'] }>();
@@ -19,6 +19,7 @@ const tones: Record<Review['status'], StatusTone> = {
   pending: 'warning', approved: 'success', denied: 'neutral', revoked: 'danger', unsupported: 'neutral',
 };
 const identity = computed(() => props.review.owner.split(':'));
+const root = computed(() => props.review.request.level === 'root');
 const editable = computed(() => props.review.request.level === 'user' &&
   ['pending', 'denied', 'revoked'].includes(props.review.status));
 const missing = computed(() => props.review.request.required.some((op) => !has(props.review.available, op)));
@@ -48,13 +49,15 @@ function submit() {
       <span class="level">{{ t('ui.permissions.level.' + review.request.level) }}</span>
       <StatusBadge compact :tone="tones[review.status]" :label="t('ui.permissions.status.' + review.status)" announce="polite" />
     </summary>
+    <InlineAlert v-if="root && review.status !== 'unsupported'" class="trust" tone="warning"
+      :title="t('ui.permissions.root')">{{ t('ui.permissions.root_scope') }}</InlineAlert>
     <dl>
       <dt>{{ t('ui.permissions.publisher') }}</dt><dd><code>{{ identity[1] }}</code></dd>
       <dt>{{ t('ui.permissions.artifact') }}</dt><dd><code>{{ review.artifact }}</code></dd>
       <dt>{{ t('ui.permissions.scope') }}</dt><dd><bdi>{{ review.scope }}</bdi></dd>
       <dt>{{ t('ui.permissions.platform') }}</dt><dd>{{ review.platform }}</dd>
       <template v-if="isolation">
-        <dt>{{ t('ui.permissions.isolation') }}</dt>
+        <dt>{{ t(root ? 'ui.permissions.execution' : 'ui.permissions.isolation') }}</dt>
         <dd>{{ t('ui.permissions.backend.' + isolation.backend) }}</dd>
         <dt>{{ t('ui.permissions.last_check') }}</dt>
         <dd>{{ t('ui.permissions.active', isolation.active) }}</dd>
@@ -73,15 +76,21 @@ function submit() {
         </span>
       </li>
     </ul>
-    <p v-else>{{ t('ui.permissions.empty') }}</p>
-    <p v-if="review.request.level === 'root'">{{ t('ui.permissions.root') }}</p>
+    <p v-else-if="!root">{{ t('ui.permissions.empty') }}</p>
+    <template v-if="root">
+      <p v-if="review.status === 'unsupported'">{{ t('ui.permissions.root_unsupported') }}</p>
+      <p v-else-if="review.status === 'approved'">{{ t('ui.permissions.root_activation') }}</p>
+      <p v-else-if="review.status === 'revoked'">{{ t('ui.permissions.root_retirement') }}</p>
+      <p v-else-if="missing">{{ t('ui.permissions.missing') }}</p>
+      <p v-else>{{ t('ui.permissions.root_local') }}</p>
+    </template>
     <p v-else-if="review.status === 'unsupported'">{{ t('ui.permissions.unsupported') }}</p>
     <p v-else-if="review.status === 'approved'">
       {{ t(isolation?.active ? 'ui.permissions.change' : 'ui.permissions.activation') }}
     </p>
     <p v-else-if="review.request.level === 'admin'">{{ t('ui.permissions.local') }}</p>
     <p v-else-if="missing">{{ t('ui.permissions.missing') }}</p>
-    <p v-if="review.status === 'revoked'">{{ t('ui.permissions.retirement') }}</p>
+    <p v-if="!root && review.status === 'revoked'">{{ t('ui.permissions.retirement') }}</p>
     <div class="toolbar">
       <AppButton v-if="editable" :label="t('ui.permissions.action.approve')" variant="primary"
         :disabled="disabled || missing" @click="action = 'approve'" />
@@ -92,7 +101,7 @@ function submit() {
     </div>
     <ConfirmDialog v-if="action" :open="true" :title="t('ui.permissions.confirm.' + action, { name: identity[2] })"
       :confirm-label="t('ui.permissions.action.' + action)" :tone="action === 'revoke' ? 'danger' : 'default'"
-      :description="t('ui.permissions.detail.' + action)"
+      :description="t(root && action === 'revoke' ? 'ui.permissions.detail.revoke_root' : 'ui.permissions.detail.' + action)"
       @confirm="submit" @update:open="action = undefined">
       <div class="confirm-content">
         <span>{{ t('ui.permissions.publisher') }}</span>
@@ -111,6 +120,7 @@ function submit() {
 <style scoped>
 .review, .confirm-content { overflow-wrap: anywhere; }
 .review { border-top: 1px solid var(--line); }
+.trust { margin-block: 0.25rem 1rem; }
 summary, .operations li, label { display: flex; align-items: center; gap: 0.5rem; }
 summary { cursor: pointer; flex-wrap: wrap; min-height: 3rem; padding-block: 0.5rem; list-style: none; }
 summary::-webkit-details-marker { display: none; }

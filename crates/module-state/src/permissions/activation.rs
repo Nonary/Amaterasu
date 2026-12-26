@@ -11,7 +11,9 @@ use std::{
     },
     time::Duration,
 };
-use vibeshine_sdk::privileges::{EffectiveGrants, Operation, WORKER_INTERFACE, WORKER_MAJOR};
+use vibeshine_sdk::privileges::{
+    EffectiveGrants, Level, NativeApproval, Operation, WORKER_INTERFACE, WORKER_MAJOR,
+};
 
 /// Selection comes from the trusted caller, never the worker's environment.
 /// Keep operation grants separate from the concrete account and endpoints.
@@ -158,6 +160,18 @@ impl<'a> Deployment<'a> {
             "{} · UID {} GID {}",
             self.role, self.account.uid, self.account.gid
         );
+        if module.native_registration() {
+            if module.graph.is_none()
+                || module.tracks_updates()
+                || self.required.is_some()
+                || module
+                    .privilege_request()
+                    .is_none_or(|r| r.level != Level::Root)
+            {
+                return Err("expected a pinned native interface provider or layer".into());
+            }
+            scope = super::native::scope(&self.role)?;
+        }
         if let Some(channel) = self.required {
             if channel.user_only {
                 scope.push_str(" · User only");
@@ -208,7 +222,16 @@ impl<'a> Deployment<'a> {
         self.resolve(module, db)
             .map_err(|e| -> Error { Box::new(super::Blocked(e)) })
             .inspect_err(|_| {
-                let _ = crate::diagnostic_logger(module.owner()).log_warning(
+                let logger = crate::diagnostic_logger(module.owner());
+                if module.native_registration() {
+                    let _ = logger.log_warning(
+                        "Native Root provider or layer unavailable",
+                        "The host could not confirm its privileged identity, local approval and matching startup pin",
+                        "This plugin will not start. Check the reviewed deployment and trusted host arguments.",
+                    );
+                    return;
+                }
+                let _ = logger.log_warning(
                     "Worker permission check failed",
                     "The current package and deployment lack a usable operator decision",
                     "This worker will not start. Review plugin permissions and the configured resources.",
@@ -290,8 +313,11 @@ impl<'a> Deployment<'a> {
         let Some(record) = self.record(module, db)? else {
             return Ok(None);
         };
-        let activation =
-            Activation::new(db.ok_or("worker permission database unavailable")?, record)?;
+        let activation = Activation::new(
+            db.ok_or("worker permission database unavailable")?,
+            record,
+            module.native_trust.as_ref(),
+        )?;
         if self.required.is_some_and(|channel| {
             !activation.allows_worker(channel.operation)
                 || (channel.user_only
@@ -306,6 +332,31 @@ impl<'a> Deployment<'a> {
 // Index only live generations. A worker keeps its exact original decision,
 // never a mutable view that might inherit a later approval.
 static LIVE: Mutex<Vec<Weak<Live>>> = Mutex::new(Vec::new());
+// Retain a separate wire type for native startup. A native approval
+// cannot be decoded or supplied as an isolated worker's grant snapshot.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Grants {
+    Sandbox(EffectiveGrants),
+    Native(NativeApproval),
+}
+
+impl Grants {
+    fn level(&self) -> Level {
+        match self {
+            Self::Sandbox(g) => g.level(),
+            Self::Native(_) => Level::Root,
+        }
+    }
+
+    fn allows(&self, interface: &str, major: u16, operation: &str) -> bool {
+        match self {
+            Self::Sandbox(g) => g.allows(interface, major, operation),
+            Self::Native(g) => g.allows(interface, major, operation),
+        }
+    }
+}
+
 struct Live {
     owner: String,
     artifact: String,
@@ -313,7 +364,7 @@ struct Live {
     valid: Arc<AtomicBool>,
     confirmed: AtomicBool,
     reader: Mutex<Connection>,
-    grants: EffectiveGrants,
+    grants: Grants,
     json: String,
 }
 
@@ -352,7 +403,11 @@ pub(super) fn invalidate(generation: &str) {
 pub(crate) struct Activation(Arc<Live>);
 
 impl Activation {
-    fn new(db: &Database, (review, generation): Record) -> Result<Self, Error> {
+    fn new(
+        db: &Database,
+        (review, generation): Record,
+        trust: Option<&super::RootTrust>,
+    ) -> Result<Self, Error> {
         let Some(generation) = generation else {
             return Err(match review.status {
                 Status::Pending => "worker is pending operator approval",
@@ -373,7 +428,25 @@ impl Activation {
         {
             return Err("inconsistent worker approval".into());
         }
-        let grants = EffectiveGrants::new(request.level, review.revision, review.approved)?;
+        let grants = match (request.level, trust) {
+            (Level::Root, Some(pins)) => {
+                pins.check(&review, &generation)?;
+                Grants::Native(NativeApproval::new(
+                    review.owner.clone(),
+                    review.artifact.clone(),
+                    review.revision,
+                    review.approved,
+                )?)
+            }
+            (Level::Root, None) | (_, Some(_)) => {
+                return Err("worker execution path does not match the approved level".into());
+            }
+            (level, None) => Grants::Sandbox(EffectiveGrants::new(
+                level,
+                review.revision,
+                review.approved,
+            )?),
+        };
         let json = serde_json::to_string(&grants)?;
         // An independent, bounded read-only connection keeps supervision
         // outside the streaming path and the main state connection's mutex.
@@ -415,8 +488,13 @@ impl Activation {
     pub fn active(&self) -> bool {
         self.0.valid.load(Ordering::Acquire)
     }
+    // Execution kind is immutable even after revocation. Never switch a
+    // retiring process to the other launcher.
+    pub fn is_native(&self) -> bool {
+        matches!(self.0.grants, Grants::Native(_))
+    }
     pub fn is_admin(&self) -> bool {
-        self.active() && self.0.grants.level() == vibeshine_sdk::privileges::Level::Admin
+        self.active() && matches!(self.0.grants.level(), Level::Admin | Level::Root)
     }
     pub fn user_gate(&self, channel: &str) -> Option<ActivationGate> {
         (self.0.grants.level() == vibeshine_sdk::privileges::Level::User
@@ -460,9 +538,11 @@ pub(crate) fn check_launch(
     activation: Option<&Activation>,
 ) -> Result<(), Error> {
     match (module.privilege_request(), activation) {
-        (None, None) => Ok(()),
-        (Some(_), Some(a))
-            if a.0.owner == module.owner()
+        (None, None) if !module.native_registration() => Ok(()),
+        (Some(request), Some(a))
+            if a.is_native() == module.native_registration()
+                && a.0.grants.level() == request.level
+                && a.0.owner == module.owner()
                 && a.0.artifact == module.artifact_digest()
                 && a.refresh() =>
         {
@@ -480,7 +560,14 @@ pub(crate) fn check_launch(
 }
 
 /// Runtime evidence is process-local and never persisted with a decision.
-pub(super) fn observed(generation: Option<&str>) -> super::Isolation {
+pub(super) fn observed(
+    review: &super::Review,
+    generation: Option<&str>,
+) -> Option<super::Isolation> {
+    let native = review.request.level == Level::Root;
+    if native && review.status == Status::Unsupported {
+        return None;
+    }
     let active = generation.map_or(0, |generation| {
         LIVE.lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -493,13 +580,15 @@ pub(super) fn observed(generation: Option<&str>) -> super::Isolation {
             })
             .count()
     });
-    super::Isolation {
-        backend: if cfg!(windows) {
+    Some(super::Isolation {
+        backend: if native {
+            "native"
+        } else if cfg!(windows) {
             "appcontainer"
         } else {
             "bubblewrap"
         }
         .into(),
         active,
-    }
+    })
 }

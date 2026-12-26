@@ -752,6 +752,82 @@ test('isolation follows the host process snapshot independently of approval on d
   await expect(row.getByText('Approved', { exact: true })).toBeVisible();
 });
 
+test('Root needs local approval and a startup pin, but the console can deny and revoke it', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const optional = { interface: 'vibeshine.worker', major: 1, operation: 'settings' };
+  const identity = {
+    owner: `publisher:${'a'.repeat(64)}:example.native`, artifact: 'b'.repeat(64), scope: 'Native provider · full trust',
+  };
+  const review = {
+    ...identity, platform: 'linux-x86_64', revision: 1, status: 'pending',
+    request: { level: 'root', required: [], optional: [optional] },
+    available: [optional], approved: [] as typeof optional[],
+    isolation: { backend: 'native', active: 0 },
+  };
+  const writes: unknown[] = [];
+  await page.route('**/api/plugins/permissions', (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { reviews: [review] } });
+    const body = request.postDataJSON();
+    writes.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
+    if (body.action !== 'deny' && body.action !== 'revoke') return route.fulfill({ status: 403 });
+    review.status = body.action === 'deny' ? 'denied' : 'revoked';
+    review.revision++;
+    review.approved = [];
+    review.isolation.active = 0;
+    return route.fulfill({ json: review });
+  });
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ hasText: 'example.native' });
+  const dialog = page.getByRole('dialog');
+  const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
+  await expect(row.getByText(/full machine trust/)).toBeVisible();
+  await expect(row.getByText(/only control what it can request through Amaterasu/)).toBeVisible();
+  await expect(row.getByText('Native process without a sandbox')).toBeVisible();
+  await expect(row.getByText(/approve-root.*--trust-root-plugin/)).toBeVisible();
+  await expect(row.getByRole('checkbox')).toHaveCount(0);
+  await expect(row.getByRole('button')).toHaveCount(1);
+  await row.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'root-approval-desktop');
+  await row.getByRole('button', { name: 'Deny' }).click();
+  await dialog.getByRole('button', { name: 'Deny' }).click();
+  await expect(row.getByText('Denied', { exact: true })).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+
+  // A local administrator approved this exact artifact and scope on the host.
+  review.status = 'approved';
+  review.approved = [optional];
+  review.revision++;
+  review.isolation.active = 1;
+  await refresh.click();
+  await expect(row.getByText('1 active worker in this host process')).toBeVisible();
+  await expect(row.getByText(/--trust-root-plugin/)).toBeVisible();
+  await expect(row.getByText('Optional · Granted')).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(1);
+  await page.setViewportSize({ width: 360, height: 844 });
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'root-active-mobile');
+
+  // Incompatible process metadata must neither imply isolation nor block revocation.
+  review.isolation.backend = 'appcontainer';
+  await refresh.click();
+  await expect(row.getByText(/AppContainer|active worker|Native process/)).toHaveCount(0);
+  await row.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(dialog.getByText(/cannot undo system changes/)).toBeVisible();
+  await expect(dialog.getByText(review.artifact, { exact: true })).toBeVisible();
+  await packageLayout(page, 'root-revoke-mobile');
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  await expect(row.getByText(/Check the system for changes/)).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(0);
+  expect(writes).toEqual([
+    { method: 'PUT', token: 'authorized-operator', body: { ...identity, revision: 1, action: 'deny', optional: [] } },
+    { method: 'PUT', token: 'authorized-operator', body: { ...identity, revision: 3, action: 'revoke', optional: [] } },
+  ]);
+});
+
 test('an installation held for permissions surfaces the new review on the same page', async ({ page }) => {
   let held = false;
   const packages = await openPackages(page, (route) => {

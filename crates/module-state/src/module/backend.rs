@@ -142,7 +142,7 @@ impl Watch {
 fn cleanup_warning(logger: &Logger, reason: impl Into<String>) {
     CleanupFailure::new(reason).warn(
         logger,
-        "Isolated worker cleanup was incomplete",
+        "Worker cleanup was incomplete",
         "The host continues teardown and may start another provider.",
     );
 }
@@ -305,7 +305,7 @@ impl Owner {
             warn_within(
                 &self.logger,
                 reason,
-                "Isolated worker cleanup was incomplete",
+                "Worker cleanup was incomplete",
                 "The host continues teardown and may start another provider.",
                 deadline.saturating_duration_since(Instant::now()),
             )
@@ -356,10 +356,7 @@ impl Owner {
             Ok(exit) => Some(exit),
             Err(reason) => {
                 if let Err(e) = child.kill() {
-                    warn(format!(
-                        "Stopping the isolated worker failed ({})",
-                        e.kind()
-                    ));
+                    warn(format!("Stopping the worker failed ({})", e.kind()));
                 }
                 warn(reason);
                 // Reap a promptly killed process even if its diagnostic sink is stalled.
@@ -531,6 +528,16 @@ fn prepare(
         return Err("Missing or conflicting processor device grant".into());
     }
     if let Some(approval) = &activation {
+        if approval.is_native()
+            && (resources.stdio_settings
+                || resources.observer_error_replies
+                || resources.encoder.is_some()
+                || resources.network.is_some())
+        {
+            return Err(
+                "native Root approval is valid only for an interface provider or layer".into(),
+            );
+        }
         if !approval.allows_worker("network") {
             resources.network = None;
         }

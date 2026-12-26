@@ -40,6 +40,8 @@ pub struct Pairing {
     pub(crate) steam_artwork_broker: Option<crate::steam_artwork_broker::SteamArtworkBroker>,
     pub(crate) config: crate::config::CoreConfig,
     pub(crate) plugin_settings: vibeshine_module_state::PluginSettings,
+    #[cfg(any(target_os = "linux", windows))]
+    root_trust: vibeshine_module_state::permissions::RootTrust,
     encoder: crate::encoder::EncoderModule,
     #[cfg(target_os = "linux")]
     virtual_screen: crate::capture::VirtualScreenModule,
@@ -171,6 +173,8 @@ impl Pairing {
             encoder: crate::encoder::EncoderModule::from_records(host.records.clone())?,
             protocol: crate::client::Adapter::from_records(host.records.as_ref())?,
             plugin_settings,
+            #[cfg(any(target_os = "linux", windows))]
+            root_trust: Default::default(),
             config: crate::config::CoreConfig::new(host.records.clone())?,
             library_source: Box::new(vibeshine_steam_library::SteamProvider::default()),
             steam_artwork_broker: None,
@@ -211,6 +215,31 @@ impl Pairing {
         let snapshot = self.config.snapshot()?;
         logs.set_minimum_level(snapshot.revision, snapshot.value.minimum_log_level());
         Ok(())
+    }
+
+    /// Opt in to exact locally approved native deployments before installing
+    /// worker graphs. Only pass pins from the trusted host's startup options.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn with_root_trust(
+        mut self,
+        trust: vibeshine_module_state::permissions::RootTrust,
+    ) -> Self {
+        self.root_trust = trust;
+        self
+    }
+
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    pub(crate) fn load_worker_graph(
+        &self,
+        path: &Path,
+        host: vibeshine::NetworkHost,
+    ) -> Result<vibeshine_module_state::interfaces::SessionInterfaces, Error> {
+        vibeshine_module_state::session_config::load_with_trust(
+            path,
+            self.plugin_settings.clone(),
+            host,
+            &self.root_trust,
+        )
     }
 
     /// Settings registrations shared by the console and this host's plugin loader.

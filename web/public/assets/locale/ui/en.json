@@ -1431,7 +1431,7 @@
     },
     "permissions": {
       "title": "Permissions",
-      "description": "Each decision applies to one signed package and scope. Select any optional operations before approval.",
+      "description": "Each decision applies to one signed package and scope. You can approve User requests here. Admin and Root require local approval.",
       "refresh": "Refresh permissions",
       "level": {
         "user": "User",
@@ -1450,7 +1450,9 @@
       "scope": "Scope",
       "platform": "Platform",
       "isolation": "Isolation",
+      "execution": "Execution",
       "backend": {
+        "native": "Native process without a sandbox",
         "bubblewrap": "Linux Bubblewrap",
         "appcontainer": "Windows AppContainer + Job Object"
       },
@@ -1465,7 +1467,12 @@
       "empty": "This package requests no additional operations.",
       "local": "Admin requests require local approval. Use list-permissions and decide-permissions on the host.",
       "unsupported": "The signed request must declare the worker operation for this role as required. Review the scope and update the package.",
-      "root": "Root requires full machine trust. This host cannot launch Root packages.",
+      "root": "Root requires full machine trust",
+      "root_scope": "This plugin can read files, run programs and change system settings. The operations listed here only control what it can request through Amaterasu.",
+      "root_unsupported": "Root requires full machine trust. This launch path cannot run Root plugins.",
+      "root_local": "Only a local administrator can approve this plugin with approve-root. To run it, start the host with --trust-root-plugin and the returned pin.",
+      "root_activation": "Each host startup requires --trust-root-plugin and the pin from local approval. Revocation cannot undo system changes.",
+      "root_retirement": "The host has withdrawn approval. The plugin may still be stopping. Check the system for changes the plugin made.",
       "activation": "Approval applies at the next worker launch. Revoke access before changing the selection.",
       "retirement": "The host has withdrawn approval. An existing worker may still be stopping.",
       "missing": "The current configuration does not provide every required operation.",
@@ -1482,7 +1489,8 @@
       "detail": {
         "approve": "This package can run with the selected operations at its next launch.",
         "deny": "The host will keep this package inactive until you approve it.",
-        "revoke": "Revocation blocks future launches and starts retiring the worker. Its current work may be interrupted."
+        "revoke": "Revocation blocks future launches and starts retiring the worker. Its current work may be interrupted.",
+        "revoke_root": "Amaterasu will block future launches and try to stop the Root plugin. Revocation cannot undo system changes or guarantee that other programs it started will stop."
       },
       "load_failed": "The host could not load permissions. Refresh to try again.",
       "save_failed": "The host could not confirm the decision. Refresh permissions before deciding again.",

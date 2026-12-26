@@ -12,7 +12,11 @@ use vibeshine_sdk::{
 #[cfg(any(target_os = "linux", windows))]
 mod activation;
 #[cfg(any(target_os = "linux", windows))]
+mod native;
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use activation::{Activation, ActivationGate, Deployment, check_launch};
+#[cfg(any(target_os = "linux", windows))]
+pub use native::{RootApproval, RootTrust, approve_root};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS worker_deployments (
@@ -134,8 +138,8 @@ pub fn list(db: &Database) -> Result<Vec<Review>, Error> {
                 let (json, _generation)=data?;
                 let mut review: Review=serde_json::from_str(&json)?;
                 #[cfg(any(target_os="linux",windows))]
-                if review.request.level != Level::Root {
-                    review.isolation=Some(activation::observed(_generation.as_deref()));
+                {
+                    review.isolation=activation::observed(&review, _generation.as_deref());
                 }
                 Ok(review)
             })
@@ -200,6 +204,7 @@ fn register(
         .filter(|op| {
             offered.contains(op)
                 && (request.level == Level::Admin
+                    || module.native_registration()
                     || (!elevated.contains(op)
                         && op.interface != vibeshine_sdk::interfaces::display::ID))
         })
@@ -225,7 +230,7 @@ fn register(
         request: request.clone(),
         available,
         approved: Vec::new(),
-        status: if request.level == Level::Root
+        status: if (request.level == Level::Root && !module.native_registration())
             || required_channel.is_some_and(|channel| !channel.accepts(request))
         {
             Status::Unsupported
@@ -239,19 +244,26 @@ fn register(
     Ok((review, None))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Console,
+    Local,
+    Native,
+}
+
 /// Authenticated console action. Elevated approval is restricted to the local
-/// deployment operator. Revocation is available for either approved tier.
+/// deployment operator. Revocation is available for every approved tier.
 pub fn decide(db: &Database, decision: Decision) -> Result<Review, Error> {
-    apply(db, decision, false)
+    apply(db, decision, Origin::Console).map(|(r, _)| r)
 }
 
 /// Trusted local operator entry point. Never expose this on a worker or web route.
 pub fn decide_local(db: &Database, decision: Decision) -> Result<Review, Error> {
-    apply(db, decision, true)
+    apply(db, decision, Origin::Local).map(|(r, _)| r)
 }
 
-fn apply(db: &Database, decision: Decision, local: bool) -> Result<Review, Error> {
-    let (review, old) = write(db, |tx| {
+fn apply(db: &Database, decision: Decision, origin: Origin) -> Result<Record, Error> {
+    let (review, old, generation) = write(db, |tx| {
         let (mut review, old) = lookup(tx, &decision.owner, &decision.artifact, &decision.scope)?
             .ok_or(StateError::Conflict)?;
         if review.revision != decision.revision {
@@ -266,8 +278,8 @@ fn apply(db: &Database, decision: Decision, local: bool) -> Result<Review, Error
         match decision.action {
             Action::Approve => {
                 if review.status == Status::Approved
-                    || request.level == Level::Root
-                    || (request.level == Level::Admin && !local)
+                    || (request.level == Level::Root) != (origin == Origin::Native)
+                    || (request.level == Level::Admin && origin == Origin::Console)
                     || !request
                         .required
                         .iter()
@@ -316,7 +328,17 @@ fn apply(db: &Database, decision: Decision, local: bool) -> Result<Review, Error
                 review.artifact
             ],
         )?;
-        Ok((review, old))
+        // Fetch the exact generation written by this transaction. Do not
+        // reread a later approval after dropping the database lock.
+        let generation = if approved && origin == Origin::Native {
+            tx.query_row(
+                "SELECT generation FROM worker_permissions WHERE owner=?1 AND platform=?2 AND scope=?3 AND artifact=?4",
+                params![review.owner, platform(), review.scope, review.artifact], |row| row.get(0),
+            )?
+        } else {
+            None
+        };
+        Ok((review, old, generation))
     })?;
     if let Some(_generation) = old {
         #[cfg(any(target_os = "linux", windows))]
@@ -324,10 +346,10 @@ fn apply(db: &Database, decision: Decision, local: bool) -> Result<Review, Error
     }
     #[cfg(any(target_os = "linux", windows))]
     let review = Review {
-        isolation: Some(activation::observed(None)),
+        isolation: activation::observed(&review, None),
         ..review
     };
-    Ok(review)
+    Ok((review, generation))
 }
 
 fn legacy_allowed(tx: &Transaction<'_>, owner: &str) -> Result<bool, Error> {
@@ -339,6 +361,13 @@ fn legacy_allowed(tx: &Transaction<'_>, owner: &str) -> Result<bool, Error> {
 /// registered deployments. The existing package stays selectable while pending.
 pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(), Error> {
     let ready = write(db, |tx| {
+        if module
+            .privilege_request()
+            .is_some_and(|r| r.level == Level::Root)
+        {
+            // A release pointer is never a trusted native installation.
+            return Ok(false);
+        }
         if module.privilege_request().is_none() {
             // A registered live role always requires a v2 declaration, even
             // when the initial request is still pending.

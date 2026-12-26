@@ -28,6 +28,33 @@ fn pending(db: &Database, level: &str) {
     assert!(worker.run(db).is_err());
 }
 
+// The HTTPS fixture only queues a signed package. It never requests real
+// elevation or executes the image.
+fn pending_native(db: &Database, fixture: &Fixture) {
+    use std::fs;
+    let key = SigningKey::from_bytes(&[27; 32]);
+    let package = package_worker(
+        b"review only".to_vec(),
+        br#"{"version":2,"drivers":[],"privileges":{"level":"root"}}"#,
+    )
+    .unwrap();
+    let signature = key.sign(&signing_message("example.native", &package).unwrap());
+    fs::write(fixture.root.join("worker"), package).unwrap();
+    fs::write(fixture.root.join("plugin.sig"), signature.to_bytes()).unwrap();
+    let path = fixture.root.join("native.json");
+    fs::write(
+        &path,
+        json!({"providers":[{
+            "execution":"root", "interface":"example.native", "major":1,
+            "package":{"id":"example.native","pinned_key":"publisher.pem",
+                       "signature":"plugin.sig","executable":"worker"}
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    vibeshine_module_state::session_config::review(db, &path).unwrap();
+}
+
 fn decision(review: &Value, action: &str) -> Value {
     json!({
         "owner":review["owner"],"artifact":review["artifact"],"scope":review["scope"],
@@ -132,6 +159,27 @@ fn permission_reviews_require_an_operator_and_the_current_revision() {
             .0
             .starts_with("HTTP/1.1 400")
     );
+
+    pending_native(&db, &fixture);
+    let catalog = client.json("GET", API, None);
+    let native = catalog["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["isolation"]["backend"] == "native")
+        .unwrap();
+    assert_eq!(native["status"], "pending");
+    assert_eq!(native["isolation"]["active"], 0);
+    assert!(native.get("launch_pin").is_none());
+    assert!(
+        client
+            .call("PUT", API, Some(decision(native, "approve")))
+            .0
+            .starts_with("HTTP/1.1 400")
+    );
+    assert_eq!(client.json("GET", API, None), catalog);
+    let denied = client.json("PUT", API, Some(decision(native, "deny")));
+    assert_eq!(denied["status"], "denied");
 }
 
 #[test]
@@ -152,6 +200,7 @@ fn permissions_in_browser() {
     for level in ["user", "admin", "root"] {
         pending(&db, level);
     }
+    pending_native(&db, &fixture);
     let result = Command::new(web.join("node_modules/.bin/playwright"))
         .args(["test", "permissions.spec.ts", "--reporter=line", "--output"])
         .arg(fixture.root.join("playwright"))
@@ -175,4 +224,5 @@ fn permissions_in_browser() {
     assert_eq!(status(":example.user"), Status::Revoked);
     assert_eq!(status(":example.admin"), Status::Denied);
     assert_eq!(status(":example.root"), Status::Unsupported);
+    assert_eq!(status(":example.native"), Status::Denied);
 }

@@ -190,7 +190,7 @@ fn main() -> Result<(), Error> {
     }
     let [database, http, https, peers @ ..] = args.as_slice() else {
         return Err(
-            "usage: vibeshine-core serve DATABASE [--init-port PORT] [PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
+            "usage: vibeshine-core serve DATABASE [--trust-root-plugin PIN]... [--init-port PORT] [PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
         );
     };
     if peers.is_empty() {
@@ -434,6 +434,9 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
     use std::sync::atomic::{AtomicBool, Ordering};
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     use vibeshine_core::discovery::Advertisement;
+    #[cfg(any(target_os = "linux", windows))]
+    let (root_trust, devices) =
+        vibeshine_module_state::permissions::RootTrust::parse_prefix(devices)?;
     let bundle = std::env::var_os("VIBESHINE_BUNDLE_UPDATES").map(PathBuf::from);
     if let Some(config) = &bundle
         && start_installed_bundle(config).is_err()
@@ -491,6 +494,8 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
         )
     })?
     .with_steam_artwork_network(host.clone());
+    #[cfg(any(target_os = "linux", windows))]
+    let pairing = pairing.with_root_trust(root_trust);
     let pairing = Arc::new(configure_clients(pairing, &host)?);
     pairing.apply_log_settings(&logs)?;
     let mut sessions = Vec::new();

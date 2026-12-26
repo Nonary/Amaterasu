@@ -1,11 +1,11 @@
-//! AppContainer transport. Only stdio, diagnostics and the optional private
+//! Windows worker transport. Only stdio, diagnostics and the optional private
 //! broker pipes are passed across the OS boundary. No inherited environment.
 use super::*;
 use std::{
     io::{self, PipeReader, PipeWriter},
     os::windows::io::{AsRawHandle, OwnedHandle},
 };
-use vibeshine_sdk::privileges::EFFECTIVE_GRANTS_ENV;
+use vibeshine_sdk::privileges::{EFFECTIVE_GRANTS_ENV, NATIVE_APPROVAL_ENV};
 
 pub(super) fn spawn_piped(
     module: &VerifiedModule,
@@ -28,18 +28,23 @@ pub(crate) fn spawn(
     output: PipeWriter,
 ) -> Result<WorkerProcess, Error> {
     let activation =
-        prepare(module, &mut resources)?.ok_or("AppContainer requires a current v2 approval")?;
+        prepare(module, &mut resources)?.ok_or("Windows workers require a current v2 approval")?;
     if resources.encoder.is_some() || resources.network.is_some() {
-        return Err("AppContainer media channels are unavailable".into());
+        return Err("Windows worker media channels are unavailable".into());
     }
     let trace = Trace::bind(module.owner());
     let starting = trace.action("worker.spawn", Duration::from_secs(1));
     let _scope = starting.enter();
     let (host, diagnostics) = io::pipe()?;
-    let mut env = vec![(
-        EFFECTIVE_GRANTS_ENV.to_owned(),
-        activation.grants_json().to_owned(),
-    )];
+    // Only the verified approval selects native execution. An isolated
+    // startup failure never enters this branch or changes the contract.
+    let native = activation.is_native();
+    let approval_env = if native {
+        NATIVE_APPROVAL_ENV
+    } else {
+        EFFECTIVE_GRANTS_ENV
+    };
+    let mut env = vec![(approval_env.to_owned(), activation.grants_json().to_owned())];
     let mut enable = |key: &str| env.push((key.into(), "1".into()));
     for k in [
         "VIBESHINE_STRUCTURED_WARNINGS",
@@ -95,7 +100,12 @@ pub(crate) fn spawn(
         Some(activation.clone()),
         host,
         move || {
-            vibeshine_worker_windows::spawn_checked(
+            let spawn = if native {
+                vibeshine_worker_windows::spawn_native_checked
+            } else {
+                vibeshine_worker_windows::spawn_checked
+            };
+            spawn(
                 &image,
                 &env,
                 input.into(),
@@ -109,8 +119,12 @@ pub(crate) fn spawn(
     .inspect_err(|_| {
         let _ = logger.log_warning(
             "Windows worker could not start",
-            "The isolated launch did not complete",
-            "This worker is unavailable. The host will not retry as a trusted process.",
+            if native {
+                "The host could not confirm the approved native launch"
+            } else {
+                "The isolated launch did not complete"
+            },
+            "This worker is unavailable. The host will not change its execution mode.",
         );
     })?;
     if let Some((requests, replies)) = private {
@@ -129,7 +143,7 @@ pub(crate) fn spawn(
                 {
                     let _ = logger.log_warning(
                         "Lost the Windows worker capability channel",
-                        "The isolated pipe exchange failed",
+                        "The private pipe exchange failed",
                         "This worker can no longer access its private operations.",
                     );
                 }

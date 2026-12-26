@@ -9,6 +9,25 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+#[path = "native_linux.rs"]
+mod native;
+
+fn sealed_image(bytes: &[u8]) -> Result<File, Error> {
+    // Give the launcher the verified image as sealed data. A later rename
+    // or edit of the original package cannot change the running code.
+    let mut image = File::from(memfd_create(
+        "vibeshine-worker",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )?);
+    image.write_all(bytes)?;
+    image.rewind()?;
+    fcntl_add_seals(
+        &image,
+        SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
+    )?;
+    Ok(image)
+}
+
 fn send_fd(host: &UnixStream, tag: &[u8; 1], fd: std::os::fd::BorrowedFd<'_>) -> Result<(), Error> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -34,19 +53,19 @@ pub(crate) fn spawn(
     output: Stdio,
 ) -> Result<WorkerProcess, Error> {
     let activation = prepare(module, &mut resources)?;
-    // Give the launcher the verified image as sealed data. A later rename
-    // or edit of the original package cannot change the running code.
-    let mut image = File::from(memfd_create(
-        "vibeshine-worker",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )?);
-    image.write_all(&module.artifact)?;
-    image.rewind()?;
-    fcntl_add_seals(
-        &image,
-        SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
-    )?;
-
+    if let Some(approval) = activation.as_ref().filter(|a| a.is_native()) {
+        return native::spawn(module, approval, resources, input, output).inspect_err(|_| {
+            let _ = crate::diagnostic_logger(module.owner()).log_warning(
+                "Native plugin launch cancelled",
+                "The host could not confirm the Root execution requirements or finish startup",
+                "This provider is unavailable. Other approved routes can continue.",
+            );
+        });
+    }
+    // A native-only graph can exist without a sandbox account. Never let
+    // that placeholder reach the launcher, even on a misrouted call.
+    let account = WorkerAccount::select(Some(account))?;
+    let image = sealed_image(&module.artifact)?;
     let trace = Trace::bind(module.owner());
     let starting = trace.action("worker.spawn", Duration::from_secs(1));
     let _scope = starting.enter();
@@ -130,7 +149,7 @@ pub(crate) fn spawn(
     let (host, diagnostics) = UnixStream::pair()?;
     send_fd(&host, b"I", image.as_fd())?;
     let mut media = None;
-    if let Some(network) = resources.network {
+    if let Some(network) = resources.network.take() {
         let (broker, endpoint) = UnixStream::pair()?;
         send_fd(&host, b"N", endpoint.as_fd())?;
         launch.args(["--setenv", "VIBESHINE_STREAMING_CHANNEL", "1"]);
@@ -194,12 +213,11 @@ pub(crate) fn spawn(
         host,
         move || launch.spawn(),
     )?;
-    let logger = process.owner.as_ref().unwrap().logger.clone();
     let owner = process.owner.as_mut().unwrap();
     if let Some((broker, network)) = media {
         let (network, revoke) = media::WorkerNetwork::new(network, activation.clone());
         owner.media_revocation = Some(revoke);
-        let log = logger.clone();
+        let log = owner.logger.clone();
         let stop = broker.try_clone()?;
         let thread = thread::Builder::new()
             .name("plugin-network".into())
@@ -216,10 +234,23 @@ pub(crate) fn spawn(
             })?;
         owner.channels.push(("media", stop, thread));
     }
+    serve_capabilities(owner, capabilities, resources, activation.as_ref())?;
+    let process = supervise(process, watch)?;
+    starting.finish(Outcome::Completed);
+    Ok(process)
+}
+
+fn serve_capabilities(
+    owner: &mut Owner,
+    capabilities: Option<UnixStream>,
+    resources: Resources<'_>,
+    activation: Option<&Activation>,
+) -> Result<(), Error> {
     if let Some(broker) = capabilities {
+        let logger = owner.logger.clone();
         let stop = broker.try_clone()?;
         let requests = broker.try_clone()?;
-        let permit = activation.clone();
+        let permit = activation.cloned();
         let thread = thread::Builder::new()
             .name("plugin-capabilities".into())
             .spawn(move || {
@@ -240,7 +271,5 @@ pub(crate) fn spawn(
             })?;
         owner.channels.push(("capabilities", stop, thread));
     }
-    let process = supervise(process, watch)?;
-    starting.finish(Outcome::Completed);
-    Ok(process)
+    Ok(())
 }

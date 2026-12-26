@@ -123,7 +123,7 @@ Open **Plugins → Permissions** as a signed-in operator. Verify the publisher f
 | --- | --- |
 | User | Approve in the console or locally. Every requested operation also needs a matching host resource or service grant. |
 | Admin | Approve locally on the host. The worker stays in the non-root sandbox and can only use approved broker operations. The console can deny or revoke. |
-| Root | Unsupported by the isolated launcher. The worker stays inactive. This mechanism never promotes linked native plugins or installs privileged helpers. |
+| Root | [Approve a fixed native provider or layer](#approve-a-third-party-root-plugin) locally and supply its exact startup pin. This grants the full authority of the privileged host. The console can deny or revoke. |
 
 For a local decision, inspect the review first. This example approves only required operations. The local CLI trusts the account with write access to the private host database. Never feed it a decision file from the publisher.
 
@@ -137,6 +137,33 @@ jq '{owner,artifact,scope,revision,action:"revoke",optional:[]}' approved.json >
 ```
 
 Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. Revoke first to change the optional set of an approved worker. A stale decision is rejected. A review is specific to one private database, publisher, module, artifact, platform, role, account and configured resource set. A changed signed package requires review again. On Linux, plain and v1 workers keep their configured grants. Windows requires a reviewed v2 package. Once an owner has received v2 approval in this deployment, the host refuses a legacy downgrade for that owner.
+
+### Approve a third-party Root plugin
+
+**Root is full machine trust.** Only enable code you would run directly as the service account. Each provider or layer runs in a separate native process. The approved operations limit the plugin's use of the Amaterasu broker. Even an empty list leaves the plugin free to access the operating system with the host's privileges. Built-in modules keep their existing direct path.
+
+Use this route for a fixed, signed v2 interface provider or layer. The [SDK example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.rs) uses an ordinary PLAY callback for qualification. Sign its entire package, including the [Root manifest](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.manifest.json), as `example.native`. Put the publisher's pinned public key, signature and packaged executable alongside the [graph](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.json) as `plugin.pem`, `plugin.sig` and `worker`. Keep the deployment files and service arguments under operator control.
+
+1. Select `"execution":"root"` on each intended provider or layer. Omitting it selects the sandbox. A Root declaration alone stays inactive. Do not configure an update feed or worker media channels on a native registration. Standalone workers, consumers, capture observers, protected-store commands and dedicated encoder and processor routes do not accept Root.
+2. Review the exact deployment on the target platform. Use an already privileged account for approval. Linux requires UID 0. Windows x64 requires an elevated administrator or SYSTEM and binds the review to the deployment account SID. The host never elevates itself. Mixed Linux graphs still require a dedicated non-root `worker_account` for isolated workers.
+3. Verify the publisher fingerprint, module, complete artifact hash, account, role, graph and requested operations against your intended installation. Prepare the decision yourself. For the single-provider example, the following commands approve required operations only. Use the actual private host database.
+
+```sh
+"$broker" review-interfaces pairing.sqlite native_provider.json > reviews.json
+jq . reviews.json
+jq -e 'select(length == 1) | .[0] | select(.request.level == "root") |
+  {owner,artifact,scope,revision,action:"approve",optional:[]}' reviews.json > choice.json
+"$broker" approve-root pairing.sqlite choice.json --accept-full-trust > approved.json
+jq -r .launch_pin approved.json
+```
+
+4. Put `--trust-root-plugin PIN` immediately after `serve DATABASE` in the trusted service arguments. Repeat the pair for each authorized role. Keep the reviewed graph at the same configuration path, for example in `VIBESHINE_SESSION_HOOKS`. To check a standalone graph use `"$broker" run-interfaces pairing.sqlite native_provider.json --trust-root-plugin PIN`. The check actually executes approved packages. A denied provider can be skipped, so inspect startup logs and the serving process's **Plugins → Permissions** view.
+
+The launch pin identifies a decision. It is safe to display. A publisher, the web console, a configuration file or the database alone cannot supply host startup authorization. A changed package or graph requires a new review and pin. If a pin is lost, revoke and approve again. Remove retired pins from the service arguments. Reapproval issues a fresh pin even for identical code.
+
+Linux supplies the sealed verified ELF image to a fixed Python 3 bootstrap and rechecks approval before execution. Windows stages a locked image under Program Files and checks the suspended child's elevated identity, job and approval before resume. Both use a host-built environment and explicit channels. The SDK exposes `NativeApproval::from_env()` for startup discovery. Native launch failure never changes execution mode.
+
+Revoking through the console or `decide-permissions` closes broker access and retires the supervised child. Revocation cannot roll back machine changes, guarantee that work outside the broker has stopped, or retract settings already applied to an active PLAY. Remove the old startup pin and inspect resources owned by the plugin before reuse.
 
 ### Granted resources and revocation
 
@@ -161,6 +188,8 @@ Revocation closes the local in-memory gate as part of the decision. A worker in 
 Operators can use authenticated `GET /api/plugins/permissions` and `PUT /api/plugins/permissions` with the existing console session and CSRF protection. Bearer tokens cannot administer permissions. Use `EffectiveGrants::from_env()` from the worker SDK for startup discovery. The host checks actual access independently.
 
 ## Isolation boundary
+
+The restrictions below apply to sandboxed workers. [Third-party Root plugins](#approve-a-third-party-root-plugin) use a separate full-trust launch path.
 
 On Linux, the broker launches the verified executable in a Bubblewrap mount, PID, network, user and IPC namespace. It supplies the exact verified bytes through a sealed memory file, closes unrelated inherited descriptors, clears the environment, drops capabilities and makes the worker root read-only. The root contains the worker and individual system runtime libraries. The broker owns the database and assigns the namespace before it reads the first IPC request. Every state operation, including preconditions, runs against that identity. The trusted host process and the OS remain part of the security boundary. [Linux launcher](../crates/module-state/src/module/linux.rs) · [Bubblewrap security model](https://github.com/containers/bubblewrap#sandbox-security)
 

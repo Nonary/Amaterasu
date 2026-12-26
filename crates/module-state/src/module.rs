@@ -178,6 +178,8 @@ impl SignedImage {
             #[cfg(any(target_os = "linux", windows))]
             graph: None,
             #[cfg(any(target_os = "linux", windows))]
+            native_trust: None,
+            #[cfg(any(target_os = "linux", windows))]
             admin_operations: Vec::new(),
             drivers,
             #[cfg(any(target_os = "linux", windows))]
@@ -195,6 +197,8 @@ pub struct VerifiedModule {
     track_updates: bool,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) graph: Option<String>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) native_trust: Option<crate::permissions::RootTrust>,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) admin_operations: Vec<vibeshine_sdk::privileges::Operation>,
     owner: String,
@@ -244,6 +248,16 @@ impl VerifiedModule {
 
     pub fn read_artifact(path: &Path) -> Result<Vec<u8>, Error> {
         Ok(read_regular_file(path, MAX_ARTIFACT)?)
+    }
+    pub(crate) fn native_registration(&self) -> bool {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.native_trust.is_some()
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            false
+        }
     }
     pub fn artifact_digest(&self) -> &str {
         &self.digest

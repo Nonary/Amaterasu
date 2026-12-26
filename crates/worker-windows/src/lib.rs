@@ -6,7 +6,7 @@
 
 mod identity;
 mod image;
-pub use identity::account;
+pub use identity::{account, native_account};
 
 use std::{
     collections::BTreeMap,
@@ -34,7 +34,9 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-        SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW},
+        SystemInformation::{
+            GetSystemDirectoryW, GetSystemWindowsDirectoryW, GetWindowsDirectoryW,
+        },
         Threading::{
             CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
@@ -99,7 +101,10 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn environment(vars: &[(String, String)], app_data: &std::path::Path) -> io::Result<Vec<u16>> {
+fn environment(
+    vars: &[(String, String)],
+    app_data: Option<&std::path::Path>,
+) -> io::Result<Vec<u16>> {
     let mut values = BTreeMap::new();
     for (name, value) in vars {
         if !name.starts_with("VIBESHINE_")
@@ -113,15 +118,23 @@ fn environment(vars: &[(String, String)], app_data: &std::path::Path) -> io::Res
         }
     }
     let mut root = [0u16; 260];
-    let len = unsafe { GetWindowsDirectoryW(root.as_mut_ptr(), root.len() as u32) } as usize;
+    let directory = if app_data.is_some() {
+        GetWindowsDirectoryW
+    } else {
+        GetSystemWindowsDirectoryW
+    };
+    let len = unsafe { directory(root.as_mut_ptr(), root.len() as u32) } as usize;
     if len == 0 || len >= root.len() {
         return Err(io::Error::other("Windows directory unavailable"));
     }
     // AppContainer profile lookup fails with ERROR_ENVVAR_NOT_FOUND without
     // LOCALAPPDATA. Use the shell's known folder, not the host environment.
-    let mut block: Vec<u16> = "LOCALAPPDATA=".encode_utf16().collect();
-    block.extend(app_data.as_os_str().encode_wide());
-    block.push(0);
+    let mut block = Vec::new();
+    if let Some(app_data) = app_data {
+        block.extend("LOCALAPPDATA=".encode_utf16());
+        block.extend(app_data.as_os_str().encode_wide());
+        block.push(0);
+    }
     block.extend("SystemRoot=".encode_utf16());
     block.extend_from_slice(&root[..=len]);
     for (name, value) in values {
@@ -159,19 +172,19 @@ impl Attributes {
     fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.0.as_mut_ptr().cast()
     }
-    fn new() -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut bytes = 0;
         // SAFETY: the first call queries the required storage. Windows owns
         // the layout. Keep it stable through DeleteProcThreadAttributeList.
         unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 3, 0, &mut bytes);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
             if bytes == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
             check(InitializeProcThreadAttributeList(
                 storage.as_mut_ptr().cast(),
-                3,
+                count,
                 0,
                 &mut bytes,
             ))?;
@@ -229,132 +242,213 @@ pub fn spawn_checked(
     ready: impl FnOnce() -> bool,
 ) -> io::Result<Child> {
     let local = image::local_folder().map_err(stage("local application data"))?;
-    let env = environment(vars, &local).map_err(stage("worker environment"))?;
+    let env = environment(vars, Some(&local)).map_err(stage("worker environment"))?;
     let user = account().map_err(stage("user token"))?;
     let (profile, sid) = identity::Profile::create().map_err(stage("AppContainer profile"))?;
     let package = sid.text().map_err(stage("AppContainer SID"))?;
     let image =
         image::Image::new(bytes, &user, &package, &local).map_err(stage("locked worker image"))?;
-    let path = image.path();
-    let mut system = [0u16; 260];
-    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-    if len == 0 || len >= system.len() {
-        return Err(io::Error::other("System directory unavailable"));
-    }
-    let job = job().map_err(stage("worker job"))?;
     let limited = identity::limited_user().map_err(stage("limited user"))?;
-    let handles: Vec<_> = [&stdin, &stdout, &stderr]
-        .into_iter()
-        .chain(extra)
-        .map(AsRawHandle::as_raw_handle)
-        .collect();
-    if handles
-        .iter()
-        .any(|&h| unsafe { GetFileType(h) } != FILE_TYPE_PIPE)
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    let jobs = [job.as_raw_handle()];
-    let capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: sid.0,
-        ..Default::default()
-    };
-    let mut attrs = Attributes::new().map_err(stage("process attributes"))?;
-    // SAFETY: backing values are in scope through attr deletion. Assignment
-    // at process creation also covers a host crash before token verification.
-    unsafe {
-        attrs
-            .insert(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
-            .map_err(stage("job list"))?;
-        attrs
-            .insert(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_slice())
-            .map_err(stage("handle list"))?;
-        attrs
-            .insert(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)
-            .map_err(stage("security capabilities"))?;
-    }
-    let startup = STARTUPINFOEXW {
-        StartupInfo: STARTUPINFOW {
-            cb: size_of::<STARTUPINFOEXW>() as u32,
-            dwFlags: STARTF_USESTDHANDLES,
-            hStdInput: handles[0],
-            hStdOutput: handles[1],
-            hStdError: handles[2],
-            ..Default::default()
+    Launch {
+        env,
+        image,
+        profile: Some(profile),
+        identity: Identity::Container {
+            user,
+            sid,
+            package,
+            limited,
         },
-        lpAttributeList: attrs.list(),
-    };
-    let mut info = PROCESS_INFORMATION::default();
-    let mut command = wide("worker.exe");
-    let (process, thread) = unsafe {
-        // SAFETY: only the declared pipes are inherited. All strings are
-        // NUL-terminated and env is a double-NUL terminated Unicode block.
-        let _reset = Inherit(&handles);
-        for &h in &handles {
-            check(SetHandleInformation(
-                h,
-                HANDLE_FLAG_INHERIT,
-                HANDLE_FLAG_INHERIT,
-            ))
-            .map_err(stage("pipe inheritance"))?;
+    }
+    .start(stdin, stdout, stderr, extra, ready)
+}
+
+/// Launch only an independently approved, verified full-trust provider.
+/// This entry point never requests elevation or adopts another account.
+/// Its private job owns cleanup. Native code retains the host's OS authority.
+pub fn spawn_native_checked(
+    bytes: &[u8],
+    vars: &[(String, String)],
+    stdin: OwnedHandle,
+    stdout: OwnedHandle,
+    stderr: OwnedHandle,
+    extra: &[OwnedHandle],
+    ready: impl FnOnce() -> bool,
+) -> io::Result<Child> {
+    let host = identity::NativeIdentity::current().map_err(stage("native host identity"))?;
+    let env = environment(vars, None).map_err(stage("native worker environment"))?;
+    let image = image::Image::native(bytes).map_err(stage("protected native image"))?;
+    Launch {
+        env,
+        image,
+        identity: Identity::Native(host),
+        profile: None,
+    }
+    .start(stdin, stdout, stderr, extra, ready)
+}
+
+enum Identity {
+    Container {
+        user: String,
+        sid: identity::Sid,
+        package: String,
+        limited: Option<OwnedHandle>,
+    },
+    Native(identity::NativeIdentity),
+}
+
+struct Launch {
+    env: Vec<u16>,
+    image: image::Image,
+    identity: Identity,
+    profile: Option<identity::Profile>,
+}
+
+impl Launch {
+    fn start(
+        self,
+        stdin: OwnedHandle,
+        stdout: OwnedHandle,
+        stderr: OwnedHandle,
+        extra: &[OwnedHandle],
+        ready: impl FnOnce() -> bool,
+    ) -> io::Result<Child> {
+        let path = self.image.path();
+        let mut system = [0u16; 260];
+        let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+        if len == 0 || len >= system.len() {
+            return Err(io::Error::other("System directory unavailable"));
         }
-        // An invisible console still requires desktop initialization in a
-        // service session. The worker uses only its explicitly bound pipes.
-        check(CreateProcessAsUserW(
-            limited
-                .as_ref()
-                .map_or(null_mut(), AsRawHandle::as_raw_handle),
-            path.as_ptr(),
-            command.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            DETACHED_PROCESS
-                | CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
-            env.as_ptr().cast(),
-            system.as_ptr(),
-            &startup.StartupInfo,
-            &mut info,
-        ))
-        .map_err(stage("CreateProcessAsUserW"))?;
-        (
-            OwnedHandle::from_raw_handle(info.hProcess),
-            OwnedHandle::from_raw_handle(info.hThread),
-        )
-    };
-    let child = Child {
-        process,
-        job,
-        _image: image,
-        _profile: profile,
-    };
-    let mut inside = 0;
-    // No worker instruction is permitted before both checks succeed.
-    check(unsafe {
-        IsProcessInJob(
-            child.process.as_raw_handle(),
-            child.job.as_raw_handle(),
-            &mut inside,
-        )
-    })
-    .map_err(stage("job membership"))?;
-    if inside == 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    identity::verify(child.process.as_raw_handle(), &user, &package)
+        let job = job().map_err(stage("worker job"))?;
+        let handles: Vec<_> = [&stdin, &stdout, &stderr]
+            .into_iter()
+            .chain(extra)
+            .map(AsRawHandle::as_raw_handle)
+            .collect();
+        if handles
+            .iter()
+            .any(|&h| unsafe { GetFileType(h) } != FILE_TYPE_PIPE)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let jobs = [job.as_raw_handle()];
+        let (token, capabilities) = match &self.identity {
+            Identity::Container { sid, limited, .. } => (
+                limited
+                    .as_ref()
+                    .map_or(null_mut(), AsRawHandle::as_raw_handle),
+                Some(SECURITY_CAPABILITIES {
+                    AppContainerSid: sid.0,
+                    ..Default::default()
+                }),
+            ),
+            Identity::Native(_) => (null_mut(), None),
+        };
+        let mut attrs = Attributes::new(if capabilities.is_some() { 3 } else { 2 })
+            .map_err(stage("process attributes"))?;
+        // SAFETY: backing values are in scope through attr deletion. Assignment
+        // at process creation also covers a host crash before token verification.
+        unsafe {
+            attrs
+                .insert(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+                .map_err(stage("job list"))?;
+            attrs
+                .insert(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_slice())
+                .map_err(stage("handle list"))?;
+            if let Some(capabilities) = &capabilities {
+                attrs
+                    .insert(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, capabilities)
+                    .map_err(stage("security capabilities"))?;
+            }
+        }
+        let startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: handles[0],
+                hStdOutput: handles[1],
+                hStdError: handles[2],
+                ..Default::default()
+            },
+            lpAttributeList: attrs.list(),
+        };
+        let mut info = PROCESS_INFORMATION::default();
+        let mut command = wide("worker.exe");
+        let (process, thread) = unsafe {
+            // SAFETY: only the declared pipes are inherited. All strings are
+            // NUL-terminated and env is a double-NUL terminated Unicode block.
+            let _reset = Inherit(&handles);
+            for &h in &handles {
+                check(SetHandleInformation(
+                    h,
+                    HANDLE_FLAG_INHERIT,
+                    HANDLE_FLAG_INHERIT,
+                ))
+                .map_err(stage("pipe inheritance"))?;
+            }
+            // An invisible console still requires desktop initialization in a
+            // service session. The worker uses only its explicitly bound pipes.
+            check(CreateProcessAsUserW(
+                token,
+                path.as_ptr(),
+                command.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                DETACHED_PROCESS
+                    | CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                self.env.as_ptr().cast(),
+                system.as_ptr(),
+                &startup.StartupInfo,
+                &mut info,
+            ))
+            .map_err(stage("CreateProcessAsUserW"))?;
+            (
+                OwnedHandle::from_raw_handle(info.hProcess),
+                OwnedHandle::from_raw_handle(info.hThread),
+            )
+        };
+        // Keep the complete identity alive through attribute-list cleanup.
+        drop(attrs);
+        let child = Child {
+            process,
+            job,
+            _image: self.image,
+            _profile: self.profile,
+        };
+        let mut inside = 0;
+        // No worker instruction is permitted before both checks succeed.
+        check(unsafe {
+            IsProcessInJob(
+                child.process.as_raw_handle(),
+                child.job.as_raw_handle(),
+                &mut inside,
+            )
+        })
+        .map_err(stage("job membership"))?;
+        if inside == 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        match &self.identity {
+            Identity::Container { user, package, .. } => {
+                identity::verify(child.process.as_raw_handle(), user, package)
+            }
+            Identity::Native(host) => host.verify(child.process.as_raw_handle()),
+        }
         .map_err(stage("suspended worker token"))?;
-    if !ready() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "worker approval changed during startup",
-        ));
+        if !ready() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "worker approval changed during startup",
+            ));
+        }
+        if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
+            return Err(io::Error::other("worker could not be resumed"));
+        }
+        Ok(child)
     }
-    if unsafe { ResumeThread(thread.as_raw_handle()) } != 1 {
-        return Err(io::Error::other("worker could not be resumed"));
-    }
-    Ok(child)
 }
 
 /// The reaper keeps this owner through confirmed process exit. Closing its
@@ -363,7 +457,7 @@ pub struct Child {
     process: OwnedHandle,
     job: OwnedHandle,
     _image: image::Image,
-    _profile: identity::Profile,
+    _profile: Option<identity::Profile>,
 }
 
 impl Child {

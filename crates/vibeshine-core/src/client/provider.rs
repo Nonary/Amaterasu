@@ -334,8 +334,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_extension_interfaces(graph)
     }
 
@@ -350,8 +349,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_interfaces(graph)
     }
 
@@ -372,8 +370,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_dialect_interfaces(graph)
     }
 
@@ -388,8 +385,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_session_menu_interfaces(graph)
     }
 

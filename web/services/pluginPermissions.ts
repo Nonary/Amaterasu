@@ -17,7 +17,7 @@ export interface Review {
   request: { level: 'user' | 'admin' | 'root'; required: Operation[]; optional: Operation[] };
   available: Operation[];
   approved: Operation[];
-  isolation?: { backend: 'bubblewrap' | 'appcontainer'; active: number };
+  isolation?: { backend: 'bubblewrap' | 'appcontainer' | 'native'; active: number };
 }
 
 const path = '/api/plugins/permissions';
@@ -52,9 +52,11 @@ export async function loadReviews(signal: AbortSignal): Promise<Review[]> {
   // An older or unrecognized launcher must not prevent an operator revoking access.
   for (const review of reviews) {
     const isolation = review.isolation;
-    if (review.request.level === 'root' || !isolation ||
-        !['bubblewrap', 'appcontainer'].includes(isolation.backend) ||
-        !Number.isSafeInteger(isolation.active) || isolation.active < 0) {
+    if (!isolation) continue;
+    const compatible = review.request.level === 'root'
+      ? isolation.backend === 'native' && review.status !== 'unsupported'
+      : isolation.backend === 'bubblewrap' || isolation.backend === 'appcontainer';
+    if (!compatible || !Number.isSafeInteger(isolation.active) || isolation.active < 0) {
       delete review.isolation;
     }
   }
@@ -62,6 +64,8 @@ export async function loadReviews(signal: AbortSignal): Promise<Review[]> {
 }
 
 export async function decide(review: Review, action: Action, optional: Operation[], signal: AbortSignal) {
+  // Elevated approval belongs to the host's local operator interface.
+  if (action === 'approve' && review.request.level !== 'user') throw new Error('local-approval-required');
   // Bind the decision to exactly the artifact, scope and revision that were displayed.
   const { owner, artifact, scope, revision } = review;
   const saved = await apiRequest<Review>(path, {
@@ -70,5 +74,8 @@ export async function decide(review: Review, action: Action, optional: Operation
   if (!validReview(saved) || reviewKey(saved) !== reviewKey(review) || saved.revision <= revision) {
     throw new Error('unconfirmed-permission-change');
   }
+  // The PUT confirms the decision. Only the following list refresh can
+  // confirm the execution backend and active workers in this host process.
+  delete saved.isolation;
   return saved;
 }
