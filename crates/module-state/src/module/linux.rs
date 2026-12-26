@@ -62,6 +62,9 @@ pub(crate) fn spawn(
         &account.uid.to_string(),
         &account.gid.to_string(),
     ]);
+    if let Some(node) = resources.processor {
+        launch.arg("--processor").arg(node);
+    }
     if let Some(encoder) = resources.encoder {
         launch.arg("--encoder").arg(serde_json::to_string(encoder)?);
     }

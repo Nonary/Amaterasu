@@ -25,6 +25,7 @@ use vibeshine_sdk::logging::{FailureAction, Logger, Warning};
 use vibeshine_sdk::outcome::{
     Completion, Decision as OperationDecision, Disposition, report_violation,
 };
+use vibeshine_sdk::session::ColorMatrix;
 use vibeshine_sdk::stream::{ProviderError, ProviderResult, VideoProvider};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -226,6 +227,7 @@ pub struct EncoderRegistry {
     providers: Vec<Provider>,
     backend_order: Vec<String>,
     bitrate_ceiling: Option<BitrateCeiling>,
+    color_matrix_support: Option<fn(&str, &EncoderConfig) -> bool>,
     pending_input_alternative: bool,
 }
 
@@ -296,6 +298,13 @@ impl EncoderRegistry {
         self.backend_order = order.iter().map(ToString::to_string).collect();
     }
 
+    /// Select the trusted conversion paths that implement the optional
+    /// host color plan. Configured workers never inherit this capability by
+    /// returning the same backend name as a built-in.
+    pub fn set_color_matrix_support(&mut self, supported: fn(&str, &EncoderConfig) -> bool) {
+        self.color_matrix_support = Some(supported);
+    }
+
     /// Keep admission evidence incomplete while the caller is assessing a
     /// different capture representation for the same requested stream.
     pub fn with_pending_input_alternative(&self) -> Self {
@@ -321,17 +330,26 @@ impl EncoderRegistry {
         &self,
         route: &Route,
         config: &'a EncoderConfig,
-    ) -> Cow<'a, EncoderConfig> {
+    ) -> (Cow<'a, EncoderConfig>, bool) {
+        let mut effective = Cow::Borrowed(config);
         if let Some(ceiling) = self.bitrate_ceiling
             && route.provider.id == ceiling.startup_provider
             && config.codec != Codec::PyroWave
             && config.bitrate_bps > ceiling.bps.get()
         {
-            let mut limited = config.clone();
-            limited.bitrate_bps = ceiling.bps.get();
-            return Cow::Owned(limited);
+            effective.to_mut().bitrate_bps = ceiling.bps.get();
         }
-        Cow::Borrowed(config)
+        // Preserve the original plan in SessionState for a later compatible
+        // fallback. Probe and open must agree on this candidate's exact input.
+        let bypass = ColorMatrix::from_tuning(&config.tuning).is_some()
+            && !(route.provider.builtin
+                && self
+                    .color_matrix_support
+                    .is_some_and(|supports| supports(&route.name, config)));
+        if bypass {
+            ColorMatrix::clear_tuning(&mut effective.to_mut().tuning);
+        }
+        (effective, bypass)
     }
 
     pub fn start(
@@ -469,7 +487,7 @@ impl EncoderRegistry {
         }
         self.discover(config, selection).routes.iter().any(|route| {
             route.status == FallbackStatus::Untested
-                && Backend::probe(route, &self.startup_config(route, config))
+                && Backend::probe(route, &self.startup_config(route, config).0)
                     .inspect_err(|error| warn(
                         &route.provider.logger, "encoder.offer", error,
                         "This route cannot qualify the offer. The host checks other compatible encoders.",
@@ -606,7 +624,7 @@ impl EncoderRegistry {
             if route.status != FallbackStatus::Untested {
                 continue;
             }
-            let candidate_config = self.startup_config(&route, config);
+            let (candidate_config, bypass) = self.startup_config(&route, config);
             let bitrate_limited = candidate_config.bitrate_bps < config.bitrate_bps;
             let mut fallback_audit = None;
             let attempt = match Backend::probe(&route, &candidate_config) {
@@ -628,6 +646,15 @@ impl EncoderRegistry {
             };
             match attempt {
                 Ok(backend) => {
+                    if bypass {
+                        let mut warning = Warning::new(
+                            "Optional color effect unavailable",
+                            "The selected encoder lacks a compatible conversion for this frame plan",
+                            "The stream keeps its original colors without the optional effect.",
+                        ).for_operation("encoder.color", FailureAction::Degrade);
+                        warning.audit_id = fallback_audit;
+                        let _ = logger.record_warning(warning);
+                    }
                     if bitrate_limited {
                         log_bitrate_ceiling(
                             logger,
@@ -1622,7 +1649,7 @@ impl SessionState {
                     ) =>
             {
                 let route = self.active()?.route.clone();
-                let effective = self.registry.startup_config(&route, &updated);
+                let (effective, _) = self.registry.startup_config(&route, &updated);
                 match Backend::probe(&route, &effective)
                     .and_then(|()| Backend::open(route, effective.into_owned()))
                 {

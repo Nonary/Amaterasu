@@ -223,6 +223,17 @@ impl Pairing {
         &self.encoder
     }
 
+    }
+
+    /// Verify and pin a signed User encoder from a trusted deployment file.
+    /// This queues a playback-specific review without launching a worker.
+    /// Approval takes effect on the next PLAY. Invalid registrations and
+    /// unavailable workers leave the built-in fallback routes in place.
+    #[cfg(target_os = "linux")]
+    pub fn with_signed_encoder(mut self, path: &Path, host: &vibeshine::NetworkHost) -> Self {
+        self.encoder
+            .configure_playback(self.plugin_settings.clone(), host, path);
+        self
     /// Create session-scoped capture layers using the settings edited in the console.
     #[cfg(target_os = "linux")]
     pub fn virtual_screen(&self) -> &crate::capture::VirtualScreenModule {

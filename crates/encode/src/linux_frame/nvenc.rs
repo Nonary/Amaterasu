@@ -207,6 +207,7 @@ impl Drop for Program {
 }
 
 pub(super) struct Renderer {
+    matrix: [[f32; 4]; 3],
     gl: Gl,
     ext: ExternalGl,
     plane: PlaneGl,
@@ -222,7 +223,10 @@ pub(super) struct Renderer {
 }
 
 impl Renderer {
-    fn open(get: GetProcAddress, extent: [u32; 2]) -> EncoderResult<Self> {
+    fn open(get: GetProcAddress, config: &EncoderConfig) -> EncoderResult<Self> {
+        let extent = [config.width, config.height];
+        let base = canary_p010_matrix(config.color.space, config.color.range);
+        let matrix = sdr_plan(config).map_or(base, |plan| plan.compose(base));
         // SAFETY: The reader makes its desktop OpenGL context current first.
         unsafe {
             let gl = Gl::load(get)?;
@@ -238,6 +242,7 @@ impl Renderer {
             let mut vao = 0;
             (plane.gen_vao)(1, &mut vao);
             let renderer = Self {
+                matrix,
                 gl,
                 ext,
                 plane,
@@ -460,8 +465,8 @@ impl Renderer {
         );
         let width_i = 1.0 / view.width as f32;
         let chroma = view.chroma();
-        let matrix = canary_p010_matrix(config.color.space, config.color.range);
         self.bind_lut(lut)?;
+        let matrix = &self.matrix;
         let programs = if target == GL_TEXTURE_2D {
             if self.packed_programs.is_none() {
                 self.packed_programs = Some(Program::planes(&self.ext, PACKED_SAMPLER)?);
@@ -611,7 +616,7 @@ impl GpuImage<'_, '_> {
             .as_ref()
             .is_none_or(|renderer| renderer.extent != extent)
         {
-            self.reader.nvenc_p010 = Some(Renderer::open(self.reader.get_proc, extent)?);
+            self.reader.nvenc_p010 = Some(Renderer::open(self.reader.get_proc, config)?);
         }
         Ok((
             self.reader

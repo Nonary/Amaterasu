@@ -1,4 +1,7 @@
 //! Operator-pinned Linux encoder worker adapter.
+mod registration;
+mod startup;
+
 use super::{
     DiagnosticForwarder, INTERFACE_LOG, SessionInterfaces, TimedStream, WorkerAccount, WorkerMedia,
     diagnostic_forwarder,
@@ -21,7 +24,8 @@ use vibeshine_sdk::{
         EncoderError, EncoderErrorKind, EncoderFrame, EncoderProvider, EncoderResult,
         EncoderSession, SubmitResult,
         worker::{
-            Client, GAMMA_LUT_MINOR, OUTPUT_DUE_MINOR, RTX_HDR_CONTROL_MINOR, validate_descriptor,
+            Client, GAMMA_LUT_MINOR, OUTPUT_DUE_MINOR, RTX_HDR_CONTROL_MINOR,
+            supports_startup_handoff, validate_descriptor,
         },
     },
     interfaces::worker::read_descriptor,
@@ -37,11 +41,13 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(1_500);
 static DIAGNOSTICS: LazyLock<Option<DiagnosticForwarder>> = LazyLock::new(diagnostic_forwarder);
 
 /// A signed, operator-selected implementation of the normal encoder SDK.
-/// Each probe and open runs in its own process with only its assigned resources.
+/// Direct calls start separate workers. Live playback may stage a single
+/// attempt across enumeration, probe and open with the same approval.
 pub struct SignedEncoderProvider {
     module: VerifiedModule,
     interfaces: SessionInterfaces,
     media: WorkerMedia,
+    playback: bool,
     logger: Logger,
 }
 
@@ -96,6 +102,7 @@ impl SignedEncoderProvider {
             module,
             interfaces,
             media,
+            playback: false,
             logger,
         }
     }
@@ -116,12 +123,7 @@ impl SignedEncoderProvider {
             let (media, media_endpoint) = UnixStream::pair()?;
             let input = OwnedFd::from(endpoint.try_clone()?);
             let output = OwnedFd::from(endpoint);
-            let activation =
-                crate::permissions::Deployment::new("video encoder", self.interfaces.account)
-                    .media(&self.media)
-                    .channel("settings", db.is_some())
-                    .requiring("encoder")
-                    .authorize(module.module(), db)?;
+            let activation = self.deployment().authorize(module.module(), db)?;
             let resources = backend::Resources {
                 encoder_channel: Some(&media_endpoint),
                 ..self
@@ -140,6 +142,7 @@ impl SignedEncoderProvider {
                 )?,
                 logger: self.logger.clone(),
                 minor: 0,
+                handoff: false,
                 output_due: None,
             };
             drop(media_endpoint);
@@ -151,6 +154,7 @@ impl SignedEncoderProvider {
             let descriptor = read_descriptor(&mut connection.control)?;
             validate_descriptor(&descriptor)?;
             connection.minor = descriptor.minor;
+            connection.handoff = supports_startup_handoff(&descriptor);
             connection.control.remaining()?;
             connection.worker.confirm();
             initializing.finish(Outcome::Completed);
@@ -192,10 +196,7 @@ impl SignedEncoderProvider {
 
 impl EncoderProvider for SignedEncoderProvider {
     fn enumerate(&self) -> EncoderResult<Vec<EncoderCandidate>> {
-        self.launch()?
-            .exchange("encoder.enumerate", CONTROL_TIMEOUT, |client, stream, _| {
-                client.enumerate(stream)
-            })
+        self.launch()?.enumerate()
     }
 
     fn probe(
@@ -204,10 +205,7 @@ impl EncoderProvider for SignedEncoderProvider {
         config: &EncoderConfig,
         _: &ProviderContext,
     ) -> EncoderResult<()> {
-        self.launch()?
-            .exchange("encoder.probe", CONTROL_TIMEOUT, |client, stream, _| {
-                client.probe(stream, candidate, config)
-            })
+        self.launch()?.probe(candidate, config)
     }
 
     fn open(
@@ -216,13 +214,34 @@ impl EncoderProvider for SignedEncoderProvider {
         config: &EncoderConfig,
         _: &ProviderContext,
     ) -> EncoderResult<Box<dyn EncoderSession>> {
-        let mut connection = self.launch()?;
-        connection.exchange("encoder.open", CONTROL_TIMEOUT, |client, stream, _| {
+        self.launch()?.open(candidate, config)
+    }
+}
+
+impl Connection {
+    fn enumerate(&mut self) -> EncoderResult<Vec<EncoderCandidate>> {
+        self.exchange("encoder.enumerate", CONTROL_TIMEOUT, |client, stream, _| {
+            client.enumerate(stream)
+        })
+    }
+
+    fn probe(&mut self, candidate: &str, config: &EncoderConfig) -> EncoderResult<()> {
+        self.exchange("encoder.probe", CONTROL_TIMEOUT, |client, stream, _| {
+            client.probe(stream, candidate, config)
+        })
+    }
+
+    fn open(
+        mut self,
+        candidate: &str,
+        config: &EncoderConfig,
+    ) -> EncoderResult<Box<dyn EncoderSession>> {
+        self.exchange("encoder.open", CONTROL_TIMEOUT, |client, stream, _| {
             client.open(stream, candidate, config)
         })?;
         Ok(Box::new(Session {
-            connection: Some(connection),
             logger: self.logger.clone(),
+            connection: Some(self),
         }))
     }
 }
@@ -235,6 +254,7 @@ struct Connection {
     worker: WorkerProcess,
     logger: Logger,
     minor: u16,
+    handoff: bool,
     output_due: Option<bool>,
 }
 impl Connection {
@@ -267,6 +287,15 @@ impl Connection {
         match invoke(&self.client, &mut self.control, deadline)
             .and_then(|reply| self.control.remaining().map(|_| reply))
         {
+            Ok(_) if !self.worker.active() => {
+                // A grant can expire while a frame is in transit. Discard any
+                // late acknowledgement or coded output from that generation.
+                activity.finish(Outcome::Failed);
+                Err(EncoderError::new(
+                    EncoderErrorKind::Interrupted,
+                    "The isolated encoder permission was revoked during the operation",
+                ))
+            }
             Ok(reply) => {
                 activity.result(&reply);
                 Ok(reply)

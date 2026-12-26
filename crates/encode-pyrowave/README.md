@@ -66,7 +66,16 @@ and would otherwise delay the coded picture. One finished capture can wait
 behind the one being released; beyond that, the encoder thread releases it
 before returning.
 Conversion applies the captured CRTC gamma table to RGB values before
-transfer conversion or RTX HDR processing. The Windows route accepts ready and
+transfer conversion or RTX HDR processing.
+
+For a Linux BT.709 SDR DMA-BUF session, the host can supply a validated SDK
+`ColorMatrix` at encoder open. PyroWave folds it into the Vulkan scaler's
+existing Cr, Y and Cb rows. The same rows serve the probe and each accepted
+picture after any CRTC calibration. The effect adds no shader pass, pixel
+readback or worker request. The original capture and its fences stay intact
+on a busy retry. PQ, TrueHDR and Windows use their existing conversion paths.
+
+The Windows route accepts ready and
 timeline-fenced shared D3D11 textures and takes a synchronized snapshot of
 keyed-mutex textures. By default
 it asks for a high-priority D3D12 compute queue on the selected DXGI adapter.
@@ -135,6 +144,27 @@ Run the same command with `actual_dmabuf_import_decodes_known_pixels` and the
 patched library to exercise a GBM DMA-BUF and its acquire fence. The test
 allocates a synthetic surface on the selected render node and decodes the
 result without using an active display or stream.
+
+For the Linux SDR frame-plan comparison, export the same library and adapter
+variables. Choose a fresh timings filename for each run.
+
+```sh
+PYRO_PACED=1 PYRO_SAMPLES=785 PYRO_TIMINGS_FILE=off.csv \
+  cargo test --release --locked -p vibeshine-encode-pyrowave --lib -- \
+  --ignored --exact linux::tests::actual_dmabuf_downscale_157 --nocapture
+PYRO_PACED=1 PYRO_SAMPLES=785 PYRO_TIMINGS_FILE=red.csv PYRO_FRAME_PLAN=red_tint \
+  cargo test --release --locked -p vibeshine-encode-pyrowave --lib -- \
+  --ignored --exact linux::tests::actual_dmabuf_downscale_157 --nocapture
+```
+
+Each run encodes a synthetic pattern from 1440p, 4K, 4K and 1440p sources
+to 1440p at 157 fps. The fixture checks decoded 10-bit BT.709 luma and chroma
+on the first picture of each leg. The tint mixes equal parts input RGB and
+pure red. Every accepted picture must keep its source sequence and timestamp.
+After 32 warmups per leg the CSV records the leg, source width, sequence,
+nanoseconds from submit to poll, and whether the picture missed its scheduled
+deadline. Measurements stay in memory until the leg finishes. These timings
+exclude session setup, capture, network delivery and client presentation.
 
 With NVIDIA hardware and the pinned runtime, the Linux test
 `actual_dmabuf_truehdr_differs_from_neutral_pq` compares independently decoded

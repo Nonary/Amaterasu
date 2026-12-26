@@ -20,6 +20,7 @@ const PREPARE_BUDGET: Duration = Duration::from_millis(100);
 #[derive(Default, Clone)]
 pub(super) struct Listeners {
     active: Arc<Vec<Listener>>,
+    pub(super) frames: Arc<Vec<super::graph::FramePlanSource>>,
     pub(super) monitor: Option<vibeshine_module_state::interfaces::SessionMonitor>,
 }
 
@@ -77,10 +78,18 @@ impl Listeners {
         if self.monitor.is_some() {
             return true;
         }
-        !self.active.is_empty()
+        !self.active.is_empty() || !self.frames.is_empty()
     }
 
-    pub(super) fn prepare(&self, info: StreamInfo, until: Instant) -> (StreamPlan, Watch) {
+    pub(super) fn prepare(
+        &self,
+        info: StreamInfo,
+        until: Instant,
+    ) -> (
+        StreamPlan,
+        Option<vibeshine_sdk::session::ColorMatrix>,
+        Watch,
+    ) {
         if let Some(monitor) = &self.monitor {
             monitor.record(SessionEvent {
                 stream: info,
@@ -111,6 +120,16 @@ impl Listeners {
             phase: Phase::Preparing,
         }));
         watch.notify(Phase::Preparing);
+        let color = self.frames.iter().find_map(|source| {
+            if deadline >= until || Instant::now() >= deadline {
+                warn(
+                    &vibeshine_module_state::diagnostic_logger("vibeshine-core.session"),
+                    "Too little PLAY time remains to request a frame plan",
+                );
+                return None;
+            }
+            source.prepare(&info, deadline)
+        });
         let mut result = StreamPlan::default();
         for (listener, receive) in replies {
             match receive.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -120,7 +139,7 @@ impl Listeners {
                 Err(error) => listener.unavailable(error),
             }
         }
-        (result, watch)
+        (result, color, watch)
     }
 }
 

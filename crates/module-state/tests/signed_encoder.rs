@@ -1,6 +1,10 @@
 //! The harness signs and runs its own binary as the isolated `/worker`.
 
 #[cfg(target_os = "linux")]
+#[path = "fixtures/playback_encoder.rs"]
+mod playback;
+
+#[cfg(target_os = "linux")]
 fn main() -> Result<(), vibeshine_module_state::Error> {
     use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
     use rustix::fs::{MemfdFlags, memfd_create};
@@ -26,7 +30,12 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
 
     if std::env::args().next().as_deref() == Some("/worker") {
         assert!(!Path::new("/dev/dri").exists());
-        publish(Fixture)?;
+        if let Some(grants) = vibeshine_sdk::privileges::EffectiveGrants::from_env()? {
+            assert_eq!(grants.level(), vibeshine_sdk::privileges::Level::User);
+            assert_eq!(grants.operations().len(), 1);
+            assert!(grants.allows("vibeshine.worker", 1, "encoder"));
+        }
+        publish(Fixture::default())?;
         return Ok(());
     }
 
@@ -393,6 +402,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
         SubmitResult::Accepted
     ));
     assert_eq!(native.poll()?.unwrap().bytes, b"planefence");
+    playback::exercise(&scope.context(), &native_config, dma_frame)?;
     scope.finish();
     println!(
         "Signed encoder control, CPU frames, descriptor ownership and bounded retirement passed."
@@ -407,10 +417,14 @@ use vibeshine_sdk::{
 };
 
 #[cfg(target_os = "linux")]
-struct Fixture;
+#[derive(Default)]
+struct Fixture {
+    phase: std::sync::atomic::AtomicU8,
+}
 #[cfg(target_os = "linux")]
 impl EncoderProvider for Fixture {
     fn enumerate(&self) -> EncoderResult<Vec<EncoderCandidate>> {
+        self.phase.store(1, std::sync::atomic::Ordering::Relaxed);
         Ok(vec![EncoderCandidate {
             id: "fixture".into(),
             name: "Transport test encoder".into(),
@@ -423,9 +437,25 @@ impl EncoderProvider for Fixture {
         &self,
         candidate: &str,
         config: &EncoderConfig,
-        _: &ProviderContext,
+        context: &ProviderContext,
     ) -> EncoderResult<()> {
         assert_eq!(candidate, "fixture");
+        if config.tuning.contains_key("require_handoff") {
+            assert_eq!(self.phase.swap(2, std::sync::atomic::Ordering::Relaxed), 1);
+        }
+        if config.tuning.contains_key("failed_probe_cleanup") {
+            context.defer_cleanup(|| {
+                Err(vibeshine_sdk::lifecycle::CleanupFailure::new(
+                    "probe cleanup failed",
+                ))
+            });
+        }
+        if config.tuning.contains_key("slow_probe_cleanup") {
+            context.defer_cleanup(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                Ok(())
+            });
+        }
         config.validate()
     }
     fn open(
@@ -434,7 +464,13 @@ impl EncoderProvider for Fixture {
         config: &EncoderConfig,
         context: &ProviderContext,
     ) -> EncoderResult<Box<dyn EncoderSession>> {
-        self.probe(candidate, config, context)?;
+        assert_eq!(candidate, "fixture");
+        config.validate()?;
+        if config.tuning.contains_key("require_handoff") {
+            assert_eq!(self.phase.load(std::sync::atomic::Ordering::Relaxed), 2);
+        } else {
+            assert_eq!(self.phase.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
         if config.tuning.contains_key("fail_open") {
             context.defer_cleanup(|| {
                 std::thread::sleep(std::time::Duration::from_secs(3));

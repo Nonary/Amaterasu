@@ -25,21 +25,31 @@ def installed_libraries(roots, cache):
     mounts = {}
     pending = list(roots)
     while pending:
-        name = pending.pop()
-        path = Path(name) if os.path.isabs(name) else cache.get(name)
-        if path is None:
-            raise ValueError(f"Missing installed encoder library {name}")
-        if path in mounts:
-            continue
-        source = path.resolve(strict=True)
-        if (".." in path.parts or not any(source.is_relative_to(base) for base in allowed)
-                or not any(path.is_relative_to(base) for base in LIB_DIRS)
-                or not re.fullmatch(r"[A-Za-z0-9_.+-]+\.so(?:\.[A-Za-z0-9_.+-]+)?", path.name)
-                or not source.is_file()):
-            raise ValueError("Encoder libraries must be installed shared objects in system library directories")
-        dynamic = subprocess.check_output(["/usr/bin/readelf", "-dW", source], stderr=subprocess.DEVNULL, text=True)
-        mounts[path] = source
-        pending.extend(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
+        # A typical FFmpeg installation has hundreds of linked objects.
+        # Inspect one dependency level at a time, with a bounded argument
+        # list. Validate each mount before invoking readelf. No library is
+        # executed and the resolved list is never reused by another launch.
+        sources = []
+        for name in pending:
+            path = Path(name) if os.path.isabs(name) else cache.get(name)
+            if path is None:
+                raise ValueError(f"Missing installed encoder library {name}")
+            if path in mounts:
+                continue
+            source = path.resolve(strict=True)
+            if (".." in path.parts or not any(source.is_relative_to(base) for base in allowed)
+                    or not any(path.is_relative_to(base) for base in LIB_DIRS)
+                    or not re.fullmatch(r"[A-Za-z0-9_.+-]+\.so(?:\.[A-Za-z0-9_.+-]+)?", path.name)
+                    or not source.is_file()):
+                raise ValueError("Encoder libraries must be installed shared objects in system library directories")
+            mounts[path] = source
+            sources.append(source)
+        pending = []
+        for offset in range(0, len(sources), 64):
+            dynamic = subprocess.check_output(
+                ["/usr/bin/readelf", "-dW", *sources[offset:offset + 64]],
+                stderr=subprocess.DEVNULL, text=True)
+            pending.extend(re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic))
     return mounts
 
 
@@ -54,7 +64,7 @@ def library_cache():
     return cache
 
 
-def device_runtime(node, cache):
+def device_runtime(node, cache, *, processor=False):
 
     if not re.fullmatch(r"/dev/dri/renderD[0-9]+", str(node)):
         raise ValueError("Select a DRM render node under /dev/dri")
@@ -69,6 +79,8 @@ def device_runtime(node, cache):
     drm = (Path("/sys/class/drm") / node.name).resolve(strict=True)
     device = (drm / "device").resolve(strict=True)
     vendor = (device / "vendor").read_text().strip()
+    if processor and (vendor != "0x8086" or (device / "driver").resolve().name != "i915"):
+        raise ValueError("The qualified processor route requires an Intel i915 render node")
     args = ["--dev-bind", str(node), str(node), "--proc", "/proc",
             "--tmpfs", "/proc/driver", "--size", "67108864", "--tmpfs", "/tmp",
             "--setenv", "VIBESHINE_RENDER_NODE", str(node)]
@@ -141,7 +153,7 @@ def device_runtime(node, cache):
     return args, roots, extra_mounts
 
 
-def encoder_mounts(config):
+def encoder_mounts(config, *, processor=False):
     cache = library_cache()
     # Keep the plugin's declared libraries available for its software fallback
     # even if hardware is missing or a driver dependency cannot be resolved.
@@ -149,10 +161,12 @@ def encoder_mounts(config):
     args = []
     if config["render_node"]:
         try:
-            args, drivers, extra_mounts = device_runtime(Path(config["render_node"]), cache)
+            args, drivers, extra_mounts = device_runtime(Path(config["render_node"]), cache, processor=processor)
             mounts.update(installed_libraries(drivers, cache))
             mounts.update(extra_mounts)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if processor:
+                raise
             emit_encoder_warning(str(error))
             args = []
     for path, source in mounts.items():

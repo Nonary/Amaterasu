@@ -43,6 +43,24 @@ Publish `vibeshine.encoder/1` with the SDK worker API and sign the complete work
 
 The check reports the actual selected provider and backend. When the configured worker is unavailable, Vibeshine can open a verified compatible built-in. An embedder can pass the same configuration to `vibeshine_core::encoder::register_signed` before adding the built-ins. The host verifies package identity and scopes device access. The SDK moves frames and encoded bytes over the private media channel. [Encoder worker contract](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/encoder/worker.rs)
 
+### Enable playback
+
+On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
+
+```json
+{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"vibeshine.worker","major":1,"operation":"encoder"}]}}
+```
+
+The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
+
+1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
+2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
+3. Revoke from the same page to retire the worker. The host can recover through a compatible approved route. An explicit requirement can limit recovery. Replace the package only after verifying the new publisher and artifact, review again and restart to pick up the new bytes. Unset the variable and restart to remove the route.
+
+### Qualify a custom GPU processor
+
+On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
+
 ## Run a general interface session
 
 For signed v2 packages, [review the complete graph](module-state.md#approve-a-signed-worker) before starting it. Each worker needs its own approval. An outbound call must be declared in the package, configured in the caller's grants and approved for that role. A missing required layer keeps its operations unavailable. A refused provider leaves independent providers available.

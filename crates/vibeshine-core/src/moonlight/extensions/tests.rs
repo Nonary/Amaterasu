@@ -1,3 +1,4 @@
+mod frame_plan;
 use super::*;
 use crate::moonlight::{
     Mode, PlayClaim, Sessions,

@@ -27,6 +27,12 @@ supply the same codec and input contract, including when it uses a backend
 name also used by the built-ins. On Linux a signed worker uses the approved
 device and library grants through the existing sandbox. [Signed worker configuration](plugin-interfaces.md#run-a-signed-linux-encoder)
 
+### Optional User processing
+
+Set [a reviewed frame plan](session-hooks.md#offer-a-cosmetic-frame-plan) to enable a bounded RGB effect. The off path installs no pixel hook. Linux and Windows can handle packed SDR CPU input. Linux DMA-BUF processing uses the existing conversion on native NVENC, legacy NVENC, FFmpeg software and BT.709 PyroWave. No new full-frame transfer is needed for the effect on these accelerated paths. HDR, BT.2020, native Windows textures and unqualified routes bypass it. Candidate-specific tuning is removed before an external GPU worker sees the configuration. A compatible built-in fallback can still use the original plan.
+
+[Signed playback](plugin-interfaces.md#enable-playback) is opt-in on Linux through `VIBESHINE_ENCODER_PROVIDER`. Keep [startup, steady-state timing and recovery measurements](plugin-performance.md) separate.
+
 The host tracks at most 256 accepted frames awaiting output. Providers report
 whether output is due without another accepted input; lookahead encoders keep
 the watchdog idle while they are filling that window. The SDK defaults this

@@ -10,6 +10,8 @@ use windows_pipe::TimedStream;
 mod encoder;
 mod extensions;
 mod monitor;
+#[cfg(target_os = "linux")]
+pub mod processor;
 pub use access::WorkerAccess;
 #[cfg(target_os = "linux")]
 pub use encoder::SignedEncoderProvider;
@@ -636,7 +638,13 @@ impl SessionInterfaces {
         let (descriptor, endpoint) = Self::launch(
             module,
             self.account,
-            self.resources_with_access(module, media, access, format!("provider {id} v{major}"))?,
+            self.resources_with_access(
+                module,
+                media,
+                access,
+                format!("provider {id} v{major}"),
+                self.frame_participant(id, major, None),
+            )?,
             Role::Provider,
         )?;
         self.insert_provider(
@@ -774,6 +782,7 @@ impl SessionInterfaces {
             media,
             access,
             format!("layer {interface} v{major} {operations:?}"),
+            self.frame_participant(interface, major, Some(operations)),
         );
         let provider = self
             .configuring()?

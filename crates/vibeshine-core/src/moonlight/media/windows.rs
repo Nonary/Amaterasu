@@ -777,13 +777,14 @@ pub(in crate::moonlight) fn prepare(
                 .then(|| registry.with_pending_input_alternative());
             earlier_encode_inconclusive = true;
             let hooks = ctx.hooks.clone();
+            let color = hooks.prepare_color(&mut encode_config, ctx.logger);
             let encoder = EncoderModule::start_configured(
                 &snapshot.value,
                 pending.as_ref().unwrap_or(&registry),
                 encode_config,
                 &mut request,
                 ctx.hooks.prefer_encoder(),
-                move |context| hooks.encoder(context),
+                move |context| hooks.picture_encoder(context, color),
             )?;
             encoder.bind_admission(attempt.target())?;
             let mut hdr_states = VecDeque::new();

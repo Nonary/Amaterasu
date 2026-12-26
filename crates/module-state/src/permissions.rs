@@ -143,6 +143,45 @@ pub fn list(db: &Database) -> Result<Vec<Review>, Error> {
     })
 }
 
+/// Persist the authority restriction with a deployment, independently of
+/// its human-readable scope. Existing rows contain a bare operation. Older
+/// hosts will reject the new tagged requirement as an unknown channel.
+#[derive(Clone, Copy)]
+struct RequiredChannel<'a> {
+    operation: &'a str,
+    user_only: bool,
+}
+
+impl<'a> RequiredChannel<'a> {
+    const USER_PREFIX: &'static str = "user:";
+
+    fn decode(value: &'a str) -> Self {
+        let user = value.strip_prefix(Self::USER_PREFIX);
+        Self {
+            operation: user.unwrap_or(value),
+            user_only: user.is_some(),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn encode(self) -> String {
+        if self.user_only {
+            format!("{}{}", Self::USER_PREFIX, self.operation)
+        } else {
+            self.operation.to_owned()
+        }
+    }
+
+    fn accepts(self, request: &Request) -> bool {
+        (!self.user_only || request.level == Level::User)
+            && request.required.iter().any(|op| {
+                op.interface == vibeshine_sdk::privileges::WORKER_INTERFACE
+                    && op.major == vibeshine_sdk::privileges::WORKER_MAJOR
+                    && op.operation == self.operation
+            })
+    }
+}
+
 /// Managed updates and launch both use the digest of the entire verified
 /// package. The signed request alone can never authorize a new binary.
 fn register(
@@ -151,7 +190,7 @@ fn register(
     scope: &str,
     offered: &[Operation],
     elevated: &[Operation],
-    required_channel: Option<&str>,
+    required_channel: Option<RequiredChannel<'_>>,
 ) -> Result<Record, Error> {
     let request = module.privilege_request().ok_or(StateError::InvalidValue)?;
     let mut available: Vec<_> = request
@@ -187,12 +226,8 @@ fn register(
         available,
         approved: Vec::new(),
         status: if request.level == Level::Root
-            || required_channel.is_some_and(|name| {
-                !request.required.iter().any(|op| {
-                    op.interface == vibeshine_sdk::privileges::WORKER_INTERFACE
-                        && op.operation == name
-                })
-            }) {
+            || required_channel.is_some_and(|channel| !channel.accepts(request))
+        {
             Status::Unsupported
         } else {
             Status::Pending
@@ -305,7 +340,14 @@ fn legacy_allowed(tx: &Transaction<'_>, owner: &str) -> Result<bool, Error> {
 pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(), Error> {
     let ready = write(db, |tx| {
         if module.privilege_request().is_none() {
-            return legacy_allowed(tx, module.owner());
+            // A registered live role always requires a v2 declaration, even
+            // when the initial request is still pending.
+            let restricted: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM worker_deployments WHERE owner=?1 AND platform=?2 AND required_channel LIKE ?3)",
+                params![module.owner(), platform(), format!("{}%", RequiredChannel::USER_PREFIX)],
+                |row| row.get(0),
+            )?;
+            return Ok(!restricted && legacy_allowed(tx, module.owner())?);
         }
         let mut scopes = tx.prepare(
             "SELECT scope, available, required_channel FROM worker_deployments WHERE owner=?1 AND platform=?2",
@@ -323,7 +365,9 @@ pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(
                 &row.get::<_, String>(0)?,
                 &offered,
                 &elevated,
-                row.get::<_, Option<String>>(2)?.as_deref(),
+                row.get::<_, Option<String>>(2)?
+                    .as_deref()
+                    .map(RequiredChannel::decode),
             )?;
             ready &= review.status == Status::Approved;
         }

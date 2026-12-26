@@ -134,11 +134,14 @@ __device__ static void convert(Source source, unsigned char *output,
         return;
     }
 
+    // A fused RGB bias can move the matrix's offset away from neutral.
+    // Keep the original YUV clear value outside the fitted source.
+    const float neutral = args.ten_bit ? 512.f : 128.f;
     if (args.planar) {
         const bool active = inside(x, y, args.left, args.top, args.fit_width, args.fit_height);
         const float3 rgb = active ? luma_sample(source, args, x, y) : make_float3(0.f, 0.f, 0.f);
         for (unsigned plane = 0; plane < 3; ++plane) {
-            const float padding = plane == 0 ? 0.f : args.matrix[plane][3];
+            const float padding = plane == 0 ? 0.f : neutral;
             const float code = active ? dot_code(rgb, args.matrix[plane]) : padding;
             write_code(output + ((size_t)plane * args.height + y) * pitch, x, code, args);
         }
@@ -161,8 +164,8 @@ __device__ static void convert(Source source, unsigned char *output,
     // Calibrate each horizontal sample before averaging, as in ConvertUV.frag.
     const unsigned left_uv = args.left / 2, top_uv = args.top / 2;
     const unsigned width_uv = args.fit_width / 2, height_uv = args.fit_height / 2;
-    float cb = args.ten_bit ? 0.5f : args.matrix[1][3];
-    float cr = args.ten_bit ? 0.5f : args.matrix[2][3];
+    float cb = args.ten_bit ? 0.5f : neutral;
+    float cr = args.ten_bit ? 0.5f : neutral;
     if (inside(column, row, left_uv, top_uv, width_uv, height_uv)) {
         const float right_u = (column - left_uv + 0.5f) / width_uv;
         const float left_u = right_u - 1.f / args.fit_width;

@@ -48,6 +48,9 @@ pub(crate) struct Resources<'a> {
     pub activation: Option<Activation>,
     pub network: Option<vibeshine::PluginNetwork>,
     pub encoder: Option<&'a EncoderDevice>,
+    /// Dedicated frame processor grant. Never inferred from the encoder grant.
+    #[cfg(target_os = "linux")]
+    pub processor: Option<&'a std::path::Path>,
     /// Separate from the GPU grant. Only an approved encoder session receives it.
     #[cfg(target_os = "linux")]
     pub encoder_channel: Option<&'a UnixStream>,
@@ -517,6 +520,16 @@ fn prepare(
 ) -> Result<Option<Activation>, Error> {
     let activation = resources.activation.take();
     check_launch(module, activation.as_ref())?;
+    #[cfg(target_os = "linux")]
+    if resources.processor.is_some()
+        && (resources.encoder.is_some()
+            || resources.encoder_channel.is_some()
+            || !activation.as_ref().is_some_and(|a| {
+                !a.is_admin() && a.allows_worker(vibeshine_sdk::frame_processor::OPERATION)
+            }))
+    {
+        return Err("Missing or conflicting processor device grant".into());
+    }
     if let Some(approval) = &activation {
         if !approval.allows_worker("network") {
             resources.network = None;

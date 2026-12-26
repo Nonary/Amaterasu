@@ -181,6 +181,10 @@ struct Session {
     logger: Logger,
     #[cfg(target_os = "linux")]
     acquire_fences: crate::linux_frame::AcquireFenceReadiness,
+    #[cfg(target_os = "linux")]
+    sdr_plan: Option<vibeshine_sdk::session::ColorMatrix>,
+    #[cfg(target_os = "linux")]
+    planar_bypass: Option<Decision>,
     #[cfg(vibeshine_ffmpeg_cuda)]
     legacy_cuda: Option<cuda_input::LegacyCuda>,
     native: Option<NativeEncoder>,
@@ -402,6 +406,10 @@ impl Session {
             logger: context.logger().clone(),
             #[cfg(target_os = "linux")]
             acquire_fences: Default::default(),
+            #[cfg(target_os = "linux")]
+            sdr_plan: crate::linux_frame::sdr_plan(config),
+            #[cfg(target_os = "linux")]
+            planar_bypass: None,
             #[cfg(vibeshine_ffmpeg_cuda)]
             legacy_cuda: (backend == Backend::Nvenc && config.input == FrameKind::DmaBuf)
                 .then(|| cuda_input::LegacyCuda::new(config, rtx_hdr)),
@@ -844,8 +852,28 @@ impl Session {
     ) -> EncoderResult<CpuFrame> {
         let apply_gamma = frame.gamma_lut.is_some();
         if !apply_gamma && self.gpu_readback_fallback.is_none() {
-            match input::read_linear(frame, color) {
-                Ok(frame) => return Ok(frame),
+            match input::read_linear(frame, color, self.sdr_plan) {
+                Ok(frame) => {
+                    if self.sdr_plan.is_some()
+                        && matches!(frame.format, PixelFormat::Nv12 | PixelFormat::P010)
+                    {
+                        let bypass = self.planar_bypass.get_or_insert_with(|| {
+                            Decision::explained(
+                                &self.logger,
+                                unsupported("The input DMA-BUF contains YUV planes").warning(
+                                    "encoder.submit",
+                                    FailureAction::Degrade,
+                                    "The SDR RGB frame effect requires packed RGB input",
+                                    "The encoder preserves the original YUV samples.",
+                                ),
+                            )
+                        });
+                        if decision.disposition() == Disposition::Pending {
+                            *decision = bypass.clone();
+                        }
+                    }
+                    return Ok(frame);
+                }
                 Err(error) if error.kind() == EncoderErrorKind::Unsupported => {
                     self.gpu_readback_fallback = Some(Decision::explained(
                         &self.logger,

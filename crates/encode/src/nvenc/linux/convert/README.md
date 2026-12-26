@@ -11,6 +11,12 @@ calibrates each filtered RGB sample before YUV conversion. Uncalibrated
 frames use the identity kernel, and repeated tables reuse the uploaded RGB16
 entries.
 
+An approved SDR color matrix is composed with the RGB-to-YUV coefficients
+once per encoder session. CUDA and the OpenGL P010 renderer apply those
+coefficients to calibrated RGB in their existing conversion pass. Padding
+retains its neutral chroma even for effects with a color bias. PQ output
+uses the original matrix.
+
 The native and FFmpeg-backed Linux NVENC providers share an OpenGL P010
 renderer. It samples the EGL-imported capture and hardware-filtered RGB16 LUT
 at Canary's luma and chroma coordinates, then renders R16 and RG16 planes.
@@ -39,7 +45,7 @@ surface. CUDA then samples that surface at the fitted output size.
 
 The source and its generated PTX follow the Canary source license. The
 package includes PTX so a runtime build needs the NVIDIA driver and its
-PTX JIT but does not need a CUDA compiler. Regenerate with Clang 23.1.5 and CUDA
+PTX JIT but does not need a CUDA compiler. Regenerate with Clang 23.1.7 and CUDA
 13.4 headers from this directory. PTX 7.0 and SM 5.0 retain compatibility with
 older CUDA drivers and NVENC devices. The compiler defaults to PTX 9.2 for
 this toolkit, so disable that feature before selecting 7.0.
@@ -56,3 +62,20 @@ layouts. The parameter block carries the negotiated matrix, code range,
 dimensions, and channel order. A failed CUDA synchronization leaves cleanup
 to the quarantined provider instance because it cannot establish that the
 producer's array is safe to reuse.
+
+## Verify an SDR frame plan
+
+On an idle Linux host with FFmpeg and the NVIDIA render node selected, run
+the following command from the checkout. Set the node to match the adapter.
+
+```sh
+VIBESHINE_NVENC_RENDER_NODE=/dev/dri/renderD128 \
+  codex-project-build cargo test --locked --release -p vibeshine-encode \
+  --lib qualification::frame_plan -- --ignored --nocapture --test-threads=1
+```
+
+The fixture checks decoded color bars, viewport margins and display gamma.
+The timing test alternates five pairs with the effect off and on. Each leg
+uses one static 1080p DMA-BUF, H.264 at 20 Mbit/s and a 120 Hz configuration.
+It logs 600 unpaced submit-to-packet samples in nanoseconds after 60 warmup
+frames. Capture, transport and the independent decode are outside the timer.

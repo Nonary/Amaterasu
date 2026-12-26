@@ -7,6 +7,7 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 | Extension point | What the plugin can do | Where it runs |
 | --- | --- | --- |
 | `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux or Windows provider |
+| `session::FRAME_PLAN` | Propose one bounded SDR color transform per PLAY | Signed User worker at setup, host conversion during encoding |
 | `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
 | `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
 | `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
@@ -14,6 +15,16 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 | [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux or Windows registry assembled by the operator or embedder |
 
 An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
+
+## Offer a cosmetic frame plan
+
+1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/frame_plan.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan`. [Package and sign](module-state.md#approve-a-signed-worker) the executable and [manifest](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/frame_plan.manifest.json) as `example.color`.
+2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Approve the exact deployment under **Plugins → Permissions**.
+3. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host. If other hooks are enabled, merge the provider and hook into the existing graph and review the changed graph.
+
+Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. The host freezes the coefficients until the next PLAY. Revocation stops further worker use. A running stream can keep coefficients it already received. Resume requests a fresh plan.
+
+The example mixes each SDR picture halfway toward red. The CPU hook transforms owned RGBA8 or BGRA8 pixels once, preserving alpha, padding and timing. Linux can fuse the matrix into selected DMA-BUF conversions. See [encoder coverage](encode.md). Unsupported inputs keep their colors. Remote Input keeps its blank handshake. A cosmetic hook cannot enforce redaction.
 
 ## Register a Windows desktop backend
 

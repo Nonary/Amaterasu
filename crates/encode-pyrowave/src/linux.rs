@@ -23,6 +23,7 @@ use vibeshine_sdk::encoder::{
     BitDepth, ColorInfo, ColorRange, ColorSpace, EncoderConfig, EncoderError, EncoderErrorKind,
     RtxHdrSettings,
 };
+use vibeshine_sdk::session::ColorMatrix;
 use vibeshine_sdk::stream::dmabuf::{DmaBufFrame, FrameColor};
 use vibeshine_sdk::{
     logging::{FailureAction, Logger, Warning},
@@ -604,6 +605,7 @@ pub(super) struct DmaBufInput {
     image_view: GetView,
     destroy: DestroyImage,
     scale_encode: ScaleEncode,
+    transform: [[f32; 4]; 3],
     gamma: Option<GammaApi>,
     neutral_hdr: Option<NeutralHdr>,
     hdr_api: Option<HdrBridgeApi>,
@@ -618,13 +620,28 @@ pub(super) struct DmaBufInput {
     lost: bool,
 }
 
+// The native scaler consumes these rows after any per-frame CRTC LUT.
+// Negotiate once. Reuse exactly the same rows for the probe and every
+// accepted picture, without mutating a capture or adding a shader pass.
+fn scaler_transform(config: &EncoderConfig) -> [[f32; 4]; 3] {
+    let rows = color_coefficients(&config.color, config.bit_depth == BitDepth::Ten);
+    if config.color.space == ColorSpace::Bt709
+        && config.color.hdr.is_none()
+        && let Some(matrix) = ColorMatrix::from_tuning(&config.tuning)
+        && RtxHdrSettings::from_tuning(&config.tuning).is_ok_and(|rtx| !rtx.enabled)
+    {
+        return matrix.compose(rows);
+    }
+    rows
+}
+
 impl DmaBufInput {
     /// The caller keeps the loaded PyroWave library and device alive until this
     /// adapter and its encoder have retired on the same thread.
     pub(super) unsafe fn load(
         library: &Library,
         device: Handle,
-        adapter: Option<&str>,
+        config: &EncoderConfig,
         logger: Logger,
     ) -> Result<Self, &'static str> {
         if cfg!(not(target_pointer_width = "64")) {
@@ -704,8 +721,9 @@ impl DmaBufInput {
             c"vkDeviceWaitIdle",
             DeviceWaitIdle
         );
-        let device_uuid = verify_render_node(properties, physical, adapter)?;
+        let device_uuid = verify_render_node(properties, physical, config.adapter.as_deref())?;
         Ok(Self {
+            transform: scaler_transform(config),
             releaser: release::Releaser::new(logger.clone()),
             _legacy_vulkan: legacy_vulkan,
             device,
@@ -848,10 +866,15 @@ impl DmaBufInput {
     ) -> Result<(), &'static str> {
         let pq = color.space == ColorSpace::Bt2020Pq;
         let ten_bit = bit_depth == BitDepth::Ten;
-        let transform = color_coefficients(color, ten_bit);
         // SAFETY: the caller owns the live encoder on this PyroWave device.
         if unsafe {
-            (self.native_probe)(encoder, pq, ten_bit, max_bytes, transform.as_ptr().cast())
+            (self.native_probe)(
+                encoder,
+                pq,
+                ten_bit,
+                max_bytes,
+                self.transform.as_ptr().cast(),
+            )
         } != 0
         {
             return Err("PyroWave did not encode the exact GPU probe configuration");
@@ -976,7 +999,7 @@ impl DmaBufInput {
             semaphore: 0,
             value: 0,
         };
-        let transform = color_coefficients(color, ten_bit);
+        let transform = self.transform;
         let rate = RateControl { max_bytes };
         // SAFETY: the caller owns the live encoder and both frame and imported
         // image are live throughout this submission and until confirmed retirement.
@@ -1662,6 +1685,59 @@ mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
     use vibeshine_sdk::stream::dmabuf::{GammaLut, GammaLutSource};
+
+    fn red_tint() -> ColorMatrix {
+        ColorMatrix::new([[500, 0, 0, 500], [0, 500, 0, 0], [0, 0, 500, 0]]).unwrap()
+    }
+
+    #[test]
+    fn sdr_plan_fuses_once_and_leaves_hdr_and_untuned_sessions_unchanged() {
+        use vibeshine_sdk::encoder::{Codec, FrameKind, FrameRate};
+        for depth in [BitDepth::Eight, BitDepth::Ten] {
+            for range in [ColorRange::Limited, ColorRange::Full] {
+                let mut config = EncoderConfig::new(
+                    Codec::PyroWave,
+                    128,
+                    128,
+                    FrameRate {
+                        numerator: 60,
+                        denominator: 1,
+                    },
+                    40_000_000,
+                    FrameKind::DmaBuf,
+                );
+                config.bit_depth = depth;
+                config.color.range = range;
+                let rows = color_coefficients(&config.color, depth == BitDepth::Ten);
+                assert_eq!(scaler_transform(&config), rows);
+                red_tint().write_tuning(&mut config.tuning);
+                let transformed = scaler_transform(&config);
+                let apply = |coeff: [f32; 4], [r, g, b]: [f32; 3]| {
+                    coeff[0] * r + coeff[1] * g + coeff[2] * b + coeff[3]
+                };
+                for (actual, original) in transformed.into_iter().zip(rows) {
+                    let out = apply(actual, [0.2, 0.8, 0.7]);
+                    let expected = apply(original, [0.6, 0.4, 0.35]);
+                    assert!((out - expected).abs() < 1e-6);
+                }
+                RtxHdrSettings {
+                    enabled: true,
+                    ..Default::default()
+                }
+                .write_tuning(&mut config.tuning)
+                .unwrap();
+                assert_eq!(scaler_transform(&config), rows);
+                RtxHdrSettings::default()
+                    .write_tuning(&mut config.tuning)
+                    .unwrap();
+                config.color.space = ColorSpace::Bt2020Pq;
+                assert_eq!(
+                    scaler_transform(&config),
+                    color_coefficients(&config.color, depth == BitDepth::Ten)
+                );
+            }
+        }
+    }
 
     #[test]
     fn pending_planes_prepare_once_and_still_require_success_on_each_fence() {

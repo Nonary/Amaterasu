@@ -172,7 +172,8 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                        role: String,
                        mut grants: Vec<Grant>,
                        media: WorkerMedia,
-                       state: bool|
+                       state: bool,
+                       frame_plan: bool|
      -> Result<(), Error> {
         let mut module = package
             .verify(directory)?
@@ -189,6 +190,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             .media(&media)
             .channel("state", state)
             .channel("settings", true)
+            .channel("frame_plan", frame_plan)
             .preview(&module, db)?
         {
             reviews.push(review);
@@ -204,6 +206,10 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             provider.access.grants,
             provider.media,
             provider.access.private_state,
+            session
+                .hooks
+                .iter()
+                .any(|hook| hook.frame_participant(&id, major, None)),
         )?;
         for layer in provider.layers {
             inspect(
@@ -212,6 +218,10 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                 layer.access.grants,
                 layer.media,
                 layer.access.private_state,
+                session
+                    .hooks
+                    .iter()
+                    .any(|hook| hook.frame_participant(&id, major, Some(&layer.operations))),
             )?;
         }
     }
@@ -222,6 +232,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             consumer.grants,
             consumer.media,
             true,
+            false,
         )?;
     }
     Ok(reviews)

@@ -93,6 +93,14 @@ fn main() -> Result<(), Error> {
             let result=permissions::decide_local(&Database::open(Path::new(database))?,choice)?;
             println!("{}",serde_json::to_string_pretty(&result)?);
         }
+        #[cfg(target_os = "linux")]
+        [mode, database, config] if mode == "review-encoder" => {
+            use vibeshine_module_state::{PluginSettings, interfaces::SignedEncoderProvider};
+            let settings = PluginSettings::new(Database::open(Path::new(database))?);
+            let (_, provider) = SignedEncoderProvider::from_config(settings, None, Path::new(config))?;
+            let review = provider.for_playback()?.review()?;
+            println!("{}", serde_json::to_string_pretty(&review)?);
+        }
         #[cfg(any(target_os = "linux", windows))]
         [mode,database,config] if mode=="review-interfaces" => {
             let reviews=session_config::review(&Database::open(Path::new(database))?,Path::new(config))?;
@@ -139,7 +147,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

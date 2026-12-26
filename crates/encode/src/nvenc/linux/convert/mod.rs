@@ -3,7 +3,7 @@
 
 use super::{Error, Kind, Result};
 use libloading::Library;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::mem::{size_of, size_of_val};
 use std::ptr::{null, null_mut};
@@ -116,6 +116,9 @@ pub(super) struct Output {
 }
 
 pub(super) struct Kernel {
+    // The worker owns one kernel per encoder open. Compile a plan once,
+    // without another CUDA launch, allocation or readback.
+    effect: OnceCell<Option<[[f32; 4]; 3]>>,
     module: Module,
     texture_function: Function,
     gamma_function: Function,
@@ -189,7 +192,40 @@ const _: () = {
 };
 
 impl Conversion {
-    fn new(input: SourceFormat, output: &Output, config: &EncoderConfig) -> Result<Self> {
+    fn matrix(config: &EncoderConfig) -> [[f32; 4]; 3] {
+        let planar = config.chroma == Chroma::Yuv444;
+        let ten_bit = config.bit_depth == BitDepth::Ten;
+        let (red, blue) = match config.color.space {
+            ColorSpace::Srgb | ColorSpace::Bt709 => (0.2126, 0.0722),
+            ColorSpace::Bt601 => (0.299, 0.114),
+            ColorSpace::Bt2020 | ColorSpace::Bt2020Pq => (0.2627, 0.0593),
+        };
+        let green = 1.0 - red - blue;
+        let (y_offset, y_span, uv_offset, uv_span) = match (config.color.range, ten_bit) {
+            (ColorRange::Limited, false) => (16.0, 219.0, 128.0, 224.0),
+            (ColorRange::Limited, true) => (64.0, 876.0, 512.0, 896.0),
+            (ColorRange::Full, false) => (0.0, 255.0, 128.0, 255.0),
+            (ColorRange::Full, true) => (0.0, 1023.0, 512.0, 1023.0),
+        };
+        let cb = uv_span / (2.0 * (1.0 - blue));
+        let cr = uv_span / (2.0 * (1.0 - red));
+        if ten_bit && !planar {
+            crate::linux_frame::canary_p010_matrix(config.color.space, config.color.range)
+        } else {
+            [
+                [y_span * red, y_span * green, y_span * blue, y_offset],
+                [-red * cb, -green * cb, uv_span * 0.5, uv_offset],
+                [uv_span * 0.5, -green * cr, -blue * cr, uv_offset],
+            ]
+        }
+    }
+
+    fn new(
+        input: SourceFormat,
+        output: &Output,
+        config: &EncoderConfig,
+        effect: &OnceCell<Option<[[f32; 4]; 3]>>,
+    ) -> Result<Self> {
         let width = config.width;
         let height = config.height;
         let planar = config.chroma == Chroma::Yuv444;
@@ -215,29 +251,11 @@ impl Conversion {
         let fitted_width = (input.width as f32 * scale).min(width as f32);
         let fitted_height = (input.height as f32 * scale).min(height as f32);
 
-        let (red, blue) = match config.color.space {
-            ColorSpace::Srgb | ColorSpace::Bt709 => (0.2126, 0.0722),
-            ColorSpace::Bt601 => (0.299, 0.114),
-            ColorSpace::Bt2020 | ColorSpace::Bt2020Pq => (0.2627, 0.0593),
-        };
-        let green = 1.0 - red - blue;
-        let (y_offset, y_span, uv_offset, uv_span) = match (config.color.range, ten_bit) {
-            (ColorRange::Limited, false) => (16.0, 219.0, 128.0, 224.0),
-            (ColorRange::Limited, true) => (64.0, 876.0, 512.0, 896.0),
-            (ColorRange::Full, false) => (0.0, 255.0, 128.0, 255.0),
-            (ColorRange::Full, true) => (0.0, 1023.0, 512.0, 1023.0),
-        };
-        let cb = uv_span / (2.0 * (1.0 - blue));
-        let cr = uv_span / (2.0 * (1.0 - red));
-        let matrix = if ten_bit && !planar {
-            crate::linux_frame::canary_p010_matrix(config.color.space, config.color.range)
-        } else {
-            [
-                [y_span * red, y_span * green, y_span * blue, y_offset],
-                [-red * cb, -green * cb, uv_span * 0.5, uv_offset],
-                [uv_span * 0.5, -green * cr, -blue * cr, uv_offset],
-            ]
-        };
+        let matrix = effect
+            .get_or_init(|| {
+                crate::linux_frame::sdr_plan(config).map(|plan| plan.compose(Self::matrix(config)))
+            })
+            .unwrap_or_else(|| Self::matrix(config));
         Ok(Self {
             width,
             height,
@@ -270,6 +288,7 @@ impl Kernel {
         let upload = super::symbol(cuda, b"cuMemcpyHtoD_v2\0")?;
         let free = super::symbol(cuda, b"cuMemFree_v2\0")?;
         let mut kernel = Self {
+            effect: OnceCell::new(),
             module: null_mut(),
             texture_function: null_mut(),
             gamma_function: null_mut(),
@@ -464,6 +483,7 @@ impl Kernel {
             },
             &output,
             config,
+            &self.effect,
         )
         .map_err(LaunchFailure::Unavailable)?;
         let mut arguments = [
@@ -500,6 +520,7 @@ impl Kernel {
             },
             &output,
             config,
+            &self.effect,
         )
         .map_err(LaunchFailure::Unavailable)?;
         let gamma = self.prepare_gamma(gamma)?;
@@ -872,7 +893,7 @@ mod tests {
             pointer: 2,
             pitch: 4096,
         };
-        let args = Conversion::new(input, &output, &config).unwrap();
+        let args = Conversion::new(input, &output, &config, &OnceCell::new()).unwrap();
         assert_eq!(
             (args.left, args.top, args.fit_width, args.fit_height),
             (656, 0, 607, 1080)
@@ -883,10 +904,24 @@ mod tests {
         assert_eq!(args.matrix.map(black), [16.0, 128.0, 128.0]);
         assert_eq!(args.matrix.map(white), [235.0, 128.0, 128.0]);
 
+        let tint = vibeshine_sdk::session::ColorMatrix::new([
+            [500, 0, 0, 500],
+            [0, 500, 0, 0],
+            [0, 0, 500, 0],
+        ])
+        .unwrap();
+        tint.write_tuning(&mut config.tuning);
+        let tinted = Conversion::new(input, &output, &config, &OnceCell::new()).unwrap();
+        assert_eq!(
+            tinted.matrix.map(black).map(f32::round),
+            [39.0, 115.0, 184.0]
+        );
+        assert_eq!(tinted.matrix.map(white), [149.0, 115.0, 184.0]);
+
         config.bit_depth = BitDepth::Ten;
         config.chroma = Chroma::Yuv444;
         config.color.space = ColorSpace::Bt2020Pq;
-        let args = Conversion::new(input, &output, &config).unwrap();
+        let args = Conversion::new(input, &output, &config, &OnceCell::new()).unwrap();
         assert_eq!((args.ten_bit, args.planar), (1, 1));
         assert_eq!(args.matrix.map(black), [64.0, 512.0, 512.0]);
         assert_eq!(args.matrix.map(white), [940.0, 512.0, 512.0]);

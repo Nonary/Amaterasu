@@ -146,10 +146,12 @@ Use `deny` for a pending review. After denial or revocation, approve from the la
 | `settings` | Host settings registration for this worker. |
 | `protected` | Must be required on an Admin package. Use `review-protected` and `run-protected` with the separately provisioned protected store. |
 | `network` | Only the UDP and TCP peers in this deployment. |
-| `encoder` | The configured encoder device and libraries. A signed video encoder must require this operation to receive frames. |
+| `frame_plan` | Only a User provider or layer assigned to the [frame plan hook](session-hooks.md#offer-a-cosmetic-frame-plan). No raw images. |
+| `process` | Required for a User GPU processor. Separate Linux qualification role scoped to source, shape, account and Intel render node. |
+| `encoder` | Required for signed video. [Linux playback](plugin-interfaces.md#run-a-signed-linux-encoder) needs its own User v2 review for the configured encoder and resources. |
 | `observe` | A capture observer must require this operation. It receives capture metadata only. |
 
-For [interface sessions](plugin-interfaces.md#run-a-general-interface-session), name each outbound service by interface, major version and operation. Review the whole configuration with `"$broker" review-interfaces pairing.sqlite session.json`. This command returns an array. Choose the exact record before preparing a decision. A live encoder or observer also registers its request on the first attempted open.
+For [interface sessions](plugin-interfaces.md#run-a-general-interface-session), name each outbound service by interface, major version and operation. Review the whole configuration with `"$broker" review-interfaces pairing.sqlite session.json`. This command returns an array. Choose the exact record before preparing a decision. A configured playback encoder registers on host startup. Review it beforehand with `"$broker" review-encoder pairing.sqlite encoder.json`. An observer registers on the first attempted open.
 
 Revocation closes the local in-memory gate as part of the decision. A worker in another process observes the durable revision through a background check every 100 ms with an 80 ms SQLite busy timeout. A failed check retires that activation. The worker owner stops the exact child and closes broker channels. A process-exit claim stays reserved until the reaper confirms exit. The displayed decision describes authorization. It does not certify completed cleanup or undo work already performed. Reapproval cannot revive an older handle.
 

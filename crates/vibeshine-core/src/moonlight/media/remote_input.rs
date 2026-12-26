@@ -42,8 +42,6 @@ pub(super) fn prepare(
     request.advance_exchange_preparation(
         "The Remote Input route did not produce its initial blank picture",
     );
-    let mut registry = EncoderRegistry::default();
-    register_builtin(&mut registry);
     let mode = config.mode;
     let format = PixelFormat::Rgba8;
     let encoder_config = encoder_configuration(
@@ -53,6 +51,18 @@ pub(super) fn prepare(
         FrameKind::Cpu(format),
         None,
     );
+    // Production Remote Input always retains its blank handshake picture.
+    #[cfg(all(test, target_os = "linux"))]
+    let test_desktop = ctx
+        .pairing
+        .extensions
+        .test_frame_plan
+        .then(|| {
+            ctx.hooks
+                .prepare_color(&mut encoder_config.clone(), ctx.logger)
+        })
+        .flatten();
+    let registry = ctx.pairing.encoder().playback_registry(&encoder_config);
     let hooks = ctx.hooks.clone();
     let encoder = EncoderModule::start_configured(
         &snapshot.value,
@@ -60,7 +70,13 @@ pub(super) fn prepare(
         encoder_config,
         &mut request,
         ctx.hooks.prefer_encoder(),
-        move |context| hooks.encoder(context),
+        move |context| {
+            #[cfg(all(test, target_os = "linux"))]
+            if test_desktop.is_some() {
+                return hooks.picture_encoder(context, test_desktop);
+            }
+            hooks.encoder(context)
+        },
     )?;
     encoder
         .bind_admission(request)
@@ -71,6 +87,10 @@ pub(super) fn prepare(
     });
     attempt.retire();
     let units = result?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(record) = &ctx.pairing.extensions.test_first_encoder {
+        let _ = record.set(encoder.selected()?);
+    }
     let synthetic = if ctx
         .hooks
         .client
@@ -157,8 +177,6 @@ fn qualify_picture(render: super::super::Mode) {
     let mut target = sessions
         .host
         .manage_request(|_| panic!("rejected working software encoder"));
-    let mut registry = EncoderRegistry::default();
-    register_builtin(&mut registry);
     let mode = super::super::Mode::parse("320x240x60").unwrap();
     let config = EncoderConfig::new(
         Codec::H264,
@@ -171,6 +189,7 @@ fn qualify_picture(render: super::super::Mode) {
         2_000_000,
         FrameKind::Cpu(PixelFormat::Rgba8),
     );
+    let registry = pairing.encoder().playback_registry(&config);
     let encoder = EncoderModule::start_configured(
         &pairing.config.snapshot().unwrap().value,
         &registry,

@@ -30,6 +30,18 @@ Percentiles use nearest rank over completed flows with both endpoints available.
 
 A missing final checkpoint, lost observations or no completed samples produce a report and exit code 1. `diagnostics_dropped` is process-wide and includes other diagnostic events since host startup. `export_dropped` counts lost video rows. Invalid input returns 2. The ordinary console diagnostics report groups slow incidents and cannot supply full-frame percentiles.
 
+## Compare signed playback
+
+Use a non-root Linux account with Bubblewrap, readelf, FFmpeg with libx264, cached locked Cargo dependencies, and the independent Moonlight codec receiver. Set `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE` to the receiver executable. Run from the checkout with a new private output directory.
+
+```sh
+python3 scripts/worker_playback.py /tmp/amaterasu-worker-comparison --pairs 5
+```
+
+The harness records build hashes and order. It alternates the built-in encoder, a signed User tint, a signed encoder and their combination on the same synthetic CPU source. It separately checks the production Remote Input black frame, a withdrawn worker and live revocation with and without the effect. This is a local transport and decoder test. The test-only source exercises desktop color processing without capturing a real desktop.
+
+Compare time to first picture and encoder timing separately. The steady-state timer excludes the handshake picture. The trace begins at output observation and ends at the socket. Process CPU includes preparation, receiver and validation. A completed trace does not establish presentation-to-output latency or game pacing. Pair GPU trials independently using the [PyroWave](../crates/encode-pyrowave/README.md) and [NVENC](../crates/encode/src/nvenc/linux/convert/README.md) checks.
+
 ## Repeatable component checks
 
 Run these separately on an idle test host. On a checkout without the local build helper, use Cargo and its target directory.

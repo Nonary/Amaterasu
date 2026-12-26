@@ -35,18 +35,19 @@ use std::path::Path;
 #[cfg(any(target_os = "linux", windows))]
 use vibeshine::stream_layers::{CaptureLayer, VideoLayer};
 #[cfg(target_os = "linux")]
-use vibeshine_module_state::{
-    ConfiguredPackage, PluginSettings,
-    interfaces::{SignedEncoderProvider, WorkerAccount, WorkerMedia},
-    read_regular_file,
-};
+use vibeshine_module_state::{PluginSettings, interfaces::SignedEncoderProvider};
 #[cfg(target_os = "linux")]
 use vibeshine_sdk::encoder::{BitDepth, HdrMetadata};
 #[cfg(any(target_os = "linux", windows))]
 use vibeshine_sdk::stream::{ProviderResult, VideoProvider};
 
+#[cfg(target_os = "linux")]
+mod playback;
+
 pub struct EncoderModule {
     config: CoreConfig,
+    #[cfg(target_os = "linux")]
+    playback: Option<playback::Registration>,
 }
 
 /// Local PyroWave settings that a trusted host uses before peer negotiation.
@@ -66,6 +67,8 @@ impl EncoderModule {
     pub(crate) fn from_records(records: Arc<dyn StateStore>) -> Result<Self, Error> {
         Ok(Self {
             config: CoreConfig::new(records)?,
+            #[cfg(target_os = "linux")]
+            playback: None,
         })
     }
 
@@ -97,6 +100,21 @@ impl EncoderModule {
                 .and_then(Value::as_f64)
                 .map_or(20, |value| value.round() as u8),
         }
+    }
+
+    /// Start a fresh discovery inventory for each PLAY. The signed path is
+    /// opt-in and never changes the negotiated transport for PyroWave.
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    pub(crate) fn playback_registry(&self, _config: &EncoderConfig) -> EncoderRegistry {
+        let mut registry = EncoderRegistry::default();
+        #[cfg(target_os = "linux")]
+        if _config.codec != Codec::PyroWave
+            && let Some(worker) = &self.playback
+        {
+            worker.register(&mut registry);
+        }
+        register_builtin(&mut registry);
+        registry
     }
 
     /// Start with the embedder's negotiated format and provider registry.
@@ -162,7 +180,10 @@ impl EncoderModule {
             }
         }
         let limited = ceiling.map(|bps| registry.with_bitrate_ceiling(bps, FFMPEG_PROVIDER));
-        Ok(limited.as_ref().unwrap_or(registry).start_for_request(config, request, selection, logger, hooks)?)
+        Ok(limited
+            .as_ref()
+            .unwrap_or(registry)
+            .start_for_request(config, request, selection, logger, hooks)?)
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -174,7 +195,10 @@ impl EncoderModule {
     ) -> bool {
         let (config, selection, ceiling) = Self::configured(settings, config, logger);
         let limited = ceiling.map(|bps| registry.with_bitrate_ceiling(bps, FFMPEG_PROVIDER));
-        limited.as_ref().unwrap_or(registry).qualifies_offer(&config, &selection, logger)
+        limited
+            .as_ref()
+            .unwrap_or(registry)
+            .qualifies_offer(&config, &selection, logger)
     }
 
     fn configured(
@@ -606,55 +630,10 @@ pub fn register_signed(
     host: &NetworkHost,
     config_file: &Path,
 ) -> Result<(), Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Registration {
-        package: ConfiguredPackage,
-        worker_account: Option<WorkerAccount>,
-        #[serde(default)]
-        media: WorkerMedia,
-    }
-
-    let failed = |reason| {
-        let _ = diagnostic_logger("vibeshine-core.encoder").record_warning(
-            Warning::new(
-                "Could not register the configured signed encoder",
-                reason,
-                "This provider is unavailable. The host can assess other compatible encoder routes.",
-            ).for_operation("encoder.register", FailureAction::Degrade),
-        );
-    };
-    let contents = read_regular_file(config_file, 256 * 1024)
-        .inspect_err(|_| failed("The approved encoder configuration could not be read"))?;
-    let config: Registration = serde_json::from_slice(&contents)
-        .inspect_err(|_| failed("The approved encoder configuration is invalid"))?;
-    if matches!(
-        config.package.id.as_str(),
-        "vibeshine.encode" | "vibeshine.nvenc" | "vibeshine.amf" | "vibeshine.pyrowave"
-    ) {
-        let reason = "The encoder package uses an ID reserved for a built-in provider";
-        failed(reason);
-        return Err(reason.into());
-    }
-    let directory = config_file.parent().unwrap_or_else(|| Path::new("."));
-    let module = config
-        .package
-        .verify(directory)
-        .inspect_err(|_| {
-            failed("The host could not verify the configured publisher and executable")
-        })?
-        .with_configured_drivers(config.package.drivers.clone())
-        .inspect_err(|_| failed("The signed package has conflicting driver declarations"))?;
-    let provider = SignedEncoderProvider::with_network(
-        module,
-        config.worker_account,
-        config.media,
-        host.clone(),
-    )
-    .inspect_err(|_| failed("The host could not prepare the approved worker account"))?
-    .with_settings(settings);
+    let (id, provider) =
+        SignedEncoderProvider::from_config(settings, Some(host.clone()), config_file)?;
     let logger = provider.logger();
-    registry.add_configured(config.package.id, Arc::new(provider), logger);
+    registry.add_configured(id, Arc::new(provider), logger);
     Ok(())
 }
 
@@ -712,6 +691,8 @@ fn first_presented_frame<T: Send + 'static>(capture: &CaptureLayer<T>) -> Result
 
 /// Register the default routes after any approved replacement providers.
 pub fn register_builtin(registry: &mut EncoderRegistry) {
+    #[cfg(target_os = "linux")]
+    registry.set_color_matrix_support(playback::supports_color_matrix);
     registry.set_backend_order(&[
         "vibeshine.nvenc/nvenc",
         #[cfg(target_os = "freebsd")]
@@ -859,7 +840,7 @@ pub(crate) fn check_keyframe(
 
 fn check_stopped(enforcement: vibeshine::Enforcement) {
     let warning = Warning::new(
-        "Amaterasu ended the encoder check",
+        "Vibeshine ended the encoder check",
         enforcement.reason().as_str(),
         "The check ends without a verified encoded frame.",
     )
@@ -876,7 +857,7 @@ fn warn(warning: &str, cause: &str, outcome: &str) {
 }
 
 #[cfg(test)]
-pub(crate) use tests::running_test_encoder;
+pub(crate) use tests::{running_test_encoder, test_busy_encoder};
 
 #[cfg(test)]
 mod tests {
@@ -887,8 +868,15 @@ mod tests {
         DrainResult, EncoderCandidate, EncoderProvider, EncoderResult, EncoderSession, SubmitResult,
     };
 
+    #[cfg(target_os = "linux")]
+    mod route_policy;
+
+    type Submissions = Arc<Mutex<Vec<[u8; 4]>>>;
+
     #[derive(Default)]
     struct TestProvider {
+        busy: Option<Submissions>,
+        reject_probe: bool,
         probed: Mutex<Vec<EncoderConfig>>,
         opened: Mutex<Vec<EncoderConfig>>,
         controls: Arc<Mutex<Vec<EncoderControl>>>,
@@ -908,6 +896,8 @@ mod tests {
                         FrameKind::Cpu(PixelFormat::Rgba8),
                         FrameKind::Cpu(PixelFormat::Bgra8),
                         FrameKind::Cpu(PixelFormat::Nv12),
+                        #[cfg(target_os = "linux")]
+                        FrameKind::DmaBuf,
                     ],
                 })
                 .collect())
@@ -915,6 +905,13 @@ mod tests {
 
         fn probe(&self, _: &str, config: &EncoderConfig, _: &ProviderContext) -> EncoderResult<()> {
             self.probed.lock().unwrap().push(config.clone());
+            if self.reject_probe {
+                use vibeshine_sdk::encoder::{EncoderError, EncoderErrorKind};
+                return Err(EncoderError::new(
+                    EncoderErrorKind::Unsupported,
+                    "The test provider cannot convert this frame",
+                ));
+            }
             Ok(())
         }
 
@@ -926,6 +923,7 @@ mod tests {
         ) -> EncoderResult<Box<dyn EncoderSession>> {
             self.opened.lock().unwrap().push(config.clone());
             Ok(Box::new(TestEncoder {
+                busy: self.busy.clone(),
                 controls: self.controls.clone(),
                 reopen_on_bitrate: self.reopen_on_bitrate,
                 pending: None,
@@ -936,6 +934,7 @@ mod tests {
     }
 
     struct TestEncoder {
+        busy: Option<Submissions>,
         controls: Arc<Mutex<Vec<EncoderControl>>>,
         reopen_on_bitrate: bool,
         pending: Option<AccessUnit>,
@@ -948,6 +947,16 @@ mod tests {
             frame: EncoderFrame,
             decision: &mut vibeshine_sdk::outcome::Decision,
         ) -> EncoderResult<SubmitResult> {
+            if let Some(attempts) = &self.busy {
+                let EncoderFrame::Cpu(cpu) = &frame else {
+                    panic!("expected packed pixels");
+                };
+                let mut seen = attempts.lock().unwrap();
+                seen.push(cpu.bytes[..4].try_into().unwrap());
+                if seen.len() == 1 {
+                    return Ok(decision.fulfill(SubmitResult::Busy(frame)));
+                }
+            }
             self.pending = Some(AccessUnit {
                 bytes: vec![1, 2, 3],
                 sequence: frame.sequence(),
@@ -1229,6 +1238,27 @@ mod tests {
     }
 
     pub(crate) fn running_test_encoder() -> (EncoderVideo, Arc<Mutex<Vec<EncoderControl>>>) {
+        let provider = Arc::new(TestProvider::default());
+        let controls = provider.controls.clone();
+        let encoder = test_encoder(provider, |_| EncoderHooks::default());
+        (encoder, controls)
+    }
+
+    pub(crate) fn test_busy_encoder(
+        hooks: impl FnOnce(&ProviderContext) -> EncoderHooks + Send + 'static,
+    ) -> (EncoderVideo, Submissions) {
+        let seen = Submissions::default();
+        let provider = Arc::new(TestProvider {
+            busy: Some(seen.clone()),
+            ..Default::default()
+        });
+        (test_encoder(provider, hooks), seen)
+    }
+
+    fn test_encoder(
+        provider: Arc<TestProvider>,
+        hooks: impl FnOnce(&ProviderContext) -> EncoderHooks + Send + 'static,
+    ) -> EncoderVideo {
         let host = NetworkHost::new(
             Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(8).unwrap())),
             Arc::new(StderrEmergencyLog),
@@ -1246,16 +1276,19 @@ mod tests {
             input,
         );
         let mut registry = EncoderRegistry::default();
-        let provider = Arc::new(TestProvider::default());
-        let controls = provider.controls.clone();
         registry.add("test", provider, diagnostic_logger("test"));
         let encoder = registry
-            .start(config, host.manage_request(check_stopped))
+            .start_with_hooks(
+                config,
+                host.manage_request(check_stopped),
+                EncoderSelection::Auto,
+                hooks,
+            )
             .unwrap();
         encoder
             .activate(host.manage_session(check_stopped))
             .unwrap();
-        (encoder, controls)
+        encoder
     }
 
     #[test]

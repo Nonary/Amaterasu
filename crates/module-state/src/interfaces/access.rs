@@ -54,6 +54,7 @@ impl SessionInterfaces {
         media: &'a WorkerMedia,
         access: &WorkerAccess,
         role: String,
+        frame_plan: bool,
     ) -> Result<Resources<'a>, Error> {
         validate(&access.grants)?;
         let activation = Deployment::new(role, self.account)
@@ -62,6 +63,7 @@ impl SessionInterfaces {
             .media(media)
             .channel("state", access.private_state && self.settings.is_some())
             .channel("settings", self.settings.is_some())
+            .channel("frame_plan", frame_plan)
             .authorize(module, self.settings.as_ref().map(PluginSettings::database))?;
         let mut resources = self.resources(module, media, activation.clone());
         if access.private_state && activation.as_ref().is_none_or(|a| a.allows_worker("state")) {

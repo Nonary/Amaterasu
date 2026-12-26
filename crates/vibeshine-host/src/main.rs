@@ -20,6 +20,20 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
     let extensions = std::env::var_os("VIBESHINE_CLIENT_EXTENSIONS");
     let hooks = std::env::var_os("VIBESHINE_SESSION_HOOKS");
     let desktop = std::env::var_os("VIBESHINE_DESKTOP_TEXT_GRANTS");
+    let pairing = match std::env::var_os("VIBESHINE_ENCODER_PROVIDER") {
+        #[cfg(target_os = "linux")]
+        Some(path) => pairing.with_signed_encoder(Path::new(&path), _host),
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => {
+            let _ = vibeshine_module_state::diagnostic_logger("vibeshine-host").log_warning(
+                "Signed playback encoder is unavailable",
+                "The isolated video channel requires Linux",
+                "The host keeps its built-in encoder routes.",
+            );
+            pairing
+        }
+        None => pairing,
+    };
 
     #[cfg(not(target_os = "linux"))]
     if dialects.is_some() || extensions.is_some() {

@@ -12,14 +12,16 @@ use vibeshine_sdk::{
     lifecycle::ProviderContext,
     logging::{FailureAction, Logger, Warning},
     outcome::Decision,
-    session::{EVENT, PREPARE, SessionEvent, SessionHooks, StreamInfo, StreamPlan},
+    session::{
+        ColorMatrix, EVENT, FRAME_PLAN, PREPARE, SessionEvent, SessionHooks, StreamInfo, StreamPlan,
+    },
     stream::ProviderResult,
 };
 
 const CALLER: &str = "moonlight";
 
 impl Pairing {
-    /// Load the two operator-composed session hooks. The configuration path
+    /// Load the operator-composed session hooks. The configuration path
     /// and package pins must come from a trusted operator. Streaming remains
     /// available if optional hooks cannot be loaded.
     pub fn with_session_workers(self, config: &Path, host: vibeshine::NetworkHost) -> Self {
@@ -49,6 +51,13 @@ impl Pairing {
         // Signed client request hooks remain a separate, Linux-only route.
         #[cfg(target_os = "linux")]
         self.protocol.hooks.attach(graph.clone());
+        if let Some(grants) = graph.hook_grants(FRAME_PLAN.name()) {
+            graph.builtin(CALLER, &grants)?;
+            Arc::make_mut(&mut self.extensions.listeners.frames).push(FramePlanSource {
+                graph: graph.clone(),
+                grants,
+            });
+        }
         if graph.hook_grants(PREPARE.name()).is_some() || graph.hook_grants(EVENT.name()).is_some()
         {
             let hooks = SessionPlugins::from_shared(graph)?;
@@ -63,7 +72,8 @@ impl Pairing {
             let client_hooks = vibeshine_sdk::client::hooks::Stage::ALL
                 .iter()
                 .any(|s| graph.hook_grants(s.hook().name()).is_some());
-            let session_hooks = graph.hook_grants(PREPARE.name()).is_some()
+            let session_hooks = graph.hook_grants(FRAME_PLAN.name()).is_some()
+                || graph.hook_grants(PREPARE.name()).is_some()
                 || graph.hook_grants(EVENT.name()).is_some();
             if !(session_hooks || (cfg!(target_os = "linux") && client_hooks)) {
                 return Err("No recognized hooks are configured".into());
@@ -73,7 +83,7 @@ impl Pairing {
                 let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
                 let _ = logger.log_warning(
                     "Signed client request hooks are unavailable",
-                    "The Windows session adapter only subscribes to session preparation and events",
+                    "The Windows session adapter only subscribes to session preparation, frame plans and events",
                     "The host skips request callbacks and continues with the configured session hooks",
                 );
             }
@@ -89,6 +99,50 @@ impl Pairing {
             );
         }
         self
+    }
+}
+
+/// A distinct hook prevents legacy preparation replies from gaining effect
+/// authority. It shares the original PLAY deadline and the same graph lifetime.
+#[derive(Clone)]
+pub(super) struct FramePlanSource {
+    graph: Arc<SessionInterfaces>,
+    grants: Vec<Grant>,
+}
+
+impl FramePlanSource {
+    pub(super) fn prepare(
+        &self,
+        info: &StreamInfo,
+        deadline: std::time::Instant,
+    ) -> Option<ColorMatrix> {
+        let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
+        let mut selected = None;
+        let mut outcome = Decision::fulfilled();
+        let replies = self
+            .graph
+            .builtin_until(CALLER, &self.grants, deadline)
+            .map_err(|_| InterfaceError::Unavailable)
+            .and_then(|host| FRAME_PLAN.broadcast(&host, info));
+        SessionPlugins::report(
+            &logger,
+            FRAME_PLAN.name(),
+            &mut outcome,
+            replies,
+            |matrix, _| {
+                selected.get_or_insert(matrix);
+                None
+            },
+        );
+        if std::time::Instant::now() >= deadline {
+            let _ = logger.log_warning(
+                "A frame plan arrived too late",
+                "The shared PLAY deadline expired",
+                "The host skips this cosmetic transform",
+            );
+            return None;
+        }
+        selected
     }
 }
 
@@ -122,7 +176,6 @@ impl SessionPlugins {
     }
 
     fn report<T>(
-        &self,
         logger: &Logger,
         operation: &'static str,
         decision: &mut Decision,
@@ -206,7 +259,7 @@ impl SessionHooks for SessionPlugins {
             .builtin(CALLER, &self.grants)
             .map_err(|_| InterfaceError::Unavailable)
             .and_then(|host| PREPARE.broadcast(&host, info));
-        self.report(
+        Self::report(
             context.logger(),
             PREPARE.name(),
             decision,
@@ -230,7 +283,7 @@ impl SessionHooks for SessionPlugins {
             .builtin(CALLER, &self.grants)
             .map_err(|_| InterfaceError::Unavailable)
             .and_then(|host| EVENT.broadcast(&host, event));
-        self.report(
+        Self::report(
             context.logger(),
             EVENT.name(),
             decision,

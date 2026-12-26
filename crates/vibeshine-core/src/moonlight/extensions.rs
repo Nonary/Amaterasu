@@ -18,6 +18,7 @@ use vibeshine_sdk::{
     stream::{CaptureHooks, FeedbackHooks, InputHooks},
 };
 
+mod color;
 #[cfg(any(windows, test))]
 mod desktop;
 mod events;
@@ -46,6 +47,24 @@ pub(crate) struct Extensions {
     #[cfg(windows)]
     pub(super) worker: Option<DesktopWorker>,
     listeners: Listeners,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) test_frame_plan: bool,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) test_first_encoder: Option<Arc<std::sync::OnceLock<String>>>,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Pairing {
+    /// Observe the backend that actually produced the synthetic IDR.
+    pub(crate) fn with_test_playback(
+        mut self,
+        tint: bool,
+        first_encoder: Arc<std::sync::OnceLock<String>>,
+    ) -> Self {
+        self.extensions.test_frame_plan = tint;
+        self.extensions.test_first_encoder = Some(first_encoder);
+        self
+    }
 }
 
 impl Pairing {
@@ -156,12 +175,13 @@ impl Extensions {
             controller: settings.controller,
             haptics_pcm: config.haptics_pcm,
         };
-        let (plan, watch) = self.listeners.prepare(info, deadline);
+        let (plan, color, watch) = self.listeners.prepare(info, deadline);
         let bound = Bound {
             info,
             native: self.native.clone(),
             gamepads: self.gamepads.clone(),
             listeners: self.listeners.clone(),
+            color,
             plan,
         };
         (
@@ -187,6 +207,7 @@ struct Bound {
     info: StreamInfo,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
     gamepads: Option<Arc<dyn StreamHooks>>,
+    color: Option<vibeshine_sdk::session::ColorMatrix>,
     plan: StreamPlan,
 }
 

@@ -217,7 +217,7 @@ impl Session {
                     crate::linux::DmaBufInput::load(
                         &encoder.api.library,
                         encoder.device,
-                        config.adapter.as_deref(),
+                        config,
                         context.logger().clone(),
                     )
                 }
@@ -506,6 +506,11 @@ impl Session {
 
     #[cfg(test)]
     pub(super) fn decode_luma_for_test(&self, unit: &AccessUnit) -> Vec<u8> {
+        self.decode_picture_for_test(unit).luma_for_test().to_vec()
+    }
+
+    #[cfg(test)]
+    pub(super) fn decode_picture_for_test(&self, unit: &AccessUnit) -> CpuInput {
         let read_u32 = |bytes: &mut &[u8]| {
             let (prefix, rest) = bytes.split_first_chunk().unwrap();
             *bytes = rest;
@@ -525,7 +530,7 @@ impl Session {
         assert!(bytes.is_empty());
         let mut image = CpuInput::allocate(&self.config);
         self.encoder.decode_for_test(&packets, &mut image).unwrap();
-        image.luma_for_test().to_vec()
+        image
     }
 }
 
@@ -698,16 +703,7 @@ fn update_rtx_hdr(
         );
         return Ok(ControlResult::Unsupported);
     }
-    // The Linux DMA-BUF path selects neutral or TrueHDR per submission.
-    // Both consume the same SDR input and produce the same ten-bit PQ format.
-    #[cfg(not(target_os = "linux"))]
-    let switch_in_place = false;
-    #[cfg(target_os = "linux")]
-    let switch_in_place = !cpu_input
-        && config.input == FrameKind::DmaBuf
-        && config.color.space == ColorSpace::Bt2020Pq
-        && config.bit_depth == BitDepth::Ten;
-    if previous.enabled != settings.enabled && !switch_in_place {
+    if previous.enabled != settings.enabled {
         *decision = Decision::explained(
             logger,
             Warning::new(
@@ -1400,26 +1396,6 @@ mod tests {
             assert_eq!(warning.action, FailureAction::Degrade);
             assert!(warning.outcome.contains("retains the negotiated color"));
             assert!(warning.outcome.contains("header alone"));
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn dma_buf_pq_switches_desktop_and_game_without_reopening() {
-        let mut config = cpu_config();
-        config.input = FrameKind::DmaBuf;
-        config.color.space = ColorSpace::Bt2020Pq;
-        config.bit_depth = BitDepth::Ten;
-        let logger = Logger::stderr("focus");
-        for enabled in [false, true, false, true] {
-            let settings = RtxHdrSettings { enabled, sdr_brightness: 80, ..Default::default() };
-            let mut decision = Decision::default();
-            assert_eq!(
-                update_rtx_hdr(&mut config, false, settings, &logger, &mut decision).unwrap(),
-                ControlResult::Applied
-            );
-            assert_eq!(RtxHdrSettings::from_tuning(&config.tuning).unwrap(), settings);
-            assert_eq!(decision, Decision::fulfilled());
         }
     }
 

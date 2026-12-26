@@ -18,6 +18,9 @@ use vibeshine_sdk::logging::{Diagnostic, FailureAction, Logger};
 use vibeshine_sdk::outcome::Decision;
 use vibeshine_sdk::stream::dmabuf::DmaBufPlane;
 
+#[path = "qualification/frame_plan.rs"]
+mod frame_plan;
+
 type Handle = *mut c_void;
 const SIZE: u32 = 128;
 const WIDTH: u32 = 640;
@@ -50,6 +53,16 @@ fn test_frame(source_node: &str, ten_bit: bool) -> DmaBufFrame {
 fn test_frame_with_rgb(
     source_node: &str,
     ten_bit: bool,
+    transform: impl Fn([u32; 3]) -> [u32; 3],
+) -> DmaBufFrame {
+    test_frame_at(source_node, ten_bit, SIZE, SIZE, transform)
+}
+
+fn test_frame_at(
+    source_node: &str,
+    ten_bit: bool,
+    width: u32,
+    height: u32,
     transform: impl Fn([u32; 3]) -> [u32; 3],
 ) -> DmaBufFrame {
     let render = OpenOptions::new()
@@ -93,7 +106,7 @@ fn test_frame_with_rgb(
     let device = unsafe { create_device(render.as_raw_fd()) };
     assert!(!device.is_null(), "open offscreen renderer");
     let allocation = GbmBuffer {
-        buffer: unsafe { create_buffer(device, SIZE, SIZE, fourcc, (1 << 0) | (1 << 4)) },
+        buffer: unsafe { create_buffer(device, width, height, fourcc, (1 << 0) | (1 << 4)) },
         device,
         destroy_buffer,
         destroy_device,
@@ -109,17 +122,17 @@ fn test_frame_with_rgb(
             allocation.buffer,
             0,
             0,
-            SIZE,
-            SIZE,
+            width,
+            height,
             2,
             &mut stride,
             &mut mapped,
         )
     };
     assert!(!pixels.is_null());
-    assert!(stride >= SIZE * 4);
-    for y in 0..SIZE {
-        let [red, green, blue] = transform(match y / (SIZE / 4) {
+    assert!(stride >= width * 4);
+    for y in 0..height {
+        let [red, green, blue] = transform(match y / (height / 4) {
             0 => [0, 0, 0],
             1 => [1023, 0, 0],
             2 => [0, 0, 1023],
@@ -134,7 +147,7 @@ fn test_frame_with_rgb(
         let row = unsafe {
             std::slice::from_raw_parts_mut(
                 pixels.cast::<u8>().add(y as usize * stride as usize),
-                SIZE as usize * 4,
+                width as usize * 4,
             )
         };
         for pixel in row.as_chunks_mut::<4>().0 {
@@ -147,8 +160,8 @@ fn test_frame_with_rgb(
     let dma_buf = unsafe { OwnedFd::from_raw_fd(raw) };
     let acquire_fence = export_fence(&dma_buf);
     DmaBufFrame {
-        width: SIZE,
-        height: SIZE,
+        width,
+        height,
         fourcc,
         modifier: unsafe { modifier(allocation.buffer) },
         sequence: 7,

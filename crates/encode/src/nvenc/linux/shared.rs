@@ -455,7 +455,7 @@ fn try_alternative<T>(result: GpuResult<T>, next: impl FnOnce() -> GpuResult<T>)
     }
 }
 
-fn duplicate_frame(frame: &DmaBufFrame) -> Result<DmaBufFrame> {
+pub(crate) fn duplicate_frame(frame: &DmaBufFrame) -> Result<DmaBufFrame> {
     let planes = frame
         .planes
         .iter()

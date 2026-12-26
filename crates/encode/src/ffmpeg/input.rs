@@ -198,6 +198,7 @@ mod linux {
     use std::ffi::{CString, c_int, c_uint};
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::ptr::NonNull;
+    use vibeshine_sdk::session::ColorMatrix;
     use vibeshine_sdk::stream::dmabuf::DmaBufFrame;
 
     unsafe extern "C" {
@@ -260,7 +261,36 @@ mod linux {
         }
     }
 
-    pub fn read_linear(frame: &DmaBufFrame, color: Option<ColorInfo>) -> EncoderResult<CpuFrame> {
+    // Fold the effect into the existing lease-to-owned copy. CPU access is
+    // read-only, so a Busy retry never transforms the same source twice.
+    fn copy_rgb(source: &[u8], target: &mut [u8], format: PixelFormat, plan: ColorMatrix) {
+        let bits = if matches!(format, PixelFormat::Rgba8 | PixelFormat::Bgra8) {
+            8
+        } else {
+            10
+        };
+        let max = (1u32 << bits) - 1;
+        let bgr = matches!(format, PixelFormat::Bgra8 | PixelFormat::Bgr10a2);
+        let order = |[r, g, b]: [u16; 3]| if bgr { [b, g, r] } else { [r, g, b] };
+        for (src, dst) in source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(target.as_chunks_mut::<4>().0)
+        {
+            let packed = u32::from_le_bytes(*src);
+            let channels = std::array::from_fn(|i| ((packed >> (i * bits)) & max) as u16);
+            let [a, b, c] = order(plan.apply_rgb(order(channels), max as u16)).map(u32::from);
+            let alpha = packed & (u32::MAX << (3 * bits));
+            *dst = (alpha | a | b << bits | c << (2 * bits)).to_le_bytes();
+        }
+    }
+
+    pub fn read_linear(
+        frame: &DmaBufFrame,
+        color: Option<ColorInfo>,
+        plan: Option<ColorMatrix>,
+    ) -> EncoderResult<CpuFrame> {
         if frame.modifier != 0 {
             return Err(unsupported(
                 "Only an explicitly linear DMA-BUF can use CPU readback",
@@ -313,12 +343,15 @@ mod linux {
             for (row, target) in bytes[start..].chunks_exact_mut(stride).enumerate() {
                 // Span arithmetic includes the last row's active bytes, and the
                 // fence plus the producer lease keeps the source stable during copy.
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        map.ptr.as_ptr().add(offset + pitch * row),
-                        target.as_mut_ptr(),
-                        stride,
-                    );
+                let source = unsafe {
+                    std::slice::from_raw_parts(map.ptr.as_ptr().add(offset + pitch * row), stride)
+                };
+                if let Some(plan) = plan
+                    && !matches!(format, Nv12 | P010)
+                {
+                    copy_rgb(source, target, format, plan);
+                } else {
+                    target.copy_from_slice(source);
                 }
             }
             planes.push(CpuPlane {
@@ -377,6 +410,25 @@ mod linux {
                 return Err(unsupported("CUDA cannot open the selected PCI device"));
             }
             Ok(CString::new(device.to_string()).expect("CUDA ordinal uses decimal digits"))
+        }
+    }
+
+    #[test]
+    fn rgb_copy_preserves_alpha_and_channel_order_across_bit_depths() {
+        use PixelFormat::*;
+        let plan = ColorMatrix::new([[0, 0, 0, 0], [500, 0, 0, 500], [0, 0, 0, 0]]).unwrap();
+        for (format, red, blue, alpha, bits) in [
+            (Rgba8, 255u32, 255 << 16, 0x4100_0000u32, 8),
+            (Bgra8, 255 << 16, 255, 0x4100_0000, 8),
+            (Rgb10a2, 1023, 1023 << 20, 0x8000_0000, 10),
+            (Bgr10a2, 1023 << 20, 1023, 0x8000_0000, 10),
+        ] {
+            for (source, green) in [(red, (1u32 << bits) - 1), (blue, 1 << (bits - 1))] {
+                let input = (alpha | source).to_le_bytes();
+                let mut output = [0; 4];
+                copy_rgb(&input, &mut output, format, plan);
+                assert_eq!(u32::from_le_bytes(output), alpha | green << bits);
+            }
         }
     }
 }

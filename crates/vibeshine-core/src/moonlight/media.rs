@@ -10,7 +10,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vibeshine::encoder::{EncoderRegistry, EncoderVideo};
+#[cfg(windows)]
+use vibeshine::encoder::EncoderRegistry;
+use vibeshine::encoder::EncoderVideo;
 use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, Pending, VideoLayer};
 use vibeshine::{
     FallbackAssessment, FallbackCandidate, FallbackStatus, HostEvidence, ManagedTarget,
@@ -42,9 +44,11 @@ use super::input::{InputPacket, decode_for_client};
 use super::input::{PlayerOne, PlayerOneRoute};
 use super::negotiation::{Config, PyroWire};
 use super::video::{VideoConfig, VideoPacketizer};
+#[cfg(windows)]
+use crate::encoder::register_builtin;
 use crate::{
     Error, Pairing,
-    encoder::{EncoderModule, PyroWavePolicy, register_builtin},
+    encoder::{EncoderModule, PyroWavePolicy},
 };
 #[cfg(target_os = "linux")]
 use crate::{
@@ -641,8 +645,6 @@ pub(super) fn prepare(
     request.advance_exchange_preparation(
         "The host did not finish qualifying the encoder against the captured output",
     );
-    let mut registry = EncoderRegistry::default();
-    register_builtin(&mut registry);
     let mut encode_config = encoder_configuration(
         config,
         config.mode.width,
@@ -664,6 +666,8 @@ pub(super) fn prepare(
     if config.pyrowave.is_some() {
         control.set_hdr(HdrState::from_frame(config.hdr_requested, first.color));
     }
+    let color = ctx.hooks.prepare_color(&mut encode_config, ctx.logger);
+    let mut registry = ctx.pairing.encoder().playback_registry(&encode_config);
     // Neither input can establish exhaustion for the other. In particular
     // the preceding PQ observation may itself have been inconclusive.
     if hdr_attempt || sdr_retry {
@@ -699,7 +703,7 @@ pub(super) fn prepare(
         encode_config,
         &mut request,
         ctx.hooks.prefer_encoder(),
-        move |context| hooks.encoder(context),
+        move |context| hooks.picture_encoder(context, color),
     )
     .inspect_err(&mut retry_sdr)?;
     encoder

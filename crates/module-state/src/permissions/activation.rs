@@ -1,4 +1,4 @@
-use super::{Record, Status, legacy_allowed, platform, register, write};
+use super::{Record, RequiredChannel, Status, legacy_allowed, platform, register, write};
 use crate::{
     Database, Error, VerifiedModule,
     interfaces::{Grant, WorkerAccount, WorkerMedia, display},
@@ -22,7 +22,7 @@ pub(crate) struct Deployment<'a> {
     media: Option<&'a WorkerMedia>,
     display: Option<&'a display::Target>,
     channels: Vec<&'static str>,
-    required: Option<&'static str>,
+    required: Option<RequiredChannel<'static>>,
 }
 
 impl<'a> Deployment<'a> {
@@ -85,7 +85,21 @@ impl<'a> Deployment<'a> {
     /// A route that delivers frames or opens the protected store cannot
     /// start at all without its corresponding mandatory channel.
     pub fn requiring(mut self, channel: &'static str) -> Self {
-        self.required = Some(channel);
+        self.required = Some(RequiredChannel {
+            operation: channel,
+            user_only: false,
+        });
+        self.channel(channel, true)
+    }
+
+    /// A live media role cannot acquire broader authority through a package
+    /// update. The restriction also applies to first launch and reapproval.
+    #[cfg(target_os = "linux")]
+    pub fn requiring_user(mut self, channel: &'static str) -> Self {
+        self.required = Some(RequiredChannel {
+            operation: channel,
+            user_only: true,
+        });
         self.channel(channel, true)
     }
 
@@ -132,8 +146,14 @@ impl<'a> Deployment<'a> {
             "{} · UID {} GID {}",
             self.role, self.account.uid, self.account.gid
         );
-        if let Some(name) = self.required {
-            scope.push_str(&format!(" · requires vibeshine.worker v1 {name}"));
+        if let Some(channel) = self.required {
+            if channel.user_only {
+                scope.push_str(" · User only");
+            }
+            scope.push_str(&format!(
+                " · requires vibeshine.worker v1 {}",
+                channel.operation
+            ));
         }
         if let Some(binding) = &module.graph {
             scope.push_str(&format!(" · graph {binding}"));
@@ -197,6 +217,9 @@ impl<'a> Deployment<'a> {
         db: Option<&Database>,
     ) -> Result<Option<Record>, Error> {
         let governed = module.privilege_request().is_some();
+        if !governed && self.required.is_some_and(|channel| channel.user_only) {
+            return Err("this worker role requires a signed User v2 declaration".into());
+        }
         #[cfg(windows)]
         if !governed {
             return Err("Windows isolated workers require a signed v2 declaration".into());
@@ -229,7 +252,7 @@ impl<'a> Deployment<'a> {
                         platform(),
                         scope,
                         serde_json::to_string(&(&offered,&module.admin_operations))?,
-                        self.required
+                        self.required.map(RequiredChannel::encode)
                     ],
                 )?;
             }
@@ -257,10 +280,11 @@ impl<'a> Deployment<'a> {
         };
         let activation =
             Activation::new(db.ok_or("worker permission database unavailable")?, record)?;
-        if self
-            .required
-            .is_some_and(|op| !activation.allows_worker(op))
-        {
+        if self.required.is_some_and(|channel| {
+            !activation.allows_worker(channel.operation)
+                || (channel.user_only
+                    && activation.0.grants.level() != vibeshine_sdk::privileges::Level::User)
+        }) {
             return Err("worker lacks the mandatory operation for its configured role".into());
         }
         Ok(Some(activation))

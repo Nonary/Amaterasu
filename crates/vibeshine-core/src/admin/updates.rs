@@ -395,6 +395,14 @@ impl PackageUpdates {
         if let Some(path) = capture {
             state.discover(path, crate::capture_plugins::packages(path));
         }
+        #[cfg(target_os = "linux")]
+        if let Some(path) = pairing.encoder().playback_source() {
+            state.discover(
+                path,
+                vibeshine_module_state::interfaces::SignedEncoderProvider::configured_package(path)
+                    .map(|package| vec![package]),
+            );
+        }
         #[cfg(not(target_os = "linux"))]
         let _ = capture;
         Ok(Self {
