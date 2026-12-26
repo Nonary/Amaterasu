@@ -225,8 +225,11 @@ The frame limiter applies to a game's main command when Amaterasu launches it.
 Set the limit to zero to follow the negotiated stream FPS, or use a fixed limit
 with up to three decimal places. Proton applies renderer limits through DXVK and
 vkd3d-proton. DXVK uses whole FPS. MangoHUD can cap a game or provide the overlay
-while Proton caps it. If MangoHUD is unavailable, Auto and MangoHUD + Proton use
-Proton alone.
+while Proton caps it. Automatic uses MangoHUD whenever it is available and
+falls back to Proton otherwise. The Proton hook also falls back if it cannot
+expose the host MangoHUD layer in Steam's container. This choice is independent
+of the game and renderer. Proton + MangoHUD keeps the cap in Proton and uses
+MangoHUD only for the overlay.
 
 The application keeps its launch policy when the stream pauses and resumes.
 Changes apply on the next new game launch. Automatic mode activates for a

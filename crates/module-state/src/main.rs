@@ -63,6 +63,10 @@ fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         #[cfg(target_os = "linux")]
+        [mode, config] if mode == "lock-interfaces" => {
+            println!("{}",serde_json::to_string_pretty(&session_config::release_lock(Path::new(config))?)?);
+        },
+        #[cfg(target_os = "linux")]
         [mode, database, config] if mode == "run-interfaces" => {
             let logs = init_logs(Path::new(database))?;
             let result = session_config::run(Path::new(database), Path::new(config));
@@ -108,7 +112,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state package-worker WORKER MANIFEST.json OUTPUT | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state package-worker WORKER MANIFEST.json OUTPUT | lock-interfaces SESSION.json | run-interfaces DATABASE SESSION.json | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

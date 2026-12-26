@@ -112,6 +112,8 @@ pub(crate) fn publisher_owner(id: &str, key: &VerifyingKey) -> String {
 
 pub struct VerifiedModule {
     owner: String,
+    pub(crate) plugin: Option<vibeshine_sdk::plugins::Plugin>,
+    pub(crate) digest: String,
     artifact: Vec<u8>,
     drivers: Vec<DriverDependency>,
     #[cfg(target_os = "linux")]
@@ -129,11 +131,14 @@ impl VerifiedModule {
         let message = signing_message(id, &artifact)?;
         let key = VerifyingKey::from_public_key_pem(approved_public_key_pem)?;
         key.verify_strict(&message, &Signature::from_slice(signature)?)?;
-        let (drivers, _reuse) = manifest::read(&mut artifact)?
-            .map(|manifest| (manifest.drivers, manifest.reuse))
+        let digest = HEXLOWER.encode(&Sha256::digest(&artifact));
+        let (drivers, _reuse, plugin) = manifest::read(&mut artifact)?
+            .map(|manifest| (manifest.drivers, manifest.reuse, manifest.plugin))
             .unwrap_or_default();
         Ok(Self {
             owner: publisher_owner(id, &key),
+            plugin,
+            digest,
             artifact,
             drivers,
             #[cfg(target_os = "linux")]
@@ -327,6 +332,33 @@ mod tests {
         assert!(verify("display", &a, b"different").is_err());
         assert!(verify("display", &b, b"module").is_err());
         assert!(verify("display\n", &a, b"module").is_err());
+    }
+
+    #[test]
+    fn signed_release_includes_the_declaration_in_its_pin() -> Result<(), Error> {
+        let key = SigningKey::from_bytes(&[34; 32]);
+        let public_key = key.verifying_key().to_public_key_pem(Default::default())?;
+        let declaration = serde_json::json!({
+            "version":1, "drivers":[],
+            "plugin":{"source":"https://github.com/example/display","version":"1.0.0",
+                "commit":"1".repeat(40), "provides":{"display":"1.0.0"},
+                "claims":{"display.resize":"stackable","display.destroy":"exclusive"}}
+        });
+        let package = package_worker(b"worker".to_vec(), &serde_json::to_vec(&declaration)?)?;
+        let signature = key.sign(&signing_message("display", &package)?).to_bytes();
+        let module = VerifiedModule::verify("display", &public_key, package.clone(), &signature)?;
+        assert_eq!(module.digest, HEXLOWER.encode(&Sha256::digest(&package)));
+        assert_eq!(module.artifact, b"worker");
+        let metadata = module.plugin.unwrap();
+        assert_eq!(
+            metadata.claims["display.destroy"],
+            vibeshine_sdk::plugins::Mode::Exclusive
+        );
+        let mut changed = declaration;
+        changed["plugin"]["claims"]["display.destroy"] = "stackable".into();
+        let replacement = package_worker(b"worker".to_vec(), &serde_json::to_vec(&changed)?)?;
+        assert!(VerifiedModule::verify("display", &public_key, replacement, &signature).is_err());
+        Ok(())
     }
 
     #[test]

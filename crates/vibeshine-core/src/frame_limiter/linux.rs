@@ -84,11 +84,15 @@ impl Policy {
             );
             return None;
         };
-        let available = mangohud_available();
+        self.select_backend(mangohud_available(), logger)
+            .map(|backend| (rate, backend))
+    }
+
+    fn select_backend(&self, available: bool, logger: &Logger) -> Option<Backend> {
         let backend = match (self.provider.as_str(), available) {
-            ("auto" | "mangohud-proton", true) => Backend::ProtonWithMangoHud,
-            ("auto" | "proton" | "mangohud-proton", _) => Backend::Proton,
-            ("mangohud", true) => Backend::MangoHud,
+            ("mangohud-proton", true) => Backend::ProtonWithMangoHud,
+            ("auto" | "mangohud-proton", false) | ("proton", _) => Backend::Proton,
+            ("auto" | "mangohud", true) => Backend::MangoHud,
             ("mangohud", false) => {
                 warn(
                     logger,
@@ -106,12 +110,12 @@ impl Policy {
         };
         if matches!(self.provider.as_str(), "auto" | "mangohud-proton") && !available {
             let _ = logger.log_warning(
-                "MangoHUD overlay unavailable",
+                "MangoHUD unavailable",
                 "MangoHUD was not found on the host executable search path",
                 "Amaterasu tries the Proton limit without the overlay",
             );
         }
-        Some((rate, backend))
+        Some(backend)
     }
 
     fn overlay_config_is_valid(&self) -> bool {
@@ -285,7 +289,8 @@ impl FrameLimiter for Provider<'_> {
             if policy.preset != "custom" {
                 conf.push(format!(",preset={}", policy.preset));
             }
-            if self.backend == Backend::ProtonWithMangoHud
+            if policy.provider == "auto"
+                || self.backend == Backend::ProtonWithMangoHud
                 || policy.preset != "custom"
                 || policy.graph
             {
@@ -348,6 +353,24 @@ fn extend(base: Option<OsString>, separator: &str, suffix: &str) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_prefers_mangohud_and_manual_providers_keep_their_roles() {
+        use Backend::{MangoHud, Proton, ProtonWithMangoHud};
+        let logger = Logger::with_diagnostics(|_| Ok(()));
+        let mut policy = Policy::read(&Settings::default(), None).unwrap();
+        for (selection, installed, absent) in [
+            ("auto", Some(MangoHud), Some(Proton)),
+            ("proton", Some(Proton), Some(Proton)),
+            ("mangohud", Some(MangoHud), None),
+            ("mangohud-proton", Some(ProtonWithMangoHud), Some(Proton)),
+            ("unknown", None, None),
+        ] {
+            policy.provider = selection.into();
+            assert_eq!(policy.select_backend(true, &logger), installed);
+            assert_eq!(policy.select_backend(false, &logger), absent);
+        }
+    }
 
     #[test]
     fn failed_provider_cannot_apply_edits_and_next_call_can_succeed() {

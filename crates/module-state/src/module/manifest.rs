@@ -16,6 +16,8 @@ pub(super) struct Manifest {
     pub(super) drivers: Vec<DriverDependency>,
     #[serde(default)]
     pub(super) reuse: WorkerReuse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plugin: Option<vibeshine_sdk::plugins::Plugin>,
 }
 
 /// Only a verified publisher can request serialization of its own package.
@@ -38,6 +40,9 @@ fn parse(data: &[u8]) -> Result<Manifest, Error> {
     }
     if !DriverDependency::valid_list(&manifest.drivers) {
         return Err("invalid or duplicate signed driver declaration".into());
+    }
+    if let Some(plugin) = &manifest.plugin {
+        plugin.validate()?;
     }
     Ok(manifest)
 }
