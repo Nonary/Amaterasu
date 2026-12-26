@@ -3,8 +3,8 @@ use crate::permissions::{Deployment, Review};
 use crate::{
     ConfiguredPackage as Package, Database, Error, PluginSettings, VerifiedModule, WorkerLaunch,
     interfaces::{
-        Grant, HookConfig, SessionInterfaces, TopicConfig, WorkerAccess, WorkerAccount,
-        WorkerMedia, display,
+        Grant, HookConfig, ProcessingScope, SessionInterfaces, TopicConfig, WorkerAccess,
+        WorkerAccount, WorkerMedia, display,
     },
 };
 use serde::Deserialize;
@@ -51,6 +51,8 @@ struct Session {
     binding: String,
     worker_account: Option<WorkerAccount>,
     display: Option<display::Target>,
+    #[serde(default)]
+    processing: ProcessingScope,
     providers: Vec<Registration>,
     #[serde(default)]
     hooks: Vec<HookConfig>,
@@ -173,7 +175,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                        mut grants: Vec<Grant>,
                        media: WorkerMedia,
                        state: bool,
-                       frame_plan: bool|
+                       plans: Vec<&'static str>|
      -> Result<(), Error> {
         let mut module = package
             .verify(directory)?
@@ -190,7 +192,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             .media(&media)
             .channel("state", state)
             .channel("settings", true)
-            .channel("frame_plan", frame_plan)
+            .plans(plans, &session.processing)
             .preview(&module, db)?
         {
             reviews.push(review);
@@ -206,10 +208,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             provider.access.grants,
             provider.media,
             provider.access.private_state,
-            session
-                .hooks
-                .iter()
-                .any(|hook| hook.frame_participant(&id, major, None)),
+            HookConfig::plan_channels(&session.hooks, &id, major, None),
         )?;
         for layer in provider.layers {
             inspect(
@@ -218,10 +217,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                 layer.access.grants,
                 layer.media,
                 layer.access.private_state,
-                session
-                    .hooks
-                    .iter()
-                    .any(|hook| hook.frame_participant(&id, major, Some(&layer.operations))),
+                HookConfig::plan_channels(&session.hooks, &id, major, Some(&layer.operations)),
             )?;
         }
     }
@@ -232,7 +228,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             consumer.grants,
             consumer.media,
             true,
-            false,
+            vec![],
         )?;
     }
     Ok(reviews)
@@ -282,6 +278,7 @@ fn compose(
     let directory = config.parent().unwrap_or(Path::new("."));
     let db = settings.database().clone();
     let mut interfaces = interfaces.with_settings(settings);
+    interfaces.set_processing_scope(session.processing)?;
     let logger = crate::diagnostic_logger("interface host");
     if let Some(target) = session.display {
         interfaces.register_display(target)?;

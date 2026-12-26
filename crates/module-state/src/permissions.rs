@@ -12,7 +12,7 @@ use vibeshine_sdk::{
 #[cfg(any(target_os = "linux", windows))]
 mod activation;
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) use activation::{Activation, Deployment, check_launch};
+pub(crate) use activation::{Activation, ActivationGate, Deployment, check_launch};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS worker_deployments (

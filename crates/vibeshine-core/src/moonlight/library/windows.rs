@@ -37,6 +37,7 @@ struct Prepared {
 
 pub(in crate::moonlight) struct Provider {
     app: App,
+    pub(super) launch_plan: Option<super::launch_plan::Plan>,
     global: Vec<Prep>,
     logger: Logger,
     limiter: Option<(
@@ -65,6 +66,7 @@ impl Provider {
     ) -> Self {
         Self {
             app,
+            launch_plan: None,
             global,
             logger,
             limiter: None,
@@ -163,10 +165,10 @@ impl Provider {
         Ok(())
     }
 
-    fn start(&mut self, request: &LaunchRequest) -> io::Result<()> {
+    fn start(&mut self, request: &LaunchRequest) -> io::Result<Decision> {
         check_request(request, &self.app)?;
         self.prepare(request)?;
-        let environment = self.app.environment_at("RUNNING");
+        let mut environment = self.app.environment_at("RUNNING");
         for command in &self.app.detached {
             check_request(request, &self.app)?;
             Process::detach(command, self.app.directory.as_deref(), &environment)?;
@@ -178,24 +180,41 @@ impl Provider {
             self.limit = frame_limiter::windows::prepare(policy, *context, &self.logger);
         }
         check_request(request, &self.app)?;
+        let external = self.app.has_command() && external_command(&self.app);
+        let launch = super::launch_plan::apply(
+            self.launch_plan.take(),
+            &self.app,
+            external,
+            &self.logger,
+            |key| {
+                let available = std::env::var_os(key).is_none();
+                if !available || environment.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+                    return false;
+                }
+                environment.insert(key.into(), "0".into());
+                true
+            },
+        );
         if self.app.has_command() {
-            self.start_command(&environment)?;
+            check_request(request, &self.app)?;
+            self.start_command(&environment, external)?;
         }
         if let Some((_, _, backend)) = &self.limiter
             && let Some(limit) = &self.limit
         {
             let _ = backend.set(limit.backend());
         }
-        Ok(())
+        Ok(launch)
     }
 
     fn start_command(
         &mut self,
         environment: &crate::client::actions::Environment,
+        external: bool,
     ) -> io::Result<()> {
         if let Some(id) = steam_dispatch_id(&self.app) {
             dispatch_steam(id)?;
-        } else if external_command(&self.app) {
+        } else if external {
             Process::handoff(
                 &self.app.command,
                 self.app.directory.as_deref(),
@@ -306,7 +325,7 @@ impl ApplicationProvider for Provider {
         context: &ProviderContext,
         decision: &mut Decision,
     ) -> ProviderResult<()> {
-        if let Err(error) = self.start(request) {
+        let launch = self.start(request).inspect_err(|error| {
             *decision = Decision::explained(
                 &self.logger,
                 Warning::new(
@@ -318,8 +337,7 @@ impl ApplicationProvider for Provider {
                     "The application is unavailable for this launch. The host rolls back owned preparation and the client can retry",
                 ).for_operation(LAUNCH_OPERATION, FailureAction::FailOperation),
             );
-            return Err(error.into());
-        }
+        })?;
         if self.app.has_command() {
             self.watch_placement(request, context);
         }
@@ -343,7 +361,7 @@ impl ApplicationProvider for Provider {
             ));
         }
         *decision = if degraded.is_empty() {
-            Decision::fulfilled()
+            launch
         } else {
             let (causes, effects): (Vec<_>, Vec<_>) = degraded.into_iter().unzip();
             Decision::explained(
@@ -591,6 +609,67 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn launch_plan_defaults_are_private_to_the_windows_game() {
+        use crate::moonlight::extensions::Leased;
+        use vibeshine_sdk::session::processing::LaunchPlan;
+
+        let folder = Directory::new();
+        let record = |file: &str| {
+            // SET treats trailing spaces as part of the queried name and
+            // reports failure for an unset variable. Only the game needs it.
+            format!(
+                "set SDL_RENDER_VSYNC>{file}&\
+                 (if defined SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS set SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS>>{file})&\
+                 echo ok>{file}-ready"
+            )
+        };
+        let mut app = library::catalog_records(&[json!({
+            "uuid": "windows-launch-plan",
+            "name": "Windows launch plan",
+            "working-dir": folder.0,
+            "cmd": record("game"),
+            "prep-cmd": [{"do":record("prep"), "undo":record("undo"), "resource":"test.windows.launch-plan"}],
+            "detached": [record("detached")],
+            "auto-detach": false,
+            "exit-timeout": 0
+        })]).remove(0);
+        app.environment
+            .insert("SDL_RENDER_VSYNC".into(), "1".into());
+        let inherited = std::env::var("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS").ok();
+        let logger = Logger::stderr("Windows launch plan test");
+        let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+        let resource = library::resource(&app);
+        let (lease, _) = Leased::for_test(LaunchPlan::new(app.id, 17, true, true).unwrap());
+        let provider =
+            Provider::new(app, vec![], logger.clone(), None).with_launch_plan(Some(lease));
+        let running = application::launch(provider, request, logger, resource).unwrap();
+        folder.wait_for("game-ready");
+        folder.wait_for("detached-ready");
+        drop(running);
+        folder.wait_for("undo-ready");
+        for file in ["prep", "game", "detached", "undo"] {
+            let settings = fs::read_to_string(folder.0.join(file)).unwrap();
+            let value = |key: &str| {
+                settings
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .find_map(|(name, value)| name.eq_ignore_ascii_case(key).then_some(value))
+            };
+            let expected = if file == "game" {
+                inherited.as_deref().or(Some("0"))
+            } else {
+                inherited.as_deref()
+            };
+            assert_eq!(value("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS"), expected);
+            assert_eq!(value("SDL_RENDER_VSYNC"), Some("1"));
+        }
+        assert_eq!(
+            std::env::var("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS").ok(),
+            inherited
+        );
     }
 
     #[test]

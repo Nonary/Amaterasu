@@ -1584,6 +1584,7 @@ impl Sessions {
             }
             let app_id = selected.id;
             let resource = library::resource(&selected);
+            let launch_plan = hooks.launch_plan();
             let provider = || {
                 #[cfg(target_os = "linux")]
                 let placement = if selected.has_command() {
@@ -1620,6 +1621,7 @@ impl Sessions {
                     self.logger.clone(),
                     placement,
                 )
+                .with_launch_plan(launch_plan.clone())
                 .with_limiter(limiter.clone(), config.mode.fps, limiter_backend.clone())
                 .with_pairing(pairing.clone());
                 #[cfg(windows)]

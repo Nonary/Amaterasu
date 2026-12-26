@@ -1,7 +1,7 @@
 // Each COM interface and WASAPI buffer is confined to the capture worker.
 #![allow(unsafe_code)]
 
-use super::{CHANNELS, opus::Encoder};
+use super::{AudioProcessing, CHANNELS, opus::Encoder};
 use std::{
     io, ptr,
     sync::{
@@ -65,7 +65,17 @@ impl WindowsDesktopAudioProvider {
         logger: &Logger,
         decision: &mut Decision,
     ) -> io::Result<Box<dyn AudioStream>> {
-        match WindowsDesktopAudio::start(self.duration_ms, self.sink.as_deref(), logger) {
+        self.open_with_processing(logger, decision, None)
+    }
+
+    pub fn open_with_processing(
+        &self,
+        logger: &Logger,
+        decision: &mut Decision,
+        processing: Option<AudioProcessing>,
+    ) -> io::Result<Box<dyn AudioStream>> {
+        match WindowsDesktopAudio::start(self.duration_ms, self.sink.as_deref(), logger, processing)
+        {
             Ok(stream) => {
                 *decision = Decision::fulfilled();
                 Ok(Box::new(stream))
@@ -95,7 +105,12 @@ struct WindowsDesktopAudio {
 }
 
 impl WindowsDesktopAudio {
-    fn start(duration_ms: u32, sink: Option<&str>, logger: &Logger) -> io::Result<Self> {
+    fn start(
+        duration_ms: u32,
+        sink: Option<&str>,
+        logger: &Logger,
+        processing: Option<AudioProcessing>,
+    ) -> io::Result<Self> {
         let samples = match duration_ms {
             5 => 240 * CHANNELS,
             10 => MAX_SAMPLES,
@@ -117,8 +132,11 @@ impl WindowsDesktopAudio {
             .name("wasapi-loopback".into())
             .spawn(move || {
                 let result = run_capture(
-                    sink.as_deref(),
-                    samples,
+                    CaptureRequest {
+                        sink,
+                        samples,
+                        processing,
+                    },
                     ready_tx,
                     &packet_tx,
                     &worker_cancelled,
@@ -227,18 +245,28 @@ fn endpoint_id(sink: &str) -> io::Result<Vec<u16>> {
     Ok(sink.encode_utf16().chain(Some(0)).collect())
 }
 
-fn run_capture(
-    sink: Option<&[u16]>,
+struct CaptureRequest {
+    sink: Option<Vec<u16>>,
     samples: usize,
+    processing: Option<AudioProcessing>,
+}
+
+fn run_capture(
+    request: CaptureRequest,
     ready: SyncSender<io::Result<()>>,
     packets: &SyncSender<AudioPacket>,
     cancelled: &AtomicBool,
     logger: &Logger,
 ) -> io::Result<()> {
+    let CaptureRequest {
+        sink,
+        samples,
+        processing,
+    } = request;
     let initialize = || {
         let apartment = Apartment::enter()?;
-        let encoder = Encoder::new()?;
-        let capture = Loopback::start(sink, logger.clone(), cancelled)?;
+        let encoder = Encoder::new(processing)?;
+        let capture = Loopback::start(sink.as_deref(), logger.clone(), cancelled)?;
         Ok::<_, io::Error>((apartment, encoder, capture))
     };
     let (_apartment, mut encoder, capture) = match initialize() {
@@ -299,7 +327,7 @@ fn run_capture(
                 if written == samples {
                     let packet = AudioPacket {
                         sequence,
-                        data: encoder.encode(&frame[..samples])?,
+                        data: encoder.encode(&mut frame[..samples])?,
                     };
                     sequence = sequence.wrapping_add(1);
                     written = 0;

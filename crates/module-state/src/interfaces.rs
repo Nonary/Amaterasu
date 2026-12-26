@@ -15,7 +15,8 @@ pub mod processor;
 pub use access::WorkerAccess;
 #[cfg(target_os = "linux")]
 pub use encoder::SignedEncoderProvider;
-pub use extensions::{HookConfig, Participant, TopicConfig};
+pub(crate) use extensions::ProcessingScope;
+pub use extensions::{HookConfig, Participant, PlanLease, TopicConfig};
 pub use monitor::SessionMonitor;
 
 use crate::permissions::{Activation, Deployment};
@@ -643,7 +644,7 @@ impl SessionInterfaces {
                 media,
                 access,
                 format!("provider {id} v{major}"),
-                self.frame_participant(id, major, None),
+                self.plan_channels(id, major, None),
             )?,
             Role::Provider,
         )?;
@@ -782,7 +783,7 @@ impl SessionInterfaces {
             media,
             access,
             format!("layer {interface} v{major} {operations:?}"),
-            self.frame_participant(interface, major, Some(operations)),
+            self.plan_channels(interface, major, Some(operations)),
         );
         let provider = self
             .configuring()?
@@ -1152,7 +1153,13 @@ impl Services for Access<'_> {
         operation: &str,
         payload: &str,
     ) -> vibeshine_sdk::interfaces::ReportedCall<String> {
-        self.invoke_by(interface, operation, payload, Instant::now() + CALL_TIMEOUT)
+        self.invoke_by(
+            interface,
+            operation,
+            payload,
+            Instant::now() + CALL_TIMEOUT,
+            None,
+        )
     }
 }
 
@@ -1163,6 +1170,7 @@ impl Access<'_> {
         operation: &str,
         payload: &str,
         deadline: Instant,
+        plan: Option<&str>,
     ) -> vibeshine_sdk::interfaces::ReportedCall<String> {
         interface.validate_call(operation, payload)?;
         if display::reserved(&interface.id) {
@@ -1172,6 +1180,15 @@ impl Access<'_> {
             return self.extend(interface, operation, payload);
         }
         let provider = self.provider(interface, Some(operation))?;
+        // Check every applicable layer before waiting for the provider.
+        // A layer can synthesize the result without entering the provider.
+        let lease = plan
+            .map(|channel| {
+                provider
+                    .plan_lease(operation, channel)
+                    .ok_or(InterfaceError::Denied)
+            })
+            .transpose()?;
         let mut deadline = deadline;
         let _permit = if let Some(limit) = self.request_deadline {
             deadline = deadline.min(limit);
@@ -1184,6 +1201,10 @@ impl Access<'_> {
         } else {
             None
         };
+        // A grant can be revoked while this call waits for its slot.
+        if lease.is_some_and(|lease| !lease.active()) {
+            return Err(InterfaceError::Denied);
+        }
         provider.dispatch(&provider.layers, self, operation, payload.into(), deadline)
     }
 }

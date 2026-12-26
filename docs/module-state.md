@@ -91,6 +91,8 @@ Use the packaged artifact as the executable path in interface and capture observ
 
 ### Approve a signed worker
 
+The package approval model primarily serves third-party plugins. Amaterasu's trusted, host-linked modules execute natively with the host account's authority, including root or SYSTEM when the service runs under that identity. They use the existing session, device ownership and cleanup rules without going through the signed worker launcher. A package cannot claim built-in status by choosing a module ID, publisher or privilege level.
+
 Use a v2 manifest for Windows and for reviewed Linux packages. The [SDK request](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/privileges.rs) declares the minimum operations for launch plus any optional features. The level defaults to `user`. This example permits the launch counter to use its existing private store. Settings remain optional.
 
 ```json
@@ -147,6 +149,7 @@ Use `deny` for a pending review. After denial or revocation, approve from the la
 | `protected` | Must be required on an Admin package. Use `review-protected` and `run-protected` with the separately provisioned protected store. |
 | `network` | Only the UDP and TCP peers in this deployment. |
 | `frame_plan` | Only a User provider or layer assigned to the [frame plan hook](session-hooks.md#offer-a-cosmetic-frame-plan). No raw images. |
+| `audio_plan`, `input_plan`, `gamepad_plan`, `launch_plan` | Independent User grants for the corresponding [session hooks](session-hooks.md#configure-user-processing). The provider and each participating layer need the matching grant. No raw data, device access or process creation. |
 | `process` | Required for a User GPU processor. Separate Linux qualification role scoped to source, shape, account and Intel render node. |
 | `encoder` | Required for signed video. [Linux playback](plugin-interfaces.md#run-a-signed-linux-encoder) needs its own User v2 review for the configured encoder and resources. |
 | `observe` | A capture observer must require this operation. It receives capture metadata only. |

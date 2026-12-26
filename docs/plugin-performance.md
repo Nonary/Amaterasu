@@ -42,6 +42,18 @@ The harness records build hashes and order. It alternates the built-in encoder, 
 
 Compare time to first picture and encoder timing separately. The steady-state timer excludes the handshake picture. The trace begins at output observation and ends at the socket. Process CPU includes preparation, receiver and validation. A completed trace does not establish presentation-to-output latency or game pacing. Pair GPU trials independently using the [PyroWave](../crates/encode-pyrowave/README.md) and [NVENC](../crates/encode/src/nvenc/linux/convert/README.md) checks.
 
+## Measure User processing on Linux
+
+Run as a non-root user with Bubblewrap and the locked dependencies available. From the host checkout, build the signed test's SDK worker and run one release comparison.
+
+```sh
+(cd vibeshine_sdk && codex-project-build cargo build --locked --offline --release --features worker --example session_processing)
+export VIBESHINE_TEST_PROCESSING_WORKER="$(cd vibeshine_sdk && codex-project-build cargo-dir)/release/examples/session_processing"
+codex-project-build cargo test --locked --offline --release -p vibeshine-core --lib signed_processing_latency -- --ignored --nocapture --test-threads=1
+```
+
+The [fixture](../crates/vibeshine-core/src/moonlight/extensions/tests/processing_perf.rs) prints a `PROCESSING` JSON record. The 128 paired PLAY samples in `play_setup_ns` include all four plan requests on the signed route. They exclude registration, worker startup and game creation. Each phase alternates the order of the unconfigured and signed routes, checks the outputs, then repeats on the same providers after revocation. For direct pointer, stick and 5 ms stereo work divide the recorded batch time by the corresponding `batch` value. Queued stick and feedback samples are individual in-memory round trips. Report the first withdrawn operation and synchronous revoke separately. Repeat in fresh processes on an idle machine and compare paired run percentiles. These timings exclude physical devices, codecs, game launch and client latency.
+
 ## Repeatable component checks
 
 Run these separately on an idle test host. On a checkout without the local build helper, use Cargo and its target directory.

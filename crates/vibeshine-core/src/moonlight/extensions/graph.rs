@@ -18,7 +18,7 @@ use vibeshine_sdk::{
     stream::ProviderResult,
 };
 
-const CALLER: &str = "moonlight";
+pub(super) const CALLER: &str = "moonlight";
 
 impl Pairing {
     /// Load the operator-composed session hooks. The configuration path
@@ -51,6 +51,9 @@ impl Pairing {
         // Signed client request hooks remain a separate, Linux-only route.
         #[cfg(target_os = "linux")]
         self.protocol.hooks.attach(graph.clone());
+        if let Some(source) = super::processing::Source::bind(&graph)? {
+            Arc::make_mut(&mut self.extensions.listeners.processors).push(source);
+        }
         if let Some(grants) = graph.hook_grants(FRAME_PLAN.name()) {
             graph.builtin(CALLER, &grants)?;
             Arc::make_mut(&mut self.extensions.listeners.frames).push(FramePlanSource {
@@ -72,7 +75,8 @@ impl Pairing {
             let client_hooks = vibeshine_sdk::client::hooks::Stage::ALL
                 .iter()
                 .any(|s| graph.hook_grants(s.hook().name()).is_some());
-            let session_hooks = graph.hook_grants(FRAME_PLAN.name()).is_some()
+            let session_hooks = super::processing::Source::configured(&graph)
+                || graph.hook_grants(FRAME_PLAN.name()).is_some()
                 || graph.hook_grants(PREPARE.name()).is_some()
                 || graph.hook_grants(EVENT.name()).is_some();
             if !(session_hooks || (cfg!(target_os = "linux") && client_hooks)) {
@@ -129,7 +133,7 @@ impl FramePlanSource {
             FRAME_PLAN.name(),
             &mut outcome,
             replies,
-            |matrix, _| {
+            |matrix, _, _| {
                 selected.get_or_insert(matrix);
                 None
             },
@@ -175,12 +179,12 @@ impl SessionPlugins {
         })
     }
 
-    fn report<T>(
+    pub(super) fn report<T>(
         logger: &Logger,
         operation: &'static str,
         decision: &mut Decision,
         replies: Result<Vec<Answer<T>>, InterfaceError>,
-        mut accept: impl FnMut(T, Option<u64>) -> Option<Decision>,
+        mut accept: impl FnMut(T, Option<u64>, (&str, u16, &str)) -> Option<Decision>,
     ) {
         let mut failed = false;
         let mut forwarded = None;
@@ -218,7 +222,11 @@ impl SessionPlugins {
                                 }
                                 Ok(value) => match reply.decision.check_result(true) {
                                     Ok(()) => {
-                                        let correction = accept(value, audit);
+                                        let correction = accept(
+                                            value,
+                                            audit,
+                                            (&answer.interface, answer.major, &answer.operation),
+                                        );
                                         if forwarded.is_none() {
                                             forwarded = correction.or_else(|| {
                                                 reply
@@ -264,7 +272,7 @@ impl SessionHooks for SessionPlugins {
             PREPARE.name(),
             decision,
             replies,
-            |contribution, audit| merge(&mut plan, contribution, context.logger(), audit),
+            |contribution, audit, _| merge(&mut plan, contribution, context.logger(), audit),
         );
         Ok(plan)
     }
@@ -288,7 +296,7 @@ impl SessionHooks for SessionPlugins {
             EVENT.name(),
             decision,
             replies,
-            |(), _| None,
+            |(), _, _| None,
         );
         Ok(())
     }

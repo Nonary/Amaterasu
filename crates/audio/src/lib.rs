@@ -5,6 +5,10 @@ mod linux;
 pub use linux::{LinuxDesktopAudio, LinuxDesktopAudioProvider};
 #[cfg(any(target_os = "linux", windows))]
 mod opus;
+#[cfg(any(target_os = "linux", windows))]
+mod processing;
+#[cfg(any(target_os = "linux", windows))]
+pub use processing::AudioProcessing;
 #[cfg(windows)]
 mod wasapi;
 #[cfg(windows)]

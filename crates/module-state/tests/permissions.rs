@@ -2,6 +2,7 @@
 //! host service counts actual layer entries independently of worker reports.
 #[cfg(target_os = "linux")]
 mod linux {
+    mod plans;
     use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
     use serde_json::json;
     use std::{
@@ -42,6 +43,9 @@ mod linux {
         let grants = EffectiveGrants::from_env()?.ok_or("missing worker grant view")?;
         assert_eq!(grants.level(), Level::User);
         assert!(grants.revision() > 0);
+        if grants.allows(WORKER_INTERFACE, WORKER_MAJOR, "audio_plan") {
+            return plans::serve(&grants);
+        }
         let allowed = |m: Method<(), u32>| grants.allows(m.interface, m.major, m.operation);
         if allowed(READ) {
             Worker::run_with_context(|host, _, decision| -> Result<(), Error> {
@@ -180,6 +184,7 @@ mod linux {
 
     fn exercise(path: &Path) -> Result<(), Error> {
         let db = Database::open(path)?;
+        plans::exercise(&db)?;
         let provider = signed("perm.provider", &[], &[])?;
         let layer = signed("perm.layer", &[operation(TAP)], &[])?;
         let optional = [

@@ -2,7 +2,10 @@
 //! send runs under a session lock. All plans share one slice of PLAY time.
 use crate::Pairing;
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use vibeshine::{
@@ -20,6 +23,7 @@ const PREPARE_BUDGET: Duration = Duration::from_millis(100);
 #[derive(Default, Clone)]
 pub(super) struct Listeners {
     active: Arc<Vec<Listener>>,
+    pub(super) processors: Arc<Vec<super::processing::Source>>,
     pub(super) frames: Arc<Vec<super::graph::FramePlanSource>>,
     pub(super) monitor: Option<vibeshine_module_state::interfaces::SessionMonitor>,
 }
@@ -78,7 +82,7 @@ impl Listeners {
         if self.monitor.is_some() {
             return true;
         }
-        !self.active.is_empty() || !self.frames.is_empty()
+        !self.active.is_empty() || !self.frames.is_empty() || !self.processors.is_empty()
     }
 
     pub(super) fn prepare(
@@ -88,6 +92,7 @@ impl Listeners {
     ) -> (
         StreamPlan,
         Option<vibeshine_sdk::session::ColorMatrix>,
+        super::processing::Plans,
         Watch,
     ) {
         if let Some(monitor) = &self.monitor {
@@ -114,7 +119,9 @@ impl Listeners {
                 Err(error) => listener.unavailable(error),
             }
         }
+        let generation = (!self.processors.is_empty()).then(|| Arc::new(AtomicBool::new(true)));
         let mut watch = Watch(Some(Subscription {
+            generation: generation.clone(),
             info,
             listeners: self.clone(),
             phase: Phase::Preparing,
@@ -130,6 +137,19 @@ impl Listeners {
             }
             source.prepare(&info, deadline)
         });
+        let mut processing = super::processing::Plans::default();
+        if let Some(generation) = generation {
+            for source in self.processors.iter() {
+                if deadline >= until || Instant::now() >= deadline {
+                    warn(
+                        &vibeshine_module_state::diagnostic_logger("vibeshine-core.session"),
+                        "Too little PLAY time remains for optional endpoint processing",
+                    );
+                    break;
+                }
+                source.prepare(&mut processing, &info, &generation, deadline);
+            }
+        }
         let mut result = StreamPlan::default();
         for (listener, receive) in replies {
             match receive.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -139,7 +159,7 @@ impl Listeners {
                 Err(error) => listener.unavailable(error),
             }
         }
-        (result, color, watch)
+        (result, color, processing, watch)
     }
 }
 
@@ -184,6 +204,7 @@ pub(super) fn merge(
 pub(in crate::moonlight) struct Watch(Option<Subscription>);
 
 struct Subscription {
+    generation: Option<Arc<AtomicBool>>,
     info: StreamInfo,
     listeners: Listeners,
     phase: Phase,
@@ -213,18 +234,29 @@ impl Watch {
         self.notify(Phase::Connected);
     }
 
+    // Retire generation-local processing before any notification, even
+    // if an endpoint or application is still finishing on another thread.
+    fn retire(&self) {
+        if let Some(gate) = self.0.as_ref().and_then(|s| s.generation.as_ref()) {
+            gate.store(false, Ordering::Release);
+        }
+    }
+
     pub(in crate::moonlight) fn pause(&mut self) {
+        self.retire();
         self.notify(Phase::Paused);
     }
 
     pub(in crate::moonlight) fn reattach(&mut self) {
         // The new generation now owns the final release notification.
+        self.retire();
         self.0.take();
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        self.retire();
         if let Some(subscription) = &self.0 {
             let aborted = subscription.phase == Phase::Preparing
                 || (subscription.info.resuming && subscription.phase == Phase::Activated);

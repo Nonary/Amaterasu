@@ -19,6 +19,9 @@ use vibeshine_sdk::{
 };
 
 mod color;
+mod controls;
+mod processing;
+pub(crate) use processing::Leased;
 #[cfg(any(windows, test))]
 mod desktop;
 mod events;
@@ -175,13 +178,14 @@ impl Extensions {
             controller: settings.controller,
             haptics_pcm: config.haptics_pcm,
         };
-        let (plan, color, watch) = self.listeners.prepare(info, deadline);
+        let (plan, color, processing, watch) = self.listeners.prepare(info, deadline);
         let bound = Bound {
             info,
             native: self.native.clone(),
             gamepads: self.gamepads.clone(),
             listeners: self.listeners.clone(),
             color,
+            processing,
             plan,
         };
         (
@@ -208,6 +212,7 @@ struct Bound {
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
     gamepads: Option<Arc<dyn StreamHooks>>,
     color: Option<vibeshine_sdk::session::ColorMatrix>,
+    processing: processing::Plans,
     plan: StreamPlan,
 }
 
@@ -333,31 +338,7 @@ impl Bindings {
     ) -> (InputHooks, FeedbackHooks) {
         let mut input = InputHooks::default();
         let mut feedback = FeedbackHooks::default();
-        if let Some(bound) = &self.bound
-            && bound.info.controller
-        {
-            let plan = &bound.plan;
-            let deadzone = plan.stick_deadzone.unwrap_or_default();
-            let left = plan.invert_left_y.unwrap_or_default();
-            let right = plan.invert_right_y.unwrap_or_default();
-            if deadzone != 0 || left || right {
-                input.push(move |mut event, next, _| {
-                    event.adjust_sticks(deadzone, left, right);
-                    next.call(event)
-                });
-            }
-            let rumble = plan.rumble_percent.unwrap_or(100);
-            let pcm = plan.haptics_percent.unwrap_or(100);
-            if rumble < 100 || pcm < 100 {
-                feedback.push(move |(), next, _| {
-                    let mut messages = next.call(())?;
-                    for message in &mut messages {
-                        message.effect.attenuate(rumble, pcm);
-                    }
-                    Ok(messages)
-                });
-            }
-        }
+        self.install_controls(&mut input, &mut feedback);
         self.install(
             context,
             |f, s, c, (i, r)| f.input(s, c, i, r),

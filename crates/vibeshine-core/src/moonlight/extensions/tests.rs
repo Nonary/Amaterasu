@@ -1,4 +1,7 @@
 mod frame_plan;
+mod processing;
+#[cfg(target_os = "linux")]
+mod processing_perf;
 use super::*;
 use crate::moonlight::{
     Mode, PlayClaim, Sessions,
@@ -50,7 +53,7 @@ fn settings() -> StreamSettings {
     }
 }
 
-fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
+pub(super) fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
     extensions.begin(
         config(),
         &settings(),

@@ -12,7 +12,7 @@ use vibeshine_sdk::logging::Logger;
 use vibeshine_sdk::logging::{FailureAction, Warning};
 use vibeshine_sdk::outcome::Decision;
 
-use super::{CHANNELS, opus};
+use super::{AudioProcessing, CHANNELS, opus};
 
 const MAX_SAMPLES: usize = 480;
 /// Captures only the current default output monitor and encodes stereo Opus.
@@ -22,7 +22,18 @@ pub struct LinuxDesktopAudioProvider {
 }
 impl AudioProvider for LinuxDesktopAudioProvider {
     fn open(&self, decision: &mut Decision) -> io::Result<Box<dyn AudioStream>> {
-        match LinuxDesktopAudio::start_with_sink(self.duration_ms, self.sink.as_deref()) {
+        self.open_with_processing(decision, None)
+    }
+}
+
+impl LinuxDesktopAudioProvider {
+    pub fn open_with_processing(
+        &self,
+        decision: &mut Decision,
+        processing: Option<AudioProcessing>,
+    ) -> io::Result<Box<dyn AudioStream>> {
+        match LinuxDesktopAudio::start_processed(self.duration_ms, self.sink.as_deref(), processing)
+        {
             Ok(stream) => {
                 *decision = Decision::fulfilled();
                 Ok(Box::new(stream))
@@ -50,6 +61,14 @@ impl LinuxDesktopAudio {
     /// Capture the monitor of an explicitly named output sink, without changing
     /// server defaults. `None` selects the session's default output monitor.
     pub fn start_with_sink(duration_ms: u32, sink: Option<&str>) -> io::Result<Self> {
+        Self::start_processed(duration_ms, sink, None)
+    }
+
+    fn start_processed(
+        duration_ms: u32,
+        sink: Option<&str>,
+        processing: Option<AudioProcessing>,
+    ) -> io::Result<Self> {
         let logger = Logger::stderr("desktop-audio");
         let result = match sink {
             Some(name)
@@ -59,13 +78,22 @@ impl LinuxDesktopAudio {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
             {
-                Self::start_source(duration_ms, logger.clone(), &format!("{name}.monitor"))
+                Self::start_source(
+                    duration_ms,
+                    logger.clone(),
+                    &format!("{name}.monitor"),
+                    processing,
+                )
             }
             Some(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid output sink name",
             )),
-            None => Self::start_inner(duration_ms, logger.clone()),
+            None => {
+                let source = std::env::var("VIBESHINE_AUDIO_MONITOR_SOURCE")
+                    .unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
+                Self::start_source(duration_ms, logger.clone(), &source, processing)
+            }
         };
         if result.is_err() {
             let _ = logger.log_warning(
@@ -76,12 +104,12 @@ impl LinuxDesktopAudio {
         }
         result
     }
-    fn start_inner(duration_ms: u32, logger: Logger) -> io::Result<Self> {
-        let source = std::env::var("VIBESHINE_AUDIO_MONITOR_SOURCE")
-            .unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
-        Self::start_source(duration_ms, logger, &source)
-    }
-    fn start_source(duration_ms: u32, logger: Logger, source: &str) -> io::Result<Self> {
+    fn start_source(
+        duration_ms: u32,
+        logger: Logger,
+        source: &str,
+        processing: Option<AudioProcessing>,
+    ) -> io::Result<Self> {
         let samples = match duration_ms {
             5 => 240,
             10 => 480,
@@ -92,7 +120,7 @@ impl LinuxDesktopAudio {
                 ));
             }
         };
-        let encoder = opus::Encoder::new()?;
+        let encoder = opus::Encoder::new(processing)?;
         // A session-specific sink can be selected without changing server defaults.
         if source != "@DEFAULT_MONITOR@"
             && !(source.ends_with(".monitor")
@@ -223,7 +251,7 @@ fn capture(
                     *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
                 }
                 encoder
-                    .encode(&pcm[..samples * CHANNELS])
+                    .encode(&mut pcm[..samples * CHANNELS])
                     .map(|data| AudioPacket { sequence, data })
             });
         if result.is_err() {
@@ -272,28 +300,41 @@ mod tests {
     use super::*;
     #[test]
     fn source_failure_is_reported_after_queued_packet_and_next_capture_works() {
-        let (tx, rx) = mpsc::sync_channel(4);
-        let data = vec![0; 240 * CHANNELS * 2];
-        capture(
-            &data[..],
-            opus::Encoder::new().unwrap(),
-            tx,
+        let mut pcm = [0_i16; 240 * CHANNELS];
+        for (i, [left, right]) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *left = if i % 48 < 24 { 12000 } else { -12000 };
+            *right = -*left;
+        }
+        let data: Vec<_> = pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let one_capture = |processing| {
+            let (tx, rx) = mpsc::sync_channel(4);
+            capture(
+                &data[..],
+                opus::Encoder::new(processing).unwrap(),
+                tx,
+                Logger::stderr("audio-test"),
+                240,
+                Arc::new(AtomicBool::new(false)),
+            );
+            let packet = rx.recv().unwrap().unwrap();
+            assert_eq!(packet.sequence, 0);
+            assert_eq!(packet.data.len(), 60);
+            assert!(rx.recv().unwrap().is_err());
+            packet.data
+        };
+        let processed = one_capture(Some(AudioProcessing::new(
+            vibeshine_sdk::session::processing::AudioPlan::new(0, 100).unwrap(),
+            || true,
             Logger::stderr("audio-test"),
-            240,
-            Arc::new(AtomicBool::new(false)),
+        )));
+        // Losing the source retires the plan along with its encoder. A new
+        // capture starts clean even if the previous lease was still active.
+        let original = one_capture(None);
+        assert_eq!(
+            original,
+            opus::Encoder::new(None).unwrap().encode(&mut pcm).unwrap()
         );
-        assert_eq!(rx.recv().unwrap().unwrap().data.len(), 60);
-        assert!(rx.recv().unwrap().is_err());
-        let (tx, rx) = mpsc::sync_channel(4);
-        capture(
-            &data[..],
-            opus::Encoder::new().unwrap(),
-            tx,
-            Logger::stderr("audio-test"),
-            240,
-            Arc::new(AtomicBool::new(false)),
-        );
-        assert_eq!(rx.recv().unwrap().unwrap().data.len(), 60);
+        assert_ne!(processed, original);
     }
     #[test]
     fn retiring_capture_does_not_wait_for_a_stalled_reader() {
@@ -313,6 +354,16 @@ mod tests {
     #[test]
     #[ignore = "requires a running PulseAudio-compatible server"]
     fn isolated_monitor_stereo_and_latency() {
+        check_monitor(false)
+    }
+
+    #[test]
+    #[ignore = "requires a running PulseAudio-compatible server"]
+    fn isolated_monitor_restores_levels_during_capture() {
+        check_monitor(true)
+    }
+
+    fn check_monitor(withdraw: bool) {
         use std::ffi::{c_int, c_void};
         use std::io::Write;
         use std::time::Instant;
@@ -324,7 +375,7 @@ mod tests {
                     .status();
             }
         }
-        let sink = format!("vibeshine_audio_test_{}", std::process::id());
+        let sink = format!("vibeshine_audio_test_{}_{withdraw}", std::process::id());
         let module = Command::new("pactl")
             .args([
                 "load-module",
@@ -341,10 +392,27 @@ mod tests {
             String::from_utf8_lossy(&module.stderr)
         );
         let _module = Module(String::from_utf8(module.stdout).unwrap().trim().into());
-        let selected_sink = sink.clone();
+        let provider = LinuxDesktopAudioProvider {
+            duration_ms: 5,
+            sink: Some(sink.clone()),
+        };
+        let active = Arc::new(AtomicBool::new(true));
+        let lease = active.clone();
         let source = vibeshine::stream_layers::AudioLayer::start_with_context(
             Logger::stderr("private-audio-test"),
-            move |_| Ok(LinuxDesktopAudio::start_with_sink(5, Some(&selected_sink))?),
+            move |context| {
+                let plan = withdraw.then(|| {
+                    AudioProcessing::new(
+                        vibeshine_sdk::session::processing::AudioPlan::new(25, 100).unwrap(),
+                        move || lease.load(Ordering::Acquire),
+                        context.logger().clone(),
+                    )
+                });
+                let mut decision = Decision::default();
+                let stream = provider.open_with_processing(&mut decision, plan)?;
+                decision.check_result(true).unwrap();
+                Ok(stream)
+            },
         )
         .unwrap();
         let ready_by = Instant::now() + Duration::from_secs(2);
@@ -410,6 +478,7 @@ mod tests {
             assert_eq!(error, 0);
             let mut decoded = Vec::<i16>::new();
             let mut onset = None;
+            let mut previous = None;
             let deadline = Instant::now() + Duration::from_secs(3);
             while decoded.len() < 48000 && Instant::now() < deadline {
                 if let Some(packet) = source
@@ -434,28 +503,46 @@ mod tests {
                         onset = Some(started.elapsed());
                     }
                     if onset.is_some() {
+                        if let Some(last) = previous.replace(packet.sequence) {
+                            assert_eq!(packet.sequence, last + 1, "a captured packet was lost");
+                        }
                         decoded.extend_from_slice(&samples);
+                        if withdraw && decoded.len() == 19_200 {
+                            active.store(false, Ordering::Release);
+                        }
                     }
                 }
             }
             destroy(decoder);
+            drop(source);
             let latency = onset.expect("no decoded test tone");
             assert!(latency < Duration::from_millis(500), "onset {latency:?}");
             assert!(decoded.len() >= 24000);
-            let energy = |channel: usize, hz: f64| {
+            let energy = |pcm: &[i16], channel: usize, hz: f64| {
                 let (mut re, mut im) = (0.0, 0.0);
-                for (i, frame) in decoded.as_chunks::<2>().0.iter().enumerate() {
+                for (i, frame) in pcm.as_chunks::<2>().0.iter().enumerate() {
                     let phase = std::f64::consts::TAU * hz * i as f64 / 48000.0;
                     re += frame[channel] as f64 * phase.cos();
                     im += frame[channel] as f64 * phase.sin();
                 }
                 re.hypot(im)
             };
+            if withdraw {
+                // Compare settled 100 ms windows, outside Opus lookahead
+                // and any packets queued when the approval was withdrawn.
+                let stereo_ratio = |pcm: &[i16]| energy(pcm, 0, 440.) / energy(pcm, 1, 880.);
+                assert_eq!(decoded.len(), 48_000);
+                let before = stereo_ratio(&decoded[4800..14400]);
+                let after = stereo_ratio(&decoded[33600..43200]);
+                eprintln!("L/R ratio before={before:.3} after={after:.3}");
+                assert!((0.19..0.31).contains(&before));
+                assert!((0.9..1.1).contains(&after));
+            }
             let (ll, lr, rl, rr) = (
-                energy(0, 440.0),
-                energy(0, 880.0),
-                energy(1, 440.0),
-                energy(1, 880.0),
+                energy(&decoded, 0, 440.0),
+                energy(&decoded, 0, 880.0),
+                energy(&decoded, 1, 440.0),
+                energy(&decoded, 1, 880.0),
             );
             eprintln!(
                 "private monitor onset={latency:?}, channel energies L440={ll:.0} L880={lr:.0} R440={rl:.0} R880={rr:.0}"

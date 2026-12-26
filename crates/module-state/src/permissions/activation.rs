@@ -82,6 +82,18 @@ impl<'a> Deployment<'a> {
         self
     }
 
+    pub fn plans(
+        mut self,
+        channels: Vec<&'static str>,
+        scope: &crate::interfaces::ProcessingScope,
+    ) -> Self {
+        scope.describe(&mut self.role, &channels);
+        for channel in channels {
+            self = self.channel(channel, true);
+        }
+        self
+    }
+
     /// A route that delivers frames or opens the protected store cannot
     /// start at all without its corresponding mandatory channel.
     pub fn requiring(mut self, channel: &'static str) -> Self {
@@ -298,11 +310,27 @@ struct Live {
     owner: String,
     artifact: String,
     generation: String,
-    valid: AtomicBool,
+    valid: Arc<AtomicBool>,
     confirmed: AtomicBool,
     reader: Mutex<Connection>,
     grants: EffectiveGrants,
     json: String,
+}
+
+// Plans keep only the validity bit. They must neither retain workers and
+// database connections nor observe a subsequent approval of the same package.
+pub(crate) struct ActivationGate(Arc<AtomicBool>);
+
+impl ActivationGate {
+    pub fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.valid.store(false, Ordering::Release);
+    }
 }
 
 pub(super) fn invalidate(generation: &str) {
@@ -364,7 +392,7 @@ impl Activation {
             grants,
             json,
             reader: Mutex::new(reader),
-            valid: AtomicBool::new(true),
+            valid: Arc::new(AtomicBool::new(true)),
             confirmed: AtomicBool::new(false),
         }));
         {
@@ -389,6 +417,11 @@ impl Activation {
     }
     pub fn is_admin(&self) -> bool {
         self.active() && self.0.grants.level() == vibeshine_sdk::privileges::Level::Admin
+    }
+    pub fn user_gate(&self, channel: &str) -> Option<ActivationGate> {
+        (self.0.grants.level() == vibeshine_sdk::privileges::Level::User
+            && self.allows_worker(channel))
+        .then(|| ActivationGate(self.0.valid.clone()))
     }
     pub fn grants_json(&self) -> &str {
         &self.0.json

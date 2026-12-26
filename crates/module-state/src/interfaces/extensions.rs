@@ -17,8 +17,12 @@ use vibeshine_sdk::{
         worker::encode,
     },
     outcome::{Completion, Decision, Disposition},
-    session::{CURRENT, FRAME_PLAN},
+    session::CURRENT,
 };
+
+mod plans;
+pub use plans::PlanLease;
+pub(crate) use plans::ProcessingScope;
 
 /// Names a participant in an operator-defined hook. The caller must also
 /// have an independent grant for this exact operation.
@@ -98,6 +102,7 @@ pub struct TopicConfig {
 
 #[derive(Default)]
 pub(super) struct Extensions {
+    pub(super) processing: ProcessingScope,
     pub(super) monitor: Option<super::SessionMonitor>,
     hooks: BTreeMap<String, HookConfig>,
     topics: BTreeMap<String, Topic>,
@@ -114,38 +119,7 @@ pub(super) fn reserved(id: &str, major: u16) -> bool {
         || (id == catalog::LIST.interface && major == catalog::LIST.major)
 }
 
-impl HookConfig {
-    /// The operator assigns this capability only to the configured targets,
-    /// including layers that can replace the result of this exact operation.
-    pub(crate) fn frame_participant(
-        &self,
-        id: &str,
-        major: u16,
-        operations: Option<&[String]>,
-    ) -> bool {
-        self.name == FRAME_PLAN.name()
-            && self.participants.iter().any(|p| {
-                p.interface == id
-                    && p.major == major
-                    && operations.is_none_or(|ops| ops.contains(&p.operation))
-            })
-    }
-}
-
 impl SessionInterfaces {
-    pub(super) fn frame_participant(
-        &self,
-        id: &str,
-        major: u16,
-        operations: Option<&[String]>,
-    ) -> bool {
-        self.routes
-            .extensions
-            .hooks
-            .get(FRAME_PLAN.name())
-            .is_some_and(|hook| hook.frame_participant(id, major, operations))
-    }
-
     /// Declare a best-effort broadcast or chain over existing signed operations.
     /// All contributions share one deadline. Each invocation enters its normal
     /// layer stack with the original authenticated identity.
@@ -442,34 +416,16 @@ impl Access<'_> {
         })
     }
 
-    // A signed layer may synthesize a result without forwarding. Check all
-    // applicable endpoints before entering any part of this operation.
-    fn can_plan(&self, target: &Participant) -> bool {
-        if self.caller != vibeshine_sdk::session::worker::MOONLIGHT {
-            return false;
-        }
-        let Ok(provider) = self.provider(&target.requirement(), Some(&target.operation)) else {
-            return false;
-        };
-        let authorized = |endpoint: &super::Endpoint| {
-            endpoint
-                .activation
-                .as_ref()
-                .is_some_and(|a| !a.is_admin() && a.allows_worker("frame_plan"))
-        };
-        matches!(&provider.endpoint, super::Backend::Signed(endpoint) if authorized(endpoint))
-            && provider
-                .layers
-                .iter()
-                .filter(|layer| layer.operations.contains(&target.operation))
-                .all(|layer| layer.endpoint.as_ref().is_some_and(authorized))
-    }
-
     fn contributions(&self, hook: &HookConfig, mut run: Run) -> Vec<Answer<String>> {
         let deadline = Instant::now() + Duration::from_millis(hook.timeout_ms.into());
         let mut answers = Vec::with_capacity(hook.participants.len());
+        let channel = hook.plan_channel();
+        let permitted = channel.is_none_or(|operation| {
+            self.caller == vibeshine_sdk::session::worker::MOONLIGHT
+                && self.routes.extensions.processing.permits(operation, &run)
+        });
         for target in &hook.participants {
-            let reply = if hook.name == FRAME_PLAN.name() && !self.can_plan(target) {
+            let reply = if !permitted {
                 Err(InterfaceError::Denied)
             } else {
                 self.invoke_by(
@@ -477,6 +433,7 @@ impl Access<'_> {
                     &target.operation,
                     &run.payload,
                     deadline,
+                    channel,
                 )
             }
             .map(|mut completion| {

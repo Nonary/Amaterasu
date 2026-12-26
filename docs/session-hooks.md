@@ -8,6 +8,7 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 | --- | --- | --- |
 | `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux or Windows provider |
 | `session::FRAME_PLAN` | Propose one bounded SDR color transform per PLAY | Signed User worker at setup, host conversion during encoding |
+| [`session::processing`](#configure-user-processing) | Propose separate audio, relative mouse, gamepad and game launch settings | Signed User worker at PLAY, host applies the accepted settings |
 | `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
 | `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
 | `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
@@ -15,6 +16,29 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 | [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux or Windows registry assembled by the operator or embedder |
 
 An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
+
+## Configure User processing
+
+These optional hooks let a third-party worker propose settings at PLAY. The built-in audio, input, gamepad and launch providers continue running natively with the host's authority. They do not need a worker, a manifest or a package approval. When no extension is configured, they use their existing paths.
+
+1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_processing.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_processing`. [Package and sign](module-state.md#approve-a-signed-worker) it with the [v2 manifest](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_processing.manifest.json) as `example.processing`.
+2. Put the signed package, publisher pin and signature at the paths in [session_processing.json](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_processing.json). Merge the provider and chosen hooks into the operator's graph. Set the non-root worker account on an elevated Linux host. Replace example app ID 42 with the target catalog ID.
+3. Review the final graph using `vibeshine-module-state review-interfaces DATABASE session_processing.json`. In **Plugins → Permissions**, approve just the desired operations for the provider and each layer wrapping the method. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host.
+
+| User operation | Host effect | Example |
+| --- | --- | --- |
+| `audio_plan` | Scale left and right desktop PCM channels independently from 0 to 100% before Opus | 50% left, 100% right |
+| `input_plan` | Scale relative mouse deltas from 1 to 200%. Each provider keeps its own fractional motion. Keys, buttons, scrolling and absolute positions pass unchanged. | 75% |
+| `gamepad_plan` | Select local slots with a 16-bit mask, set a stick deadzone from 0 to 32767 and cap rumble and PCM haptics at 0 to 100%. Existing controller limits combine by largest deadzone and lowest amplitude. | Slot zero, 2400 deadzone, 60% rumble and 50% haptics |
+| `launch_plan` | Set either or both SDL defaults on the authorized direct game command for this app and generation. Explicit settings take precedence. | `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0` and `SDL_RENDER_VSYNC=0` |
+
+The graph's optional `processing.applications` list scopes all four hooks. An empty list disables them. `processing.gamepad_slots` limits the gamepad hook to a subset of slots in each stream. Bit 0 means local slot zero. A zero mask disables this hook. Omitted fields leave the corresponding scope unrestricted within existing authorizations. The review shows the configured app IDs and local gamepad slots. For more than 16 IDs, inspect the full list in the graph. Review again after changing the graph. These settings do not assign devices, change pairing permissions or restrict older `StreamPlan` and frame hooks.
+
+Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. The host keeps PCM, events, device handles, command lines and account details local. No worker request runs per sample, event or feedback poll.
+
+Pause, rollback, retirement, detected worker loss and [grant withdrawal](module-state.md#granted-resources-and-revocation) invalidate live settings. After invalidation the next PCM block, pointer or controller operation uses the original behavior. Previously queued data and codec history may persist. Avoid using this feature for privacy filtering. Resume asks for fresh settings and skips launch. Reapproval requires a fresh worker activation.
+
+The launch provider rechecks the grant after preparation. It skips external launchers, empty commands and private Windows environments it cannot inspect. Helpers, preparation and cleanup commands receive no defaults. Revocation leaves an already dispatched game and its environment alone. Games that ignore these SDL hints may behave exactly as before.
 
 ## Offer a cosmetic frame plan
 

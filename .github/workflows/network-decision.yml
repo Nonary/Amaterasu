@@ -76,11 +76,13 @@ jobs:
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example state_worker
           python3 crates/module-state/tests/permission_cli.py target/debug/vibeshine-module-state sdk/host/target/debug/examples/state_worker
-      - name: Qualify signed User frame plans on Linux
+      - name: Qualify signed User session plans on Linux
         run: |
-          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing
           export VIBESHINE_TEST_FRAME_PLAN_WORKER="$PWD/sdk/host/target/debug/examples/frame_plan"
           cargo test --offline --locked -p vibeshine-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
+          export VIBESHINE_TEST_PROCESSING_WORKER="$PWD/sdk/host/target/debug/examples/session_processing"
+          cargo test --offline --locked -p vibeshine-core --lib signed_endpoint_plans -- --ignored --test-threads=1
       - name: Exercise the signed C worker's software fallback and completion
         run: |
           python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
@@ -181,16 +183,19 @@ jobs:
           "$installed/tools/ffmpeg" >> $env:GITHUB_PATH
       - run: cargo test --locked -p vibeshine-encode -p vibeshine-encode-pyrowave -p vibeshine-encode-truehdr
       - run: cargo check --locked -p vibeshine-core --all-targets
-      - name: Exercise a signed SDK session hook on Windows
+      - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan
+          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_SESSION_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_hooks.exe').Path
           cargo test --locked -p vibeshine-core --test session_worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_FRAME_PLAN_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/frame_plan.exe').Path
           cargo test --locked -p vibeshine-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VIBESHINE_TEST_PROCESSING_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_processing.exe').Path
+          cargo test --locked -p vibeshine-core --lib signed_endpoint_plans -- --ignored --test-threads=1
       - name: Verify Windows provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
