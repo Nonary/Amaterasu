@@ -1,0 +1,57 @@
+name: DRM upstream compatibility
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/linux/**
+      - scripts/*drm*.sh
+      - .github/workflows/drm-upstream.yml
+  push:
+    paths:
+      - packaging/linux/**
+      - scripts/*drm*.sh
+      - .github/workflows/drm-upstream.yml
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container: archlinux/archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [mainline, next]
+    steps:
+      - name: Prepare kernel build tools
+        run: |
+          pacman -Sy --needed --noconfirm archlinux-keyring
+          pacman -Syu --needed --noconfirm git linux-headers bc libelf openssl python
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Stage verified standalone sources and compile
+        shell: bash
+        run: |
+          set -euo pipefail
+          source packaging/linux/install-vkms
+          work=$(mktemp -d)
+          stage "$work" "$PWD/packaging/linux"
+          VIBESHINE_VKMS_TEST_ARCHIVE="$work/source.tar.gz" python3 -m unittest discover -s tests -p test_install_vkms.py
+          bash scripts/check-drm-upstream.sh ${{ matrix.tree }} "$work/$source_name"
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: archlinux/archlinux:base-devel
+    env:
+      DRM_DISPOSABLE_ROOT: '1'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Prepare LTS and rolling kernels
+        run: bash scripts/prepare-drm-kernels.sh
+      - name: Test standalone install, autoinstall and kernel upgrade
+        run: bash scripts/check-drm-upgrade.sh kernels/new/*.pkg.tar.zst
