@@ -65,7 +65,7 @@ pub fn schema() -> Schema {
         Field::new("forward_rumble", "Forward controller rumble", FieldKind::Boolean { default: true })
             .with_description("Send ordinary gamepad vibration to the client. Other feedback, including lightbar and adaptive triggers, is independent."),
         Field::new("limit_framerate", "Limit encoding to the launch refresh rate", FieldKind::Boolean { default: true })
-            .with_description("Keep the display rate and restore the bitrate for Artemis Warp mode. Turn off to use the decoder rate when it fits the host profile."),
+            .with_description("Keep the display rate and restore the bitrate for Artemis Warp mode. Turn off to use the decoder rate when supported by the encoder."),
         Field::new("envvar_compatibility_mode", "Round FPS for Sunshine scripts", toggle())
             .with_description("Use a whole number for SUNSHINE_CLIENT_FPS. APOLLO_CLIENT_FPS retains the fractional refresh rate."),
         Field::new("legacy_ordering", "Preserve app order on older clients", toggle())
@@ -81,13 +81,7 @@ pub fn schema() -> Schema {
 }
 
 fn valid_fallback(value: &str) -> bool {
-    parse_mode(value).is_some_and(|mode| {
-        (320..=3840).contains(&mode.width)
-            && mode.width.is_multiple_of(2)
-            && (240..=2160).contains(&mode.height)
-            && mode.height.is_multiple_of(2)
-            && (15000..=120000).contains(&mode.refresh_millihz)
-    })
+    parse_mode(value).is_some()
 }
 
 pub fn detect<'a>(path: &str, field: impl Fn(&str) -> Option<&'a str>) -> Signal {

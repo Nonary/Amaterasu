@@ -39,6 +39,8 @@ fn config() -> Config {
         haptics_pcm: true,
         capture_timing: false,
         hdr_requested: false,
+        #[cfg(target_os = "linux")]
+        rtx_hdr: None,
         video: Default::default(),
         pyrowave: None,
     }

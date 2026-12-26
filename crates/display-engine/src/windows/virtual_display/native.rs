@@ -1,7 +1,15 @@
 //! Win32 backend for the installed Sunshine VDD control interface.
 
 mod driver;
+pub use driver::run_display_service;
+mod terminal;
 mod topology;
+pub(super) use driver::current_seat;
+pub(super) use terminal::Remote;
+pub use terminal::{RemoteSnapshot, kmt::run as activate_remote_hdr, remote_snapshot};
+pub fn in_remote_session() -> Result<bool, Failure> {
+    current_seat().map(|s| s.is_some())
+}
 
 use super::{Backend, Failure, Mode, MonitorIdentity, Published, Selection, Stop};
 use driver::{Driver, LeaseIds};
@@ -45,7 +53,10 @@ pub(super) fn open(
 }
 
 pub(super) fn inspect_driver() -> Result<(), Failure> {
-    Driver::open(true)?.inspect()
+    match current_seat()? {
+        Some(session) => Remote::inspect(session),
+        None => Driver::open(true)?.inspect(),
+    }
 }
 
 impl Backend for Native {
@@ -82,14 +93,41 @@ impl Backend for Native {
             return Err(Failure::Source);
         }
         lease.state.target.set(Some(target));
+        let instance = self.driver.instance()?;
+        if topology::adapter_instance(target.adapter).as_deref() != Some(instance.as_str()) {
+            return Err(Failure::Source);
+        }
         let ready_deadline = Instant::now() + Duration::from_secs(3);
         let mut activation_sent = false;
+        let mut origin_restored = false;
         let mut observed_incompatible_mode = false;
         loop {
             check(stop)?;
             let current = Topology::active()?;
             if !current.preserves(&baseline, target) {
-                return Err(Failure::Topology);
+                if origin_restored {
+                    return Err(Failure::Topology);
+                }
+                let next = current
+                    .restore_origin(&baseline, target)
+                    .ok_or(Failure::Topology)?;
+                // The path can appear before Windows publishes its EDID
+                // and monitor interface. Wait within the same arrival budget.
+                let Some((_, product)) = current.output(target)? else {
+                    if Instant::now() >= ready_deadline {
+                        return Err(Failure::Source);
+                    }
+                    thread::sleep(Duration::from_millis(75));
+                    continue;
+                };
+                self.driver.feed(lease.ids, target.connector, product)?;
+                if !Topology::active()?.same_peers(&current) {
+                    return Err(Failure::Topology);
+                }
+                check(stop)?;
+                next.apply()?;
+                origin_restored = true;
+                continue;
             }
             if let Some((output, _)) = current.output(target)? {
                 if (output.desktop.mode.width, output.desktop.mode.height)
@@ -123,6 +161,15 @@ impl Backend for Native {
         let target = lease.state.target.get().ok_or(Failure::Lease)?;
         let (observed, product) = Topology::active()?.output(target)?.ok_or(Failure::Source)?;
         if &observed != output {
+            return Err(Failure::Source);
+        }
+        self.driver.feed(lease.ids, target.connector, product)
+    }
+
+    fn renew(&self, lease: &Lease, output: &Published) -> Result<(), Failure> {
+        let target = lease.state.target.get().ok_or(Failure::Lease)?;
+        let (current, product) = Topology::active()?.output(target)?.ok_or(Failure::Source)?;
+        if !output.same_capture_target(&current) {
             return Err(Failure::Source);
         }
         self.driver.feed(lease.ids, target.connector, product)

@@ -60,6 +60,8 @@ pub(crate) struct Session {
     pub(crate) video: std::sync::OnceLock<sdk::LiveVideo>,
     pub(crate) client: Client,
     #[cfg(windows)]
+    pub(crate) parallel_display: bool,
+    #[cfg(windows)]
     pub(crate) desktop: std::sync::OnceLock<vibeshine_sdk::application::windows::ClientDesktop>,
     pub(crate) plan: Option<Plan>,
     // Viewers borrow their exact source. Only the host can retain the
@@ -103,6 +105,8 @@ impl Session {
     ) -> Self {
         let grants = client.profile.policy.grants();
         Self {
+            #[cfg(windows)]
+            parallel_display: false,
             #[cfg(windows)]
             desktop: Default::default(),
             channels: Default::default(),
@@ -161,6 +165,7 @@ impl Session {
         match self.remote {
             Some(Role::Monitor(m)) => format!("{}:monitor:{}", self.client.id, m.slot),
             Some(Role::Input) => format!("{}:input", self.client.id),
+            None if self.parallel_display => format!("{}:parallel", self.client.id),
             None => self.client.id.clone(),
         }
     }
@@ -206,6 +211,13 @@ impl Session {
                     ]),
                 )
             }
+        };
+        // Retain the paired client and account identity. Only the display
+        // lease has a separate namespace for the parallel application.
+        let digest = if self.parallel_display {
+            hash(&[b"parallel-monitor", self.client.id.as_bytes(), &digest])
+        } else {
+            digest
         };
         let id = u64::from_le_bytes(digest[..8].try_into().unwrap());
         Some(
@@ -369,6 +381,8 @@ impl Session {
         let id = self.client.id.clone();
         let owner = Arc::downgrade(pairing);
         let cancelled = self.cancelled.clone();
+        #[cfg(windows)]
+        let worker = self.desktop.get().map(|d| d.worker.clone());
         Some(actions::ConnectionHooks::new(
             move |cmd: &str, env: &Environment, connecting: bool| {
                 let owner = owner.upgrade().ok_or("Host retired")?;
@@ -393,7 +407,9 @@ impl Session {
                     vec![cmd.to_owned()],
                     env,
                     None,
-                    &owner.protocol.logger,
+                    &owner,
+                    #[cfg(windows)]
+                    worker.clone(),
                 )
             },
             policy.connect.clone(),
@@ -409,6 +425,8 @@ impl Session {
         }
         let owner = Arc::downgrade(pairing);
         let directory = self.directory.clone();
+        #[cfg(windows)]
+        let worker = self.desktop.get().map(|d| d.worker.clone());
         Some(
             actions::ApplicationHooks::new(
                 move |commands: Vec<String>, env: &Environment| {
@@ -417,7 +435,9 @@ impl Session {
                         commands,
                         env,
                         directory.clone(),
-                        &owner.protocol.logger,
+                        &owner,
+                        #[cfg(windows)]
+                        worker.clone(),
                     )
                 },
                 self.state_commands.clone(),
@@ -449,7 +469,9 @@ impl Session {
             vec![command.cmd.clone()],
             &env,
             None,
-            &pairing.protocol.logger,
+            pairing,
+            #[cfg(windows)]
+            self.desktop.get().map(|d| d.worker.clone()),
         )
     }
 
@@ -786,7 +808,8 @@ impl Actions {
         commands: Vec<String>,
         env: &Environment,
         directory: Option<String>,
-        logger: &Logger,
+        pairing: &Pairing,
+        #[cfg(windows)] worker: Option<vibeshine_sdk::application::windows::DesktopWorker>,
     ) -> ProviderResult<()> {
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -800,12 +823,25 @@ impl Actions {
             }
         }
         let slot = Slot(self.running.clone());
-        let logger = logger.clone();
+        let logger = pairing.protocol.logger.clone();
+        #[cfg(windows)]
+        let desktop = pairing.desktop_actions(worker);
         let env = env.clone();
         thread::Builder::new()
             .name("client-command".into())
             .spawn(move || {
                 let _slot = slot;
+                #[cfg(windows)]
+                if let Some(run_desktop) = desktop {
+                    if run_desktop(&commands, &env, directory.as_deref()).is_err() {
+                        let _ = logger.log_warning(
+                            "Client desktop action failed",
+                            "The interactive profile could not be verified or its command failed",
+                            "The remaining steps are skipped. The action is not retried as the host and the stream continues",
+                        );
+                    }
+                    return;
+                }
                 for command in commands {
                     if !run(&command, &env, directory.as_deref()).is_ok_and(|status| status.success()) {
                         let _ = logger.log_warning(

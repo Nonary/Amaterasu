@@ -627,14 +627,13 @@ impl DetailFec {
             let (record, rest) = records.split_at(size);
             records = rest;
             if let Some(index) = index {
-                // The three sequence bits can change while content is stable.
-                let hash = record.iter().enumerate().fold(
-                    14695981039346656037u64,
-                    |hash, (offset, byte)| {
-                        let value = if offset == 3 { byte & 0x8f } else { *byte };
-                        (hash ^ u64::from(value)).wrapping_mul(1099511628211)
-                    },
-                );
+                // Only compare within this session. Feed the payload in bulk,
+                // ignoring just the three sequence bits in the first word.
+                use std::hash::{DefaultHasher, Hasher};
+                let mut hasher = DefaultHasher::new();
+                hasher.write_u32(read_word(record) & 0x8fff_ffff);
+                hasher.write(&record[4..]);
+                let hash = hasher.finish();
                 if hashes.insert(index, hash).is_some() {
                     return None;
                 }
@@ -976,6 +975,24 @@ mod tests {
             }
             assert_eq!(index.earliest(), usize::MAX);
         }
+    }
+
+    #[test]
+    fn detail_similarity_ignores_only_sequence_bits_and_record_order() {
+        let mut detail = DetailFec::default();
+        let mut frame = bitstream(&[32, 32]);
+        assert_eq!(detail.compare_records(&frame), Some(false));
+        for sequence in 1..8 {
+            frame[11] = sequence << 4;
+            frame[8..].rotate_left(128);
+            assert_eq!(detail.compare_records(&frame), Some(true));
+        }
+        for offset in [8, 12, 16, 135] {
+            frame[offset] ^= 1;
+            assert_eq!(detail.compare_records(&frame), Some(false));
+        }
+        frame.copy_within(8..136, 136);
+        assert_eq!(detail.compare_records(&frame), None);
     }
 
     #[test]

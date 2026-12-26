@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use super::ListenerPeers;
 use std::io::{self, BufReader, Cursor, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ use super::{
 pub struct GovernedRtspServer {
     listener: TcpListener,
     local: SocketAddr,
-    peers: BTreeSet<IpAddr>,
+    peers: ListenerPeers,
     host: NetworkHost,
     scope: AuditScope,
     logger: Logger,
@@ -35,7 +35,7 @@ pub struct GovernedRtspServer {
 impl GovernedRtspServer {
     pub(super) fn bind(
         bind: SocketAddr,
-        peers: BTreeSet<IpAddr>,
+        peers: ListenerPeers,
         host: NetworkHost,
         scope: AuditScope,
     ) -> io::Result<Self> {
@@ -161,7 +161,7 @@ impl GovernedRtspServer {
         };
         let mut request = scope.authorize(
             &self.host,
-            self.peers.contains(&peer.ip().to_canonical()),
+            self.peers.admits(&stream, peer.ip()),
             Some(stream.clone()),
         )?;
         stream

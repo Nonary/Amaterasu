@@ -178,6 +178,15 @@ public static class ProfileScreen {
 '@
     $baseline = @([ProfileScreen]::List() | ForEach-Object Name)
 }
+# The game runs outside the desktop launcher's job. Give its optional
+# pacing add-on the local client PID reported by Windows, never a client
+# supplied process selector. Failure must leave the game playable.
+try {
+    Add-Type -Namespace Amaterasu -Name ProfileClient -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+'@
+} catch { Write-Warning 'Profile launch identification unavailable. GPU pacing may be unavailable.' }
 $acl = [IO.Pipes.PipeSecurity]::new()
 $acl.SetAccessRuleProtection($true,$false)
 $network = [Security.Principal.SecurityIdentifier]::new('S-1-5-2')
@@ -202,6 +211,12 @@ do {
         $start.FileName = $exe.FullName
         $start.WorkingDirectory = $exe.DirectoryName
         $start.UseShellExecute = $false
+        $start.EnvironmentVariables.Remove('AMATERASU_PROFILE_LAUNCHER')
+        [uint32]$clientId = 0
+        if (('Amaterasu.ProfileClient' -as [type]) -and
+            [Amaterasu.ProfileClient]::GetNamedPipeClientProcessId($pipe.SafePipeHandle,[ref]$clientId) -and $clientId) {
+            $start.EnvironmentVariables['AMATERASU_PROFILE_LAUNCHER'] = [string]$clientId
+        } else { Write-Warning 'No verified profile launcher. This game will run without a GPU limit.' }
         $gameProcess = [Diagnostics.Process]::Start($start)
         if ($NewDisplay) {
             $timer = [Diagnostics.Stopwatch]::StartNew()

@@ -91,6 +91,19 @@ float3 transfer_color(float3 rgb) {
     if (transfer.x == 7.0) {
         return to_pq(float3(bt709_decode(rgb.r), bt709_decode(rgb.g), bt709_decode(rgb.b)), transfer.y);
     }
+    if (transfer.x == 8.0 || transfer.x == 9.0) {
+        // Convert D65 BT.709 primaries to SMPTE-C in linear light before
+        // applying the SMPTE 170M curve and the BT.601 luma coefficients.
+        float3 linear709 = transfer.x == 8.0
+            ? float3(srgb_decode(rgb.r), srgb_decode(rgb.g), srgb_decode(rgb.b))
+            : float3(bt709_decode(rgb.r), bt709_decode(rgb.g), bt709_decode(rgb.b));
+        const float3x3 to_smpte_c = float3x3(
+             1.06537903, -0.05540087, -0.00997816,
+            -0.01963255,  1.03636309, -0.01673054,
+             0.00163205,  0.00441237,  0.99395558);
+        float3 c = mul(to_smpte_c, linear709);
+        return float3(bt709_encode(c.r), bt709_encode(c.g), bt709_encode(c.b));
+    }
     return saturate(rgb);
 }
 

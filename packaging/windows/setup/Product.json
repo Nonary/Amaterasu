@@ -1,0 +1,10 @@
+{
+    "Name": "Amaterasu",
+    "DisplayName": "Amaterasu",
+    "Folder": "Amaterasu",
+    "Version": "1.0.0",
+    "PackageVersion": "1.0.0",
+    "UpgradeCode": "B418087A-4533-4B28-9FB5-F03B36A99A54",
+    "Launcher": "Amaterasu.exe",
+    "NetworkProgram": "vibeshine-core.exe"
+}

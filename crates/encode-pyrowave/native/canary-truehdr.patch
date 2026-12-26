@@ -31,7 +31,7 @@ diff --git a/pyrowave_c.cpp b/pyrowave_c.cpp
  
  	int context = 0;
  
-@@ -2215,3 +2231,606 @@
+@@ -2215,3 +2231,607 @@
      return encoder && !encoder->pyro_device->cmd && encoder->contexts[encoder->context].queued_fence &&
             encoder->contexts[encoder->context].queued_fence->wait_timeout(0) ? 1u : 0u;
  }
@@ -310,10 +310,11 @@ diff --git a/pyrowave_c.cpp b/pyrowave_c.cpp
 +        device->submit_empty(encoder->pyro_device->queue_type, nullptr, signal.get());
 +        return PYROWAVE_SUCCESS;
 +    }
-+    if (mode == PackedRgbMode::Rgba16)
++    if (!external_output)
 +    {
-+        // The calibrated encode consumes this output on the same queue. The
-+        // encode fence also covers this dispatch and the capture image release.
++        // Calibration and neutral PQ stay on the encode queue. The final fence
++        // covers this dispatch and the capture release. Only synchronous CUDA
++        // interop needs a host wait before it can access the shared buffers.
 +        device->submit(cmd);
 +        return PYROWAVE_SUCCESS;
 +    }

@@ -14,6 +14,7 @@ pub fn parse_mode(value: &str) -> Option<DisplayMode> {
     if parts.next().is_some() || width == 0 || height == 0 {
         return None;
     }
+    width.checked_mul(height)?.checked_mul(4)?;
     let refresh_millihz = if let Some((whole, fraction)) = rate.split_once('.') {
         if fraction.len() > 3 {
             return None;
@@ -25,13 +26,11 @@ pub fn parse_mode(value: &str) -> Option<DisplayMode> {
         let rate = digits(rate)?;
         if rate < 1000 { rate * 1000 } else { rate }
     };
-    (1000..=999_999)
-        .contains(&refresh_millihz)
-        .then_some(DisplayMode {
-            width,
-            height,
-            refresh_millihz,
-        })
+    (refresh_millihz >= 1000 && refresh_millihz.checked_add(500).is_some()).then_some(DisplayMode {
+        width,
+        height,
+        refresh_millihz,
+    })
 }
 
 /// Artemis can send millihertz in both HTTP and SDP. Its FPS cap and
@@ -48,14 +47,17 @@ impl Pacing {
     /// The media thread evaluates these bounded ranges without IPC.
     pub fn rules(self) -> Vec<RateRule> {
         let nominal = self.launch_millihz;
-        if !(14_500..=120_499).contains(&nominal) {
+        if nominal < 1000 || nominal.checked_add(500).is_none() {
             return Vec::new();
         }
         let rounded = (nominal + 500) / 1000;
         if !self.active {
             return vec![RateRule {
-                minimum_millihz: (nominal - 500).max(rounded * 1000 - 500).max(15000),
-                maximum_millihz: (nominal + 500).min(rounded * 1000 + 499).min(120000),
+                minimum_millihz: (nominal - 500).max(rounded * 1000 - 500),
+                maximum_millihz: nominal
+                    .saturating_add(500)
+                    .min((rounded * 1000).saturating_add(499))
+                    .min(u32::MAX - 500),
                 encoding: EncodingRate::Announced,
                 budget_multiplier: 1,
                 fractional_only: true,
@@ -68,16 +70,27 @@ impl Pacing {
         };
         let mut rules = Vec::new();
         for factor in 1..=4 {
+            let Some(center) = nominal.checked_mul(factor) else {
+                break;
+            };
+            if center > u32::MAX - 500 {
+                break;
+            }
             let range = RateRule {
-                minimum_millihz: nominal * factor - 500,
-                maximum_millihz: nominal * factor + 500,
+                minimum_millihz: center - 500,
+                maximum_millihz: (center + 500).min(u32::MAX - 500),
                 encoding,
                 budget_multiplier: factor as u8,
                 fractional_only: false,
             };
             rules.push(range);
             for cap in 0..=if rounded >= 50 { 4 } else { 0 } {
-                let exact = (rounded - cap) * 1000 * factor;
+                let Some(exact) = ((rounded - cap) * 1000)
+                    .checked_mul(factor)
+                    .filter(|v| v.checked_add(500).is_some())
+                else {
+                    continue;
+                };
                 if !(range.minimum_millihz..=range.maximum_millihz).contains(&exact) {
                     rules.push(RateRule {
                         minimum_millihz: exact,
@@ -112,12 +125,7 @@ pub(super) fn plan(facts: &Launch, logger: &Logger, decision: &mut Decision) -> 
     let app = &facts.preferences;
     let mut display = facts.requested;
     if !facts.device.display_mode.is_empty() {
-        if let Some(saved) = parse_mode(&facts.device.display_mode).filter(|m| {
-            (320..=8192).contains(&m.width)
-                && (240..=8192).contains(&m.height)
-                && m.width.is_multiple_of(2)
-                && m.height.is_multiple_of(2)
-        }) {
+        if let Some(saved) = parse_mode(&facts.device.display_mode) {
             display = saved;
         } else {
             *decision = Decision::explained(

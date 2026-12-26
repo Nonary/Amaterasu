@@ -17,6 +17,15 @@ try {
         if (($allowed + $trustedInstaller) -notcontains $acl.GetOwner($sid).Value) { throw 'Untrusted ancestor owner' }
         foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
             if ($rule.AccessControlType -ne 'Allow' -or ($rule.PropagationFlags -band 2)) { continue }
+            # Windows grants Users container-inheritable Write on ProgramData.
+            # It includes WriteAttributes, but no delete, delete-child or ACL
+            # rights. The vault is created with inheritance disabled and we
+            # check its owner and DACL even when another process created it.
+            if ($node.FullName -eq $parent.FullName -and
+                $rule.IdentityReference.Value -eq 'S-1-5-32-545' -and
+                $rule.FileSystemRights -eq [Security.AccessControl.FileSystemRights]::Write -and
+                $rule.InheritanceFlags -eq [Security.AccessControl.InheritanceFlags]::ContainerInherit -and
+                $rule.PropagationFlags -eq [Security.AccessControl.PropagationFlags]::None) { continue }
             # Reject deletion, changing attributes or ACLs, and generic full access.
             if (($rule.FileSystemRights.value__ -band 0x100D0150) -and
                 ($allowed + $trustedInstaller) -notcontains $rule.IdentityReference.Value) { throw 'Writable ancestor' }

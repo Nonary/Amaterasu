@@ -9,7 +9,11 @@ use runtime::{Image, Runtime};
 use std::ffi::{c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use vibeshine_sdk::{encoder::RtxHdrSettings, lifecycle::CleanupFailure, logging::Logger};
+use vibeshine_sdk::{
+    encoder::RtxHdrSettings,
+    lifecycle::CleanupFailure,
+    logging::{FailureAction, Logger, Warning},
+};
 
 type Handle = *mut c_void;
 type Synchronize = unsafe extern "C" fn(Handle) -> c_int;
@@ -41,6 +45,7 @@ struct Effect {
     handle: Handle,
     stream: Handle,
     images: Box<[Image; 2]>,
+    shared: bool,
     applied: Option<RtxHdrSettings>,
     logger: Logger,
     settled: bool,
@@ -66,8 +71,8 @@ impl Effect {
         synchronize: Synchronize,
         context_synchronize: ContextSynchronize,
         runtime: &'static Runtime,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        shared: Option<[u64; 2]>,
         settings: RtxHdrSettings,
         logger: Logger,
     ) -> Result<Self, OpenFailure> {
@@ -82,6 +87,7 @@ impl Effect {
             handle: ptr::null_mut(),
             stream: ptr::null_mut(),
             images: Box::default(),
+            shared: shared.is_some(),
             applied: None,
             logger,
             settled: false,
@@ -101,8 +107,15 @@ impl Effect {
                     (runtime.set_stream)(effect.handle, c"CudaStream".as_ptr(), effect.stream),
                     "The NVIDIA TrueHDR effect did not accept the CUDA stream",
                 )?;
-                runtime.allocate(&mut effect.images[0], width, height, false)?;
-                runtime.allocate(&mut effect.images[1], width, height, true)?;
+                for (index, image) in effect.images.iter_mut().enumerate() {
+                    runtime.prepare_image(
+                        image,
+                        width,
+                        height,
+                        index == 1,
+                        shared.map(|p| p[index]),
+                    )?;
+                }
                 check(
                     (runtime.set_image)(
                         effect.handle,
@@ -216,7 +229,7 @@ impl Drop for Effect {
                 (self.runtime.destroy)(self.handle);
             }
             for image in self.images.iter_mut() {
-                if !image.pixels.is_null() {
+                if !self.shared && !image.pixels.is_null() {
                     (self.runtime.dealloc)(image);
                 }
             }
@@ -230,7 +243,7 @@ impl Drop for Effect {
     }
 }
 
-/// A GPU image owned by a live effect. Its contents are valid until the next
+/// A GPU image bound to a live effect. Its contents are valid until the next
 /// process operation or retirement. Pixel layout is RGBA8 for input and
 /// packed RGB10A2 with PQ transfer for output.
 #[derive(Clone, Copy)]
@@ -256,6 +269,30 @@ pub struct GpuProcessor {
     cuda: Library,
 }
 
+// An older runtime can accept its own pitched allocations but not external
+// views. Never retry on a stream whose prior work may still access the images.
+fn open_with_staging_fallback<T>(
+    shared: Option<[u64; 2]>,
+    logger: &Logger,
+    mut open: impl FnMut(Option<[u64; 2]>) -> Result<T, OpenFailure>,
+) -> Result<T, OpenFailure> {
+    match open(shared) {
+        Err(OpenFailure::Retired(reason)) if shared.is_some() => {
+            let staged = open(None)?;
+            let _ = logger.record_warning(
+                Warning::new(
+                    "The NVIDIA effect could not use the shared RTX HDR images directly",
+                    reason,
+                    "RTX HDR remains active with GPU copies to and from private images.",
+                )
+                .for_operation("truehdr.images", FailureAction::Degrade),
+            );
+            Ok(staged)
+        }
+        result => result,
+    }
+}
+
 impl GpuProcessor {
     /// Acquire the effect, its stream and both GPU allocations on the
     /// current device. The directory must come from trusted host startup.
@@ -269,6 +306,26 @@ impl GpuProcessor {
         dimensions: (u32, u32),
         settings: RtxHdrSettings,
         logger: &Logger,
+    ) -> Result<Self, OpenFailure> {
+        // SAFETY: same current-context contract; the effect owns both images.
+        unsafe { Self::open_with_packed_buffers(path, dimensions, settings, logger, None) }
+    }
+
+    /// Prefer non-owning views of packed CUDA input/output over private images.
+    /// If the runtime rejects the views, keep the ordinary copy path available.
+    ///
+    /// # Safety
+    ///
+    /// In addition to `open_in_current_context`, any supplied addresses must be
+    /// distinct, tightly packed RGBA8 and RGB10A2 allocations on this context,
+    /// valid for width * height * 4 bytes through retirement. Retain both on
+    /// `OpenFailure::Unsettled`. Synchronize access on the effect stream.
+    pub unsafe fn open_with_packed_buffers(
+        path: &Path,
+        dimensions: (u32, u32),
+        settings: RtxHdrSettings,
+        logger: &Logger,
+        shared: Option<[u64; 2]>,
     ) -> Result<Self, OpenFailure> {
         settings
             .validate()
@@ -287,15 +344,18 @@ impl GpuProcessor {
                     "CUDA could not resolve the RTX HDR context completion operation",
                 )
             })?;
-        let effect = Effect::new(
-            synchronize,
-            context_synchronize,
-            runtime,
-            dimensions.0,
-            dimensions.1,
-            settings,
-            logger.clone(),
-        )?;
+        let open = |buffers| {
+            Effect::new(
+                synchronize,
+                context_synchronize,
+                runtime,
+                dimensions,
+                buffers,
+                settings,
+                logger.clone(),
+            )
+        };
+        let effect = open_with_staging_fallback(shared, logger, open)?;
         Ok(Self {
             effect: Some(effect),
             peak: None,
@@ -304,6 +364,11 @@ impl GpuProcessor {
             logger: logger.clone(),
             cuda,
         })
+    }
+
+    /// Both images are views of the caller's allocations, not scratch buffers.
+    pub fn uses_packed_buffers(&self) -> bool {
+        self.effect.as_ref().is_some_and(|effect| effect.shared)
     }
 
     /// Process one complete image and return a settled CUDA output.
@@ -410,7 +475,7 @@ impl GpuProcessor {
                 retired: false,
             });
         }
-        // The first copy can have been accepted even if a later operation failed.
+        // A wait, copy or effect dispatch can precede a later operation failure.
         let retired = effect.settle();
         match (result, retired) {
             (Ok(output), true) => Ok(output),
@@ -479,6 +544,48 @@ mod startup_cleanup_tests {
     use super::*;
     use std::sync::mpsc;
     use vibeshine_sdk::logging::{Diagnostic, FailureAction};
+
+    #[test]
+    fn shared_images_only_retry_retired_setup_and_preserve_the_staged_result() {
+        let (sender, receiver) = mpsc::channel();
+        let logger = Logger::with_diagnostics(move |event| {
+            sender.send(event.clone()).unwrap();
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        });
+        let shared = Some([1, 2]);
+        let reason = "External image layout not accepted";
+        let mut calls = Vec::new();
+        let result = open_with_staging_fallback(shared, &logger, |buffers| {
+            calls.push(buffers);
+            match buffers {
+                Some(_) => Err(OpenFailure::Retired(reason)),
+                None => Ok("staged"),
+            }
+        });
+        assert_eq!(result, Ok("staged"));
+        assert_eq!(calls, [shared, None]);
+        let Diagnostic::Warning(warning) = receiver.try_recv().unwrap() else {
+            panic!("missing GPU staging explanation");
+        };
+        assert_eq!(warning.reason, reason);
+        assert_eq!(warning.action, FailureAction::Degrade);
+        assert!(warning.outcome.contains("RTX HDR remains active"));
+
+        for (initial, error) in [
+            (shared, OpenFailure::Unsettled(reason)),
+            (None, OpenFailure::Retired(reason)),
+        ] {
+            calls.clear();
+            let failed = open_with_staging_fallback(initial, &logger, |buffers| {
+                calls.push(buffers);
+                Err::<(), _>(error)
+            });
+            assert_eq!(failed, Err(error));
+            assert_eq!(calls, [initial]);
+        }
+        assert_eq!(open_with_staging_fallback(shared, &logger, Ok), Ok(shared));
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[test]
     fn unsettled_startup_records_reason_action_outcome_and_setup_cause() {

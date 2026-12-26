@@ -3,6 +3,7 @@
 mod auth;
 mod display_layout;
 mod library;
+mod phone;
 #[cfg(target_os = "linux")]
 pub(crate) use library::lutris_install_directory;
 mod logs;
@@ -134,7 +135,7 @@ impl AdminService {
             vibeshine_module_state::diagnostic_logger("vibeshine-core"),
         );
         workers.start("admin", listener.into_polling()?, move |_, wire, logger| {
-            handler.serve(wire, logger)
+            handler.serve(wire, logger, None)
         })?;
         Ok(Self {
             addr,
@@ -200,11 +201,18 @@ struct Console {
 }
 
 impl Console {
-    fn serve(&self, stream: Box<dyn TcpConnection>, logger: &Logger) -> Result<Decision, Error> {
+    fn serve(
+        &self,
+        stream: Box<dyn TcpConnection>,
+        logger: &Logger,
+        phone_port: Option<u16>,
+    ) -> Result<Decision, Error> {
         let mut wire = StreamOwned::new(ServerConnection::new(self.tls.clone())?, stream);
         let response = match Request::read(&mut wire) {
             Ok(None) => return Ok(Decision::fulfilled()),
-            Ok(Some(request)) => self.route(&request).unwrap_or_else(Fault::response),
+            Ok(Some(request)) => self
+                .route(&request, phone_port)
+                .unwrap_or_else(Fault::response),
             Err(RequestReadError::InvalidFraming) => Fault::Invalid.response(),
             Err(RequestReadError::Transport(error)) => return Err(error.into()),
         };
@@ -226,9 +234,12 @@ impl Console {
         Ok(decision)
     }
 
-    fn route(&self, req: &Request) -> Result<Response, Fault> {
+    fn route(&self, req: &Request, phone_port: Option<u16>) -> Result<Response, Fault> {
         let host = req.header("host");
-        if host != self.addr.to_string() && host != format!("localhost:{}", self.addr.port()) {
+        if let Some(port) = phone_port {
+            self.check_phone_request(req, port)?;
+        } else if host != self.addr.to_string() && host != format!("localhost:{}", self.addr.port())
+        {
             return Err(Fault::Forbidden);
         }
         let path = req.path.as_str();
@@ -241,7 +252,7 @@ impl Console {
             };
         }
         let id = cookie_id(req.header("cookie"));
-        let (configured, session, csrf) = self.auth.context(id)?;
+        let (configured, session, csrf) = self.auth.context(id, phone_port.is_some())?;
         let bearer = req.header("authorization").strip_prefix("Bearer ");
         if let Some(raw) = bearer {
             self.auth.authorize_token(raw, path, method)?;
@@ -270,6 +281,10 @@ impl Console {
             }
             ("POST", "/api/auth/login") => {
                 let b = req.json()?;
+                if phone_port.is_some() {
+                    // Do not expose a general password checker to LAN peers.
+                    self.phone_request(string(&b, "request")?)?;
+                }
                 let remember = b["remember_me"].as_bool().unwrap_or(false);
                 let settings = self.pairing.config.snapshot()?.value;
                 let ttl = settings
@@ -283,10 +298,13 @@ impl Console {
                 cookie = Some(self.auth.login(
                     string(&b, "username")?,
                     string(&b, "password")?,
-                    remember,
                     id,
-                    ttl,
                     req.header("user-agent"),
+                    auth::SessionPolicy {
+                        remember,
+                        ttl,
+                        pairing_only: phone_port.is_some(),
+                    },
                 )?);
                 json!({"status": true})
             }
@@ -377,8 +395,14 @@ impl Console {
                     json!({"status":true})
                 }
             }
+            ("POST", "/api/pairing/qr") if session && bearer.is_none() && phone_port.is_some() => {
+                self.phone_decision(req)?
+            }
             ("GET", "/api/pairing/pending") => {
-                json!({"requests":self.pairing.pending().iter().map(|r| json!({"ticket":r.ticket,"peer":r.peer})).collect::<Vec<_>>()})
+                json!({
+                    "certificate_sha256": data_encoding::HEXLOWER.encode(&crate::identity::hash(&[&self.pairing.host.cert])),
+                    "requests": self.pairing.pending().iter().map(|r| json!({"ticket":r.ticket,"peer":r.peer})).collect::<Vec<_>>()
+                })
             }
             ("POST", "/api/pin") => {
                 let b = req.json()?;

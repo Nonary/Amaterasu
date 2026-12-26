@@ -1,7 +1,10 @@
 //! Win32 process ownership for locally configured application commands.
 #![allow(unsafe_code)]
 
+mod profile;
+mod scheduled;
 use crate::client::actions::Environment;
+pub(super) use profile::Profile;
 use std::{
     io,
     mem::size_of,
@@ -37,15 +40,40 @@ pub(super) struct Process {
 impl Process {
     #[cfg(test)]
     pub(super) fn start(command: &str, directory: Option<&str>) -> io::Result<Self> {
-        Self::start_with_environment(command, directory, &Environment::new())
+        Self::start_with_environment(command, directory, &Environment::new(), None)
     }
 
     pub(super) fn start_with_environment(
         command: &str,
         directory: Option<&str>,
         environment: &Environment,
+        profile: Option<&Profile>,
     ) -> io::Result<Self> {
-        Self::spawn(command, directory, Some(create_job()?), environment)
+        Self::spawn(
+            command,
+            directory,
+            Some(create_job()?),
+            environment,
+            profile,
+        )
+    }
+
+    // Session actions use the same desktop and handoff policy as catalog
+    // commands. Preserve ordered execution without owning the child.
+    pub(super) fn action(
+        command: &str,
+        directory: Option<&str>,
+        environment: &Environment,
+        profile: &Profile,
+    ) -> io::Result<()> {
+        if profile.handles(command) {
+            return Self::handoff(command, directory, environment, Some(profile));
+        }
+        let child = Self::spawn(command, directory, None, environment, Some(profile))?;
+        if child.root_status(u32::MAX)? != Some(0) {
+            return Err(io::Error::other("Desktop action exited unsuccessfully"));
+        }
+        Ok(())
     }
 
     /// Explicitly detached catalog commands have an independent lifetime.
@@ -53,16 +81,18 @@ impl Process {
         command: &str,
         directory: Option<&str>,
         environment: &Environment,
+        profile: Option<&Profile>,
     ) -> io::Result<()> {
-        Self::spawn(command, directory, None, environment).map(drop)
+        Self::spawn(command, directory, None, environment, profile).map(drop)
     }
 
     pub(super) fn handoff(
         command: &str,
         directory: Option<&str>,
         environment: &Environment,
+        profile: Option<&Profile>,
     ) -> io::Result<()> {
-        let launcher = Self::spawn(command, directory, None, environment)?;
+        let launcher = Self::spawn(command, directory, None, environment, profile)?;
         if launcher.root_status(100)?.is_some_and(|code| code != 0) {
             return Err(io::Error::other(
                 "External launcher returned an unsuccessful status",
@@ -76,19 +106,68 @@ impl Process {
         directory: Option<&str>,
         job: Option<OwnedHandle>,
         environment: &Environment,
+        profile: Option<&Profile>,
     ) -> io::Result<Self> {
-        let environment = environment_block(environment)?;
-        let system = command_shell()?;
+        let environment =
+            environment_block(environment, profile.map(|p| p.environment.as_slice()))?;
         let directory = directory.map(wide).transpose()?;
-        let mut line = wide(&format!("\"{system}\" /D /S /C \"{command}\""))?;
-        let application = wide(&system)?;
+        let create = |exe: &str, line: &str| {
+            Self::create(
+                exe,
+                line,
+                job.as_ref(),
+                environment.as_deref(),
+                directory.as_deref(),
+                profile,
+            )
+        };
+        let root = if let Some(user) = profile
+            && user.handles(command)
+            && user.worker.is_some()
+        {
+            // Resolve the external handoff against the worker's loaded
+            // profile, which may differ from the desktop shell's account.
+            scheduled::launch(
+                user,
+                job.as_ref(),
+                None,
+                command,
+                environment.as_deref(),
+                directory.as_deref(),
+            )?
+        } else if let Some(user) = profile
+            && user.handles(command)
+        {
+            (user.handoff.launch)(&user.logger, user.shell_pid(), command, Box::new(create))?
+        } else {
+            let system = command_shell()?;
+            create(&system, &format!(r#""{system}" /D /S /C "{command}""#))?
+        };
+        Ok(Self { job, root })
+    }
+
+    fn create(
+        exe: &str,
+        line: &str,
+        job: Option<&OwnedHandle>,
+        environment: Option<&[u16]>,
+        directory: Option<&[u16]>,
+        profile: Option<&Profile>,
+    ) -> io::Result<OwnedHandle> {
+        if let Some(user) = profile {
+            return scheduled::launch(user, job, Some(exe), line, environment, directory);
+        }
+        let application = wide(exe)?;
+        let mut line = wide(line)?;
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
         };
         let mut process = PROCESS_INFORMATION::default();
-        // The writable command line and the optional directory live through CreateProcessW.
-        // Ownership of both returned handles transfers only when the call succeeds.
+        let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+        let environment = environment.map_or(null(), |block| block.as_ptr().cast());
+        let directory = directory.map_or(null(), |dir| dir.as_ptr());
+        // Only ordinary launches inherit the host identity.
         let started = unsafe {
             CreateProcessW(
                 application.as_ptr(),
@@ -96,17 +175,18 @@ impl Process {
                 null(),
                 null(),
                 0,
-                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                environment
-                    .as_ref()
-                    .map_or(null(), |block| block.as_ptr().cast()),
-                directory.as_ref().map_or(null(), |dir| dir.as_ptr()),
+                flags,
+                environment,
+                directory,
                 &startup,
                 &mut process,
             )
         };
         if started == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return Err(io::Error::other(format!(
+                "Windows could not create the application process ({error})"
+            )));
         }
         let (root, main_thread) = unsafe {
             (
@@ -116,19 +196,23 @@ impl Process {
         };
         // The shell cannot run or spawn descendants until assigned to our job.
         // On failure terminate only the child whose process handle we just acquired.
-        if let Some(job) = &job
+        if let Some(job) = job
             && unsafe { AssignProcessToJobObject(job.as_raw_handle(), root.as_raw_handle()) } == 0
         {
             let error = io::Error::last_os_error();
             unsafe { TerminateProcess(root.as_raw_handle(), 1) };
-            return Err(error);
+            return Err(io::Error::other(format!(
+                "Windows could not assign the suspended application to the session job ({error})"
+            )));
         }
         if unsafe { ResumeThread(main_thread.as_raw_handle()) } == u32::MAX {
             let error = io::Error::last_os_error();
             unsafe { TerminateProcess(root.as_raw_handle(), 1) };
-            return Err(error);
+            return Err(io::Error::other(format!(
+                "Windows could not resume the application thread ({error})"
+            )));
         }
-        Ok(Self { job, root })
+        Ok(root)
     }
 
     pub(super) fn placement_job(&self) -> io::Result<OwnedHandle> {
@@ -204,14 +288,20 @@ fn command_shell() -> io::Result<String> {
 
 // Pass a private, sorted Unicode environment to CreateProcessW. A null
 // pointer preserves native inheritance for sessions with no additional fields.
-fn environment_block(overrides: &Environment) -> io::Result<Option<Vec<u16>>> {
+fn environment_block(
+    overrides: &Environment,
+    profile: Option<&[(std::ffi::OsString, std::ffi::OsString)]>,
+) -> io::Result<Option<Vec<u16>>> {
     use std::os::windows::ffi::OsStrExt;
-    if overrides.is_empty() {
+    if profile.is_none() && overrides.is_empty() {
         return Ok(None);
     }
-    let mut variables: Vec<_> = std::env::vars_os()
-        .filter(|(key, _)| !overrides.contains_key(&key.to_string_lossy().to_ascii_uppercase()))
-        .collect();
+    let mut variables: Vec<_> = match profile {
+        Some(values) => values.to_vec(),
+        None => std::env::vars_os().collect(),
+    };
+    variables
+        .retain(|(key, _)| !overrides.contains_key(&key.to_string_lossy().to_ascii_uppercase()));
     for (key, value) in overrides {
         if key.contains(['=', '\0']) || value.contains('\0') {
             return Err(io::Error::new(
@@ -308,17 +398,44 @@ pub(super) fn dispatch_steam(id: u32) -> io::Result<()> {
 
 #[test]
 fn apollo_environment_is_unicode_private_and_double_terminated() {
-    assert!(environment_block(&Environment::new()).unwrap().is_none());
+    assert!(
+        environment_block(&Environment::new(), None)
+            .unwrap()
+            .is_none()
+    );
     let before = std::env::var_os("APOLLO_APP_NAME");
     let mut env = Environment::from([
         ("APOLLO_APP_NAME".into(), "ゲーム🎮".into()),
         ("APOLLO_CLIENT_WIDTH".into(), "2560".into()),
     ]);
-    let block = environment_block(&env).unwrap().unwrap();
+    let block = environment_block(&env, None).unwrap().unwrap();
     assert!(block.ends_with(&[0, 0]));
     let text = String::from_utf16_lossy(&block);
     assert!(text.contains("APOLLO_APP_NAME=ゲーム🎮\0APOLLO_CLIENT_WIDTH=2560\0"));
     assert_eq!(before, std::env::var_os("APOLLO_APP_NAME"));
     env.insert("APOLLO_APP_NAME".into(), "bad\0value".into());
-    assert!(environment_block(&env).is_err());
+    assert!(environment_block(&env, None).is_err());
+}
+
+#[test]
+fn desktop_environment_replaces_host_even_without_overrides() {
+    let user = [
+        ("USERPROFILE".into(), r"C:\Users\Player Two".into()),
+        ("Path".into(), "own path".into()),
+    ];
+    let environment = |extra| {
+        let block = environment_block(&extra, Some(&user)).unwrap().unwrap();
+        String::from_utf16(&block).unwrap()
+    };
+    assert_eq!(
+        environment(Environment::new()),
+        "Path=own path\0USERPROFILE=C:\\Users\\Player Two\0\0"
+    );
+    assert_eq!(
+        environment(Environment::from([
+            ("PATH".into(), "custom".into()),
+            ("SDL_TEST".into(), "1".into())
+        ])),
+        "PATH=custom\0SDL_TEST=1\0USERPROFILE=C:\\Users\\Player Two\0\0"
+    );
 }

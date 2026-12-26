@@ -4,7 +4,7 @@ use super::{
     CaptureError, CaptureFormat, CaptureOutput, CaptureResult, Picture, PresentationClock,
     SDR_COLOR,
     desktop_duplication::{
-        Destination, HdrMonitor, copy_finished, create_copy_query, locate, luid_string,
+        Destination, HdrMonitor, IdleDesktop, copy_finished, create_copy_query, locate, luid_string,
     },
     gdi::{self, Monitor},
 };
@@ -27,7 +27,8 @@ use windows::{
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-            GraphicsCaptureSession,
+            GraphicsCaptureSession, IDirect3D11CaptureFramePoolStatics2,
+            IGraphicsCaptureSessionStatics,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
@@ -109,6 +110,7 @@ impl GraphicsCapture {
 struct Session {
     capture: WinrtCapture,
     pending: Option<Copy>,
+    idle: IdleDesktop,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     query: ID3D11Query,
@@ -140,10 +142,19 @@ impl Session {
         logger: Logger,
     ) -> CaptureResult<(Self, CaptureFormat)> {
         let apartment = Apartment::initialize()?;
-        if !checked(
-            "Windows could not query Graphics Capture support",
-            GraphicsCaptureSession::IsSupported(),
-        )? {
+        // The generated static methods cache agile factories process-wide.
+        // A retiring capture worker can tear down the last WinRT apartment
+        // before the next session. Keep both factories local to their calls.
+        let statics = checked(
+            "Windows could not open the Graphics Capture session factory",
+            windows::core::factory::<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>(),
+        )?;
+        let mut supported = false;
+        // SAFETY: the typed factory and output live through this synchronous call.
+        checked("Windows could not query Graphics Capture support", unsafe {
+            (statics.vtable().IsSupported)(statics.as_raw(), &mut supported).ok()
+        })?;
+        if !supported {
             return Err(CaptureError::new(
                 "Windows Graphics Capture is not supported in this session",
             ));
@@ -274,6 +285,7 @@ impl Session {
             Self {
                 capture,
                 pending: None,
+                idle: IdleDesktop::default(),
                 device,
                 context,
                 query,
@@ -301,7 +313,9 @@ impl Session {
             self.pending = self.acquire(clock)?;
         }
         let Some(copy) = &self.pending else {
-            return Ok(None);
+            return self
+                .idle
+                .refresh(&self.device, &self.context, &self.layout, clock, sequence);
         };
         let deadline = copy.deadline.min(Instant::now() + COPY_REQUEST_WAIT);
         while !copy_finished(&self.context, &self.query)? {
@@ -322,6 +336,7 @@ impl Session {
             None => SDR_COLOR,
         };
         drop(copy.source);
+        self.idle.remember(&copy.target, self.pixel, color);
         let frame = if self.native {
             copy.target.native_frame(
                 &self.device,
@@ -437,9 +452,27 @@ impl WinrtCapture {
         pixel: DirectXPixelFormat,
         logger: Logger,
     ) -> CaptureResult<Self> {
+        let statics = checked(
+            "Windows could not open the Graphics Capture frame pool factory",
+            windows::core::factory::<Direct3D11CaptureFramePool, IDirect3D11CaptureFramePoolStatics2>(
+            ),
+        )?;
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the device and factory remain live. On success the ABI
+        // returns one owned frame pool reference, consumed exactly once.
         let pool = checked(
             "Windows could not create the Graphics Capture frame pool",
-            Direct3D11CaptureFramePool::CreateFreeThreaded(device, pixel, FRAME_POOL_BUFFERS, size),
+            unsafe {
+                (statics.vtable().CreateFreeThreaded)(
+                    statics.as_raw(),
+                    device.as_raw(),
+                    pixel,
+                    FRAME_POOL_BUFFERS,
+                    size,
+                    &mut raw,
+                )
+                .and_then(|| windows::core::Type::from_abi(raw))
+            },
         )?;
         let mut result = Self {
             item,

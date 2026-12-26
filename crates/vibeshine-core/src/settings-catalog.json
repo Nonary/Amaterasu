@@ -241,6 +241,10 @@
     "min": 0,
     "max": 4
   },
+  "dd_virtual_display_rotation": {
+    "kind": "select",
+    "default": -1
+  },
   "dd_virtual_display_scale": {
     "kind": "select",
     "default": 0

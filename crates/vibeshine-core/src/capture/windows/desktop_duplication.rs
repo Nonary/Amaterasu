@@ -69,6 +69,7 @@ struct Session {
     native: bool,
     hdr: Option<HdrMonitor>,
     pending: Option<Copy>,
+    idle: IdleDesktop,
     had_picture: bool,
     pointer_separate: bool,
     logger: Logger,
@@ -82,9 +83,10 @@ struct Copy {
     degradation: Option<(&'static str, &'static str)>,
 }
 
+#[derive(Clone)]
 pub(super) struct Destination {
     texture: ID3D11Texture2D,
-    shared: Option<OwnedHandle>,
+    shared: Option<std::sync::Arc<OwnedHandle>>,
 }
 
 impl DesktopDuplication {
@@ -228,6 +230,7 @@ impl DesktopDuplication {
                     native,
                     hdr,
                     pending: None,
+                    idle: IdleDesktop::default(),
                     had_picture: false,
                     pointer_separate: false,
                     logger: logger.clone(),
@@ -311,7 +314,9 @@ impl Session {
             self.pending = self.acquire(clock)?;
         }
         let Some(copy) = self.pending.as_ref() else {
-            return Ok(None);
+            return self
+                .idle
+                .refresh(&self.device, &self.context, &self.layout, clock, sequence);
         };
         if !self.wait_for_copy((Instant::now() + REQUEST_WAIT).min(copy.deadline))? {
             if Instant::now() >= copy.deadline {
@@ -331,6 +336,7 @@ impl Session {
                 Some(hdr) => (PixelFormat::Rgba16Float, hdr.current()?.color()),
                 None => (PixelFormat::Bgra8, SDR_COLOR),
             };
+            self.idle.remember(&copy.target, pixel, color);
             copy.target.native_frame(
                 &self.device,
                 &self.layout,
@@ -340,6 +346,8 @@ impl Session {
                 copy.timestamp_ns,
             )?
         } else {
+            self.idle
+                .remember(&copy.target, PixelFormat::Bgra8, SDR_COLOR);
             copy.target
                 .cpu_frame(&self.context, &self.layout, sequence, copy.timestamp_ns)?
         };
@@ -580,7 +588,9 @@ impl Destination {
                     "DXGI returned an invalid desktop snapshot handle",
                 ));
             }
-            Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+            Some(std::sync::Arc::new(unsafe {
+                OwnedHandle::from_raw_handle(handle.0)
+            }))
         } else {
             None
         };
@@ -809,4 +819,49 @@ fn duplicate(
             e,
         )
     })
+}
+
+// Both Windows providers are change-driven. Keep only the last completed,
+// immutable GPU copy for this open output. No extra pixel copy on active frames.
+// Never refresh on capture errors, pending copies, or across a route reopen.
+#[derive(Default)]
+pub(super) struct IdleDesktop {
+    last: Option<(Instant, Destination, PixelFormat, ColorInfo)>,
+}
+
+impl IdleDesktop {
+    pub(super) fn remember(&mut self, target: &Destination, pixel: PixelFormat, color: ColorInfo) {
+        self.last = Some((Instant::now(), target.clone(), pixel, color));
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        layout: &D3D11_TEXTURE2D_DESC,
+        clock: &PresentationClock,
+        sequence: u64,
+    ) -> CaptureResult<Option<Picture>> {
+        let Some((sent, target, pixel, color)) = &mut self.last else {
+            return Ok(None);
+        };
+        if sent.elapsed() < Duration::from_secs(1) {
+            return Ok(None);
+        }
+        let timestamp = clock.now()?;
+        let frame = if target.shared.is_some() {
+            target
+                .clone()
+                .native_frame(device, layout, *pixel, *color, sequence, timestamp)?
+        } else {
+            target
+                .clone()
+                .cpu_frame(context, layout, sequence, timestamp)?
+        };
+        *sent = Instant::now();
+        Ok(Some(Picture {
+            frame,
+            degraded: None,
+        }))
+    }
 }

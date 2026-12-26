@@ -102,6 +102,14 @@ impl WindowsPolicy {
         self.context(context).requested(self.enabled)
     }
 
+    pub(crate) fn resolve_rate(&self, context: AutomaticPolicy) -> Option<FrameRate> {
+        if self.fps == 0.0 {
+            self.context(context).resolve_rate(None)
+        } else {
+            rate(self.fps)
+        }
+    }
+
     fn context(&self, context: AutomaticPolicy) -> AutomaticPolicy {
         AutomaticPolicy {
             auto_virtual_frame_generation: self.automatic,
@@ -264,12 +272,7 @@ fn prepare_with<P: NativeLimiter>(
     if !policy.requested(context) {
         return None;
     }
-    let rate = if policy.fps == 0.0 {
-        policy.context(context).resolve_rate(None)
-    } else {
-        rate(policy.fps)
-    };
-    let Some(rate) = rate else {
+    let Some(rate) = policy.resolve_rate(context) else {
         warn(
             logger,
             "The configured or negotiated frame rate is out of range",

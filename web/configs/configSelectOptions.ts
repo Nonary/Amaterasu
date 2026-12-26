@@ -605,6 +605,11 @@ export function getConfigSelectOptions(
       ];
       return ensureIncludesCurrentValue(options, ctx.currentValue);
     }
+    case 'dd_virtual_display_rotation':
+      return ensureIncludesCurrentValue([
+        { label: t('ui.settings.options.virtual_scale.preserve'), value: -1 },
+        ...[0, 90, 180, 270].map((value) => ({ label: `${value}°`, value })),
+      ], ctx.currentValue);
     case 'dd_virtual_display_scale': {
       const options: ConfigSelectOption[] = [
         { label: t('config.virtual_display_scale_recommended'), value: -1 },

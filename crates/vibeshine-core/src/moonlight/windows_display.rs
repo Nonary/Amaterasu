@@ -2,7 +2,7 @@
 //! virtual selection is never a grant to capture the physical desktop.
 use crate::config::Settings;
 use serde_json::{Map, Value};
-use vibeshine_display_engine::windows::virtual_display::Selection;
+use vibeshine_display_engine::windows::virtual_display::{RemoteLayout, Selection};
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct AppDisplay {
@@ -30,12 +30,14 @@ impl AppDisplay {
 #[derive(Clone, Debug)]
 pub(super) struct Policy {
     pub output: Option<String>,
+    pub remote_output: Option<crate::capture::CaptureOutput>,
     pub virtual_route: Option<Selection>,
     pub virtual_required: bool,
     pub unsupported_driver: bool,
     pub keep_while_paused: bool,
     pub layout_change_requested: bool,
     pub allow_hdr_switch: bool,
+    pub remote_layout: RemoteLayout,
 }
 
 impl crate::client::stream::Session {
@@ -50,6 +52,21 @@ impl crate::client::stream::Session {
 }
 
 impl Policy {
+    pub(super) fn remote_desktop(mut self, output: crate::capture::CaptureOutput) -> Self {
+        self.output = None;
+        self.remote_output = Some(output);
+        // Only the session-bound Sunshine IDD can be reconfigured. An
+        // ordinary RDP monitor stays on its existing SDR capture path.
+        let remote = !self.unsupported_driver
+            && vibeshine_display_engine::windows::virtual_display::remote_snapshot().is_ok();
+        self.virtual_route = remote.then_some(Selection::Create);
+        self.virtual_required = remote;
+        self.keep_while_paused = true;
+        self.layout_change_requested = false;
+        self.allow_hdr_switch &= remote;
+        self
+    }
+
     pub(super) fn private_monitor(mut self) -> Self {
         self.output = None;
         self.virtual_route = Some(Selection::Create);
@@ -81,6 +98,11 @@ impl Policy {
     }
 
     pub fn read(settings: &Settings, app: Option<&AppDisplay>, client: Option<bool>) -> Self {
+        let number = |name: &str| {
+            settings
+                .option(name)
+                .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+        };
         let app_output = app.and_then(|app| app.output.as_deref());
         let marker = app_output.or_else(|| text(settings.option("output_name")));
         let output = marker.filter(|choice| !virtual_marker(choice));
@@ -114,6 +136,7 @@ impl Policy {
         });
         Self {
             output: output.map(str::to_owned),
+            remote_output: None,
             virtual_route,
             virtual_required,
             unsupported_driver: settings.option("dd_use_sunshine_virtual_display_driver")
@@ -128,6 +151,15 @@ impl Policy {
                 .or_else(|| text(settings.option("virtual_display_layout")))
                 .is_some_and(|value| matches!(value, "exclusive" | "extended_primary")),
             allow_hdr_switch: text(settings.option("dd_hdr_option")) != Some("disabled"),
+            remote_layout: RemoteLayout {
+                scale: number("dd_virtual_display_scale")
+                    .filter(|value| (100..=500).contains(value))
+                    .map(|n| n as u32),
+                quarter_turns: number("dd_virtual_display_rotation")
+                    .filter(|&n| matches!(n, 0 | 90 | 180 | 270))
+                    .map(|n| n as u32 / 90),
+                preserve_hdr: text(settings.option("dd_hdr_option")) == Some("disabled"),
+            },
         }
     }
 }
@@ -140,7 +172,8 @@ pub(super) fn may_prepare_hdr(settings: &Settings) -> bool {
     let policy = Policy::read(settings, None, None);
     policy.allow_hdr_switch
         && !policy.unsupported_driver
-        && matches!(policy.virtual_route, Some(Selection::Create))
+        && (matches!(policy.virtual_route, Some(Selection::Create))
+            || vibeshine_display_engine::windows::virtual_display::in_remote_session() == Ok(true))
         && crate::drivers::windows::display_ready()
 }
 
@@ -164,6 +197,34 @@ fn virtual_marker(choice: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn remote_display_layout_and_hdr_preference_are_preserved() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            Policy::read(&settings, None, None).remote_layout,
+            RemoteLayout::default()
+        );
+        settings
+            .options
+            .insert("dd_virtual_display_rotation".into(), json!("270"));
+        settings
+            .options
+            .insert("dd_virtual_display_scale".into(), json!(150));
+        settings
+            .options
+            .insert("dd_hdr_option".into(), json!("disabled"));
+        let p = Policy::read(&settings, None, None);
+        assert_eq!(
+            p.remote_layout,
+            RemoteLayout {
+                scale: Some(150),
+                quarter_turns: Some(3),
+                preserve_hdr: true
+            }
+        );
+        assert!(!p.allow_hdr_switch);
+    }
 
     #[test]
     fn isolation_is_only_applied_to_an_owned_display() {

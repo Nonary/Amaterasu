@@ -42,7 +42,7 @@ To prepare a game before a client connects, choose **More actions → Start on h
 
 In the Library editor, use **Apollo compatibility** to select a virtual display, choose a stable display identity on Windows, override render scale, configure transition commands or quit on the last disconnect. A configured desktop preset can omit its executable. The device's saved display mode and virtual display preference also apply. An application scale other than 100 takes precedence over the client's scale. The stream keeps its negotiated resolution. A provider that cannot scale may use an unscaled route with a warning.
 
-The **Virtual Display** tile requires a ready host provider. On Windows the display engine must support owned virtual monitor leases. On Linux the host uses the configured Virtual Screen session. Compatibility does not install drivers or manufacture HDR capability. Display requests can carry fractional rates as decimal Hz or millihertz. The host still enforces its negotiated video limits, including even dimensions from 320×240 to 3840×2160 and 15–120 FPS.
+The **Virtual Display** tile requires a ready host provider. On Windows the display engine must support owned virtual monitor leases. On Linux the host uses the configured Virtual Screen session. Compatibility does not install drivers or manufacture HDR capability. Display requests can carry fractional rates as decimal Hz or millihertz. The display, capture and encoder providers determine which modes can stream. An encoder that uses subsampled color may require even dimensions.
 
 Three optional display settings default to off and apply to Apollo launches. Remote Input requires no display. Viewers keep the original session's output.
 

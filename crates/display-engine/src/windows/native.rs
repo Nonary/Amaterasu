@@ -2,7 +2,7 @@
 #![allow(unsafe_code)]
 
 mod advanced_color;
-pub(super) use advanced_color::enable_hdr;
+pub(super) use advanced_color::{enable_hdr, remote_color};
 
 use super::{Backend, DesktopMode, DesktopOutput, Failure, Snapshot, Topology};
 use crate::Mode;

@@ -60,6 +60,7 @@ fn select_control<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Claim {
     Acquired,
+    AdvertisedOnly,
     External,
     Unsupported,
     Busy,
@@ -141,14 +142,45 @@ impl Connection {
         Ok(Self(BufReader::new(socket)))
     }
 
-    pub(super) fn claim(&mut self, connector: u32) -> io::Result<Claim> {
-        let name = format!("Virtual-{connector}");
-        self.0
-            .get_mut()
-            .write_all(format!("claim {name}\n").as_bytes())?;
-        let reply = self.reply()?;
-        if reply == format!("OK claimed {name}") {
-            Ok(Claim::Acquired)
+    pub(super) fn claim(&mut self, request: Request) -> io::Result<Claim> {
+        self.claim_with(request, Self::open)
+    }
+
+    fn claim_with(
+        &mut self,
+        request: Request,
+        reopen: impl FnOnce() -> io::Result<Self>,
+    ) -> io::Result<Claim> {
+        let name = format!("Virtual-{}", request.connector);
+        let mode = request.mode;
+        // Publish the timing before hotplug, on the connection that owns the lease.
+        writeln!(
+            self.0.get_mut(),
+            "claim {name} {} {} {}",
+            mode.width,
+            mode.height,
+            mode.refresh_millihz
+        )?;
+        let mut reply = self.reply()?;
+        // Only these explicit pre-mutation errors permit a legacy claim.
+        // A timeout or ambiguous acknowledgement must retain the original socket.
+        let legacy = matches!(
+            reply.as_str(),
+            "ERROR malformed request" | "ERROR invalid requested mode"
+        );
+        if legacy {
+            *self = reopen()?;
+            writeln!(self.0.get_mut(), "claim {name}")?;
+            reply = self.reply()?;
+        }
+        if reply == format!("OK claimed {name} fallback") {
+            Ok(Claim::AdvertisedOnly)
+        } else if reply == format!("OK claimed {name}") {
+            Ok(if legacy {
+                Claim::AdvertisedOnly
+            } else {
+                Claim::Acquired
+            })
         } else if reply == format!("EXTERNAL {name}") {
             Ok(Claim::External)
         } else if reply == format!("BUSY {name}") {
@@ -194,6 +226,66 @@ impl Connection {
 mod tests {
     use super::*;
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+    #[test]
+    fn claim_publishes_timing_and_releases_only_the_confirmed_connection() {
+        let request = Request {
+            connector: 8,
+            card: Some(2),
+            mode: crate::Mode {
+                width: 2560,
+                height: 1440,
+                refresh_millihz: 138_000,
+            },
+        };
+        for (reply, legacy, acquired) in [
+            ("OK claimed Virtual-8", false, Claim::Acquired),
+            (
+                "OK claimed Virtual-8 fallback",
+                false,
+                Claim::AdvertisedOnly,
+            ),
+            ("ERROR malformed request", true, Claim::AdvertisedOnly),
+            ("ERROR invalid requested mode", true, Claim::AdvertisedOnly),
+            ("EXTERNAL Virtual-8", false, Claim::External),
+            ("BUSY Virtual-8", false, Claim::Busy),
+        ] {
+            let (socket, mut peer) = UnixStream::pair().unwrap();
+            let mut connection = Connection(BufReader::new(socket));
+            writeln!(peer, "{reply}").unwrap();
+            let (other, mut alternate) = UnixStream::pair().unwrap();
+            writeln!(alternate, "OK claimed Virtual-8").unwrap();
+            let result = connection
+                .claim_with(request, || {
+                    assert!(legacy);
+                    Ok(Connection(BufReader::new(other)))
+                })
+                .unwrap();
+            assert!(result == acquired);
+            let mut peer = BufReader::new(peer);
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            assert_eq!(line, "claim Virtual-8 2560 1440 138000\n");
+            if legacy {
+                peer = BufReader::new(alternate);
+                line.clear();
+                peer.read_line(&mut line).unwrap();
+                assert_eq!(line, "claim Virtual-8\n");
+            }
+            if matches!(result, Claim::Acquired | Claim::AdvertisedOnly) {
+                writeln!(peer.get_mut(), "OK retired Virtual-8").unwrap();
+                connection.release(8).unwrap();
+            }
+        }
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        writeln!(peer, "OK claimed Virtual-7").unwrap();
+        let mut connection = Connection(BufReader::new(socket));
+        assert!(
+            connection
+                .claim_with(request, || panic!("ambiguous claim retried"))
+                .is_err()
+        );
+    }
 
     #[test]
     fn control_layout_selection_never_retries_an_unsafe_or_failed_shared_socket() {

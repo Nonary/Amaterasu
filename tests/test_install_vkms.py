@@ -363,6 +363,22 @@ class ManagedConnector(unittest.TestCase):
             capture_output=True,
         ).stdout
 
+    def test_timing_is_published_before_ack_and_busy_claims_leave_it_alone(self):
+        mode = self.status.with_name("requested_mode")
+        mode.write_text("0 0 0\n")
+        with subprocess.Popen(
+            self.command(1000), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as held:
+            held.stdin.write("claim Virtual-8 2560 1440 138000\n")
+            held.stdin.flush()
+            self.assertEqual(held.stdout.readline(), "OK claimed Virtual-8\n")
+            self.assertEqual(self.status.read_text(), "1\n")
+            self.assertEqual(self.invoke("claim Virtual-8 1920 1080 60000"), "BUSY Virtual-8\n")
+            self.assertEqual(mode.read_text(), "2560 1440 138000\n")
+            held.stdin.close()
+            self.assertEqual(held.stdout.readline(), "OK retired Virtual-8\n")
+        self.assertEqual(self.status.read_text(), "2\n")
+
     def test_connection_retires_only_its_claim_and_allows_relaunch(self):
         for _ in range(2):
             before_claim = time.monotonic_ns()

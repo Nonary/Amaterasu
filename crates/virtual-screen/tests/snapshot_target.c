@@ -5,6 +5,45 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 
+static EGLint wait_result;
+static int destroyed;
+
+static EGLint fake_wait(EGLDisplay display, EGLSyncKHR sync, EGLint flags, EGLTimeKHR timeout) {
+    (void)display;
+    (void)sync;
+    (void)flags;
+    (void)timeout;
+    return wait_result;
+}
+
+static EGLBoolean fake_destroy(EGLDisplay display, EGLSyncKHR sync) {
+    (void)display;
+    (void)sync;
+    ++destroyed;
+    return EGL_TRUE;
+}
+
+static void check_retirement(void) {
+    struct vibe_snapshot s = {
+        .client_wait_sync = fake_wait, .destroy_sync = fake_destroy,
+        .job = {.submitted = true, .completion = (EGLSyncKHR)&wait_result},
+    };
+    wait_result = EGL_TIMEOUT_EXPIRED_KHR;
+    assert(vibe_snapshot_poll(&s, 1) == 0);
+    collect_completed(&s, false);
+    assert(!destroyed && s.job.submitted);
+    wait_result = EGL_FALSE;
+    assert(vibe_snapshot_poll(&s, 1) == -1);
+    collect_completed(&s, false);
+    assert(!destroyed && s.job.submitted);
+    wait_result = EGL_CONDITION_SATISFIED_KHR;
+    assert(vibe_snapshot_poll(&s, 1) == 1);
+    assert(!destroyed && !s.job.submitted);
+    collect_completed(&s, false);
+    collect_completed(&s, false);
+    assert(destroyed == 1);
+}
+
 static void check_pixel(struct vibe_snapshot *s, struct vibe_snapshot_input in, bool paint, bool red) {
     struct image_texture tex = {
         .image = import_plane(s, in.width, in.height, in.fourcc, in.fds[0],
@@ -49,6 +88,9 @@ static struct vibe_snapshot_input capture(struct vibe_snapshot *s, uint32_t widt
     vibe_snapshot_prepare_next(s);
     assert(s->prepared.fd < 0);
     assert(vibe_snapshot_poll(s, 1000000000) == 1);
+    // The producer may resume before EGL/GBM destruction enters the driver.
+    assert(!s->job.submitted && s->job.completion != EGL_NO_SYNC_KHR);
+    assert(vibe_snapshot_poll(s, 0) == 1);
     close(in.fds[0]);
     gbm_bo_destroy(bo);
     close(out.fence_fd);
@@ -106,12 +148,15 @@ static void worker_copy(struct vibe_snapshot *s, struct vibe_snapshot_input in, 
 }
 
 int main(int argc, char **argv) {
+    check_retirement();
+    if (argc == 2 && strcmp(argv[1], "--retirement-only") == 0) return 0;
     assert(argc == 2 || (argc == 3 && strcmp(argv[2], "--workers") == 0));
     int fd = open(argv[1], O_RDWR | O_CLOEXEC);
     struct vibe_snapshot *s = vibe_snapshot_create(fd);
     assert(s);
     struct vibe_snapshot_input held = capture(s, 256, DRM_FORMAT_ARGB2101010, true);
     vibe_snapshot_prepare_next(s);
+    assert(s->job.completion == EGL_NO_SYNC_KHR);
     int spare = s->prepared.fd;
     assert(spare >= 0);
     vibe_snapshot_prepare_next(s);

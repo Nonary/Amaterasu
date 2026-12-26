@@ -363,6 +363,11 @@ pub(super) fn color_coefficients(color: &ColorInfo, ten_bit: bool) -> [[f32; 4];
 
 #[cfg(test)]
 impl CpuInput {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn planes_for_test(&self) -> &[Vec<u8>; 3] {
+        &self.planes
+    }
+
     pub fn luma_for_test(&self) -> &[u8] {
         &self.planes[0]
     }

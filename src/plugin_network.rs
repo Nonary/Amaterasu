@@ -1,9 +1,11 @@
+mod lan;
 mod rtsp_framing;
 mod rtsp_service;
 mod tcp_service;
 
 pub use rtsp_service::{GovernedRtspServer, RtspExchangeCodec, RtspExchangeReply, RtspRefusal};
 
+use lan::ListenerPeers;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
@@ -23,13 +25,14 @@ use crate::{
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Host configuration for a single plugin. All endpoint grants are exact.
+/// Host configuration for a single plugin. All bind grants are exact.
+/// LAN admission is opt-in per listener and independent of outbound grants.
 #[derive(Default)]
 pub struct PluginNetworkGrants {
     tcp: BTreeSet<SocketAddr>,
     udp: BTreeSet<SocketAddr>,
-    tcp_listeners: BTreeMap<SocketAddr, BTreeSet<IpAddr>>,
-    rtsp: BTreeMap<SocketAddr, BTreeSet<IpAddr>>,
+    tcp_listeners: BTreeMap<SocketAddr, ListenerPeers>,
+    rtsp: BTreeMap<SocketAddr, ListenerPeers>,
 }
 
 impl PluginNetworkGrants {
@@ -42,7 +45,31 @@ impl PluginNetworkGrants {
         self.tcp_listeners
             .entry(bind)
             .or_default()
+            .exact
             .extend(peers.into_iter().map(|peer| peer.to_canonical()));
+    }
+
+    /// Allow private IPv4 peers on the subnet of the accepted socket's
+    /// destination. Restrict this to networks containing a listed client
+    /// when the operator has selected individual streaming peers.
+    pub fn allow_tcp_lan(
+        &mut self,
+        bind: SocketAddr,
+        netmask: fn(Ipv4Addr) -> Option<Ipv4Addr>,
+        clients: Option<&[IpAddr]>,
+    ) {
+        self.tcp_listeners.entry(bind).or_default().lan = Some(lan::Lan {
+            netmask,
+            scope: lan::Scope::new(clients),
+        });
+    }
+
+    /// Independently opt a specific RTSP listener into local subnet admission.
+    pub fn allow_rtsp_lan(&mut self, bind: SocketAddr, netmask: fn(Ipv4Addr) -> Option<Ipv4Addr>) {
+        self.rtsp.entry(bind).or_default().lan = Some(lan::Lan {
+            netmask,
+            scope: lan::Scope::Any,
+        });
     }
 
     pub fn allow_udp_connect(&mut self, peer: SocketAddr) {
@@ -54,6 +81,7 @@ impl PluginNetworkGrants {
         self.rtsp
             .entry(bind)
             .or_default()
+            .exact
             .extend(peers.into_iter().map(|peer| peer.to_canonical()));
     }
 }

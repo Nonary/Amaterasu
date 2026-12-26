@@ -1,0 +1,4 @@
+LIBRARY SunshineSeatDisplay
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -1,0 +1,50 @@
+Amaterasu for Windows
+
+Start streaming
+
+1. Open Amaterasu from the Start menu on the PC you want to stream.
+   Approve the Windows administrator prompt.
+2. Open the local console link shown in the Amaterasu window.
+   On first use, create your administrator account.
+3. Open Tsuki on a device connected to the same private network.
+   Select this PC. Enter its PIN in the local console or scan the QR
+   code from a phone on the same private subnet. Verify the host certificate
+   before signing in, enter a client name and approve the request.
+4. Leave the Amaterasu window open while streaming.
+   Press Ctrl+C in that window when you want to stop.
+
+Network access
+
+The Start menu shortcut uses the Windows private network profile to
+identify the local IPv4 range. Setup allows this app's TCP and UDP ports
+from the local subnet by default. The full console stays on this PC.
+Phone pairing requires no phone address configuration.
+Reopen Amaterasu after changing networks. Public profiles are excluded.
+If your device cannot find this PC, check Windows network settings,
+the private network option in Setup and the Windows Firewall rules.
+For unusually large networks, see the original README.txt for the
+portable launcher's single-device mode.
+
+Streaming drivers
+
+Setup includes the virtual display driver, the AmaterasuDisplay service
+and USB/IP controller support. If Windows requests a restart, save
+your work and restart before using those features.
+
+If a shared device is disabled or unavailable, check Device Manager.
+For the virtual display, check AmaterasuDisplay in Windows Services.
+Run the same version of Setup and choose Repair. Setup keeps working
+shared drivers. Physical screens work without a virtual display.
+
+Maintenance
+
+Run Setup again to change shortcuts or network access, repair files or
+uninstall. Setup keeps your settings, pairings and shared drivers.
+Uninstalling also leaves the independently managed AmaterasuDisplay
+service in place. See the original README.txt if you need to retire
+that separate service after all virtual display sessions have ended.
+
+Your local data is in %LOCALAPPDATA%\Amaterasu.
+The original Amaterasu.cmd and README.txt describe portable operation.
+See docs\web-console.md for console settings and docs\multiuser.md
+for additional requirements for remote seats.

@@ -30,15 +30,122 @@
      rm -f -- "$temporary_path"
      error "could not persist connector lease: ${lease_path}"
      return 1
-@@ -843,7 +853,7 @@
+@@ -737,7 +747,7 @@
+ # acquisition still retires exactly this token. A later connection cannot
+ # mistake an unanswered claim for an unused connector.
+ hold_connector() (
+-  local connector=$1 uid=$2 status=$3 name=$4 token reply
++  local connector=$1 uid=$2 status=$3 name=$4 mode=$5 token reply
+   if ! IFS= read -r token </proc/sys/kernel/random/uuid; then
+     printf 'ERROR connector lease unavailable\n'
+     return 1
+@@ -760,8 +770,8 @@
+   trap '' PIPE
+   trap 'exit 143' TERM
+   trap retire EXIT
+-  if reply=$(mutate_connector claim "$connector" "$uid" "$status" "$name" "$token"); then
+-    if [[ "$reply" != "OK claimed $name" ]]; then
++  if reply=$(mutate_connector claim "$connector" "$uid" "$status" "$name" "$token" "$mode"); then
++    if [[ "$reply" == "BUSY $name" || "$reply" == "EXTERNAL $name" ]]; then
+       trap - EXIT
+       printf '%s\n' "$reply"
+       return
+@@ -782,7 +792,7 @@
+   local caller_uid=$3
+   local status_path=$4
+   local response_name=${5:-$connector_name}
+-  local token=${6:-}
++  local token=${6:-} mode=${7:-}
+   local lock_path owner_uid="" current_status lock_fd
+   local managed_path="$LEASE_ROOT/${connector_name}.managed" managed=""
+ 
+@@ -841,17 +851,33 @@
+         printf 'EXTERNAL %s\n' "$response_name"
+         return 0
        fi
++      local mode_path="${status_path%/*}/requested_mode" suffix=""
++      if [[ -n "$mode" && ( -L "$mode_path" ||
++            ( -e "$mode_path" && ( ! -f "$mode_path" || $(stat -c %h -- "$mode_path") != 1 ) ) ) ]]; then
++        printf 'ERROR unsafe connector mode path\n'
++        return 1
++      fi
        if ! release_connector_lease "$connector_name" ||
           ! write_managed_lease "$managed_path" "$caller_uid" "$token" ||
 -         ! write_connector_lease "$connector_name" "$caller_uid" ||
-+         ! write_connector_lease "$connector_name" "$caller_uid" 1 ||
-          ! printf '%s\n' "$CONNECTOR_STATUS_CONNECTED" >"$status_path" ||
+-         ! printf '%s\n' "$CONNECTOR_STATUS_CONNECTED" >"$status_path" ||
++         ! write_connector_lease "$connector_name" "$caller_uid" 1; then
++        printf 'ERROR connector lease unavailable\n'
++        return 1
++      fi
++      # Publish the requested timing before the first connected hotplug.
++      # An older driver can still serve its existing mode list under this lease.
++      if [[ -n "$mode" ]] &&
++         { [[ ! -f "$mode_path" ]] || ! printf '%s\n' "$mode" >"$mode_path" ||
++           [[ $(<"$mode_path") != "$mode" ]]; }; then
++        suffix=" fallback"
++      fi
++      if ! printf '%s\n' "$CONNECTOR_STATUS_CONNECTED" >"$status_path" ||
           [[ $(<"$status_path") != "$CONNECTOR_STATUS_CONNECTED" ]]; then
          # Keep the ownership record through an uncertain mutation. A release
+         # carrying this exact token will settle the partial acquisition.
+         printf 'ERROR connector update failed\n'
+         return 1
+       fi
+-      printf 'OK claimed %s\n' "$response_name"
++      printf 'OK claimed %s%s\n' "$response_name" "$suffix"
+       ;;
+     release)
+       if [[ "$managed" != "$caller_uid $token" ]]; then
+@@ -979,7 +1005,7 @@
+       return
+       ;;
+     claim)
+-      hold_connector "$connector_name" "$caller_uid" "$status_path" "$public_name"
++      hold_connector "$connector_name" "$caller_uid" "$status_path" "$public_name" "${4:-}"
+       return
+       ;;
+     status)
+@@ -1003,16 +1029,20 @@
+ 
+ }
+ 
++requested_mode_is_valid() {
++  [[ "$1" =~ ^[1-9][0-9]{0,3}$ && "$2" =~ ^[1-9][0-9]{0,3}$ &&
++     "$3" =~ ^[1-9][0-9]{0,6}$ ]] &&
++    (($1 >= 64 && $1 <= 8192 && $2 >= 64 && $2 <= 8192 &&
++      $3 >= 1000 && $3 <= 1000000))
++}
++
+ control_requested_mode() (
+   local public_name=$1 width=$2 height=$3 refresh=$4 caller_uid=$5
+   local connector_name
+   local connector_dir mode_path status_path lock_path lock_fd owner_uid=""
+ 
+   if ! public_connector_name_is_valid "$public_name" ||
+-     [[ ! "$width" =~ ^[1-9][0-9]{0,3}$ || ! "$height" =~ ^[1-9][0-9]{0,3}$ ||
+-        ! "$refresh" =~ ^[1-9][0-9]{0,6}$ ]] ||
+-     ((width < 64 || width > 8192 || height < 64 || height > 8192 ||
+-       refresh < 1000 || refresh > 1000000)); then
++     ! requested_mode_is_valid "$width" "$height" "$refresh"; then
+     printf 'ERROR invalid requested mode\n'
+     return 1
+   fi
+@@ -1102,6 +1132,15 @@
+     control_connector claim "${BASH_REMATCH[1]}" "$caller_uid"
+     return
+   fi
++  if [[ "$request" =~ ^claim\ (Virtual-[1-9][0-9]{0,9})\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
++    local name=${BASH_REMATCH[1]} width=${BASH_REMATCH[2]} height=${BASH_REMATCH[3]} refresh=${BASH_REMATCH[4]}
++    if ! requested_mode_is_valid "$width" "$height" "$refresh"; then
++      printf 'ERROR invalid requested mode\n'
++      return 1
++    fi
++    control_connector claim "$name" "$caller_uid" "$width $height $refresh"
++    return
++  fi
+   if [[ "$request" =~ ^(connect|disconnect|status)\ (Virtual-[1-9][0-9]{0,9})$ ]]; then
+     control_connector "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$caller_uid"
+   else
 --- a/vkms_peercred.cpp
 +++ b/vkms_peercred.cpp
 @@ -1,11 +1,16 @@

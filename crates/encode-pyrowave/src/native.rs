@@ -552,7 +552,7 @@ impl Encoder {
             device: self.device,
             width: data.width,
             height: data.height,
-            chroma: 0,
+            chroma: i32::from(matches!(data.format, 2 | 4)),
             fragment_path: false,
         };
         // SAFETY: all function signatures are from the pinned 1.0 C API and the

@@ -9,7 +9,8 @@ name = "vibeshine-core"
 path = "src/main.rs"
 
 [features]
-default = ["bundled", "desktop-text", "session-menu"]
+default = ["bundled", "desktop-text", "session-menu", "multiuser"]
+multiuser = ["dep:vibeshine-multiuser"]
 session-menu = ["dep:vibeshine-remote-sessions"]
 desktop-text = ["dep:vibeshine-desktop-clipboard"]
 bundled = ["dep:vibeshine-apollo"]
@@ -29,6 +30,9 @@ zeroize = "1"
 
 [target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
+
+[target.'cfg(windows)'.dependencies]
+vibeshine-multiuser = { path = "../multiuser", optional = true }
 
 [lints]
 workspace = true

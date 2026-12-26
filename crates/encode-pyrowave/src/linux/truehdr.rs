@@ -25,6 +25,7 @@ pub(super) struct TrueHdr {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static FORCE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static STARTUP_FAILURE: std::cell::Cell<Option<OpenFailure>> = const { std::cell::Cell::new(None) };
 }
 
@@ -61,15 +62,19 @@ impl TrueHdr {
                 .map_err(OpenFailure::Retired)?;
             // External GPU synchronization is optional on a given driver pair.
             let timeline = timeline.and_then(|fd| current.import_timeline(fd).ok());
-            // SAFETY: this is the exact CUDA context selected by the Vulkan UUID.
+            let shared = Some([input.address, output.address]);
+            #[cfg(test)]
+            let shared = shared.filter(|_| !FORCE_STAGING.take());
+            // SAFETY: these are two distinct packed Vulkan allocations mapped on
+            // the selected context. Interop retires the effect before unmapping.
             let processor = match unsafe {
-                GpuProcessor::open_in_current_context(path, frame, settings, logger)
+                GpuProcessor::open_with_packed_buffers(path, frame, settings, logger, shared)
             } {
                 Ok(processor) => processor,
                 Err(OpenFailure::Unsettled(reason)) => {
-                    // The effect and context waits both failed while the
-                    // processor still owned the setup resources. Keep the
-                    // primary context alive for any work that remains queued.
+                    // Setup may still hold the shared descriptors. Retain the
+                    // mappings along with the processor and primary context.
+                    std::mem::forget([input, output]);
                     return Err(OpenFailure::Unsettled(reason));
                 }
                 Err(error @ OpenFailure::Retired(_)) => return Err(error),
@@ -96,6 +101,13 @@ impl TrueHdr {
             }
             Err(error @ OpenFailure::Retired(_)) => Err(error),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_packed_buffers(&self) -> bool {
+        self.interop
+            .as_ref()
+            .is_some_and(|interop| interop.processor.uses_packed_buffers())
     }
 
     pub(super) fn uses_timeline(&self) -> bool {
@@ -135,9 +147,15 @@ impl TrueHdr {
                 ready,
             )
         });
+        // Only elide the copies. Even a direct view must not touch Vulkan's
+        // input before ready, or release PQ before peak correction completes.
+        let shared = interop.processor.uses_packed_buffers();
         let produce = |target: GpuBuffer, stream| {
             if let Some((timeline, ready)) = timeline {
                 timeline.wait(stream, ready)?;
+            }
+            if shared {
+                return Ok(());
             }
             current.copy_gpu(
                 stream,
@@ -148,13 +166,15 @@ impl TrueHdr {
             )
         };
         let consume = |source: GpuBuffer, stream| {
-            current.copy_gpu(
-                stream,
-                (source.pointer, source.pitch),
-                (output.address, width),
-                width,
-                height,
-            )?;
+            if !shared {
+                current.copy_gpu(
+                    stream,
+                    (source.pointer, source.pitch),
+                    (output.address, width),
+                    width,
+                    height,
+                )?;
+            }
             if let Some((timeline, ready)) = timeline {
                 timeline.signal(stream, ready + 1)?;
             }

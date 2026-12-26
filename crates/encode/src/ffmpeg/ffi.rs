@@ -744,6 +744,10 @@ pub(super) fn color_triplet(space: ColorSpace) -> (i32, i32, i32) {
     // FFmpeg's public AVColorSpace, AVColorPrimaries, AVColorTransferCharacteristic enums.
     match space {
         ColorSpace::Srgb => (1, 1, 13),
+        // Match the Windows D3D11 converter and native AMF/NVENC signaling.
+        #[cfg(windows)]
+        ColorSpace::Bt601 => (6, 6, 6),
+        #[cfg(not(windows))]
         ColorSpace::Bt601 => (5, 5, 6),
         ColorSpace::Bt709 => (1, 1, 1),
         ColorSpace::Bt2020 => (9, 9, 14),

@@ -1,6 +1,6 @@
 use super::{App, GLOBAL_PREP, PREP_GATE, Prep, local_prep};
 use crate::{frame_limiter, pairing::Pairing};
-use process::{Process, dispatch_steam};
+use process::{Process, Profile, dispatch_steam};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -38,6 +38,13 @@ struct Prepared {
 pub(in crate::moonlight) struct Provider {
     app: App,
     pub(super) launch_plan: Option<super::launch_plan::Plan>,
+    desktop_launch: Option<crate::moonlight::extensions::DesktopLaunch>,
+    job_limiter: Option<crate::moonlight::extensions::JobLimiter>,
+    limiter_job: Option<Arc<std::os::windows::io::OwnedHandle>>,
+    activity: vibeshine_sdk::application::windows::Activity,
+    profile: Option<Profile>,
+    worker: Option<crate::moonlight::extensions::DesktopWorker>,
+    gamepad_environment: &'static [(&'static str, &'static str)],
     global: Vec<Prep>,
     logger: Logger,
     limiter: Option<(
@@ -57,6 +64,38 @@ pub(in crate::moonlight) struct Provider {
     prep_gate: Option<ResourceClaim>,
 }
 
+impl Pairing {
+    // Capture only the trusted policy and logger. Profile resolution and all
+    // waiting stay on the bounded action worker, outside the media path.
+    pub(crate) fn desktop_actions(
+        &self,
+        worker: Option<crate::moonlight::extensions::DesktopWorker>,
+    ) -> Option<
+        impl FnOnce(&[String], &crate::client::actions::Environment, Option<&str>) -> io::Result<()>
+        + Send
+        + 'static
+        + use<>,
+    > {
+        let launch = self.extensions.desktop_launch?;
+        let required = self.extensions.desktops.is_some();
+        let logger = self.protocol.logger.clone();
+        Some(
+            move |commands: &[String],
+                  env: &crate::client::actions::Environment,
+                  directory: Option<&str>| {
+                if required && worker.is_none() {
+                    return Err(io::Error::other("No client profile for this action"));
+                }
+                let profile = Profile::current(launch, &logger, None, worker)?;
+                for command in commands {
+                    Process::action(command, directory, env, &profile)?;
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
 impl Provider {
     pub(in crate::moonlight) fn new(
         app: App,
@@ -67,6 +106,13 @@ impl Provider {
         Self {
             app,
             launch_plan: None,
+            desktop_launch: None,
+            job_limiter: None,
+            limiter_job: None,
+            activity: Default::default(),
+            profile: None,
+            worker: None,
+            gamepad_environment: &[],
             global,
             logger,
             limiter: None,
@@ -83,7 +129,26 @@ impl Provider {
         }
     }
 
-    pub(in crate::moonlight) fn with_pairing(self, _pairing: Arc<Pairing>) -> Self {
+    pub(in crate::moonlight) fn with_pairing(mut self, pairing: Arc<Pairing>) -> Self {
+        self.desktop_launch = pairing.extensions.desktop_launch;
+        self.job_limiter = pairing.extensions.job_limiter.clone();
+        self
+    }
+
+    pub(in crate::moonlight) fn with_desktop_hooks(
+        mut self,
+        hooks: &crate::moonlight::extensions::Extensions,
+    ) -> Self {
+        self.worker = hooks.worker.clone();
+        self.job_limiter = hooks.job_limiter.clone();
+        self
+    }
+
+    pub(in crate::moonlight) fn with_gamepad_environment(
+        mut self,
+        settings: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.gamepad_environment = settings;
         self
     }
 
@@ -95,6 +160,14 @@ impl Provider {
     ) -> Self {
         let context = self.app.limiter_context(fps);
         self.limiter = policy.map(|policy| (policy, context, backend));
+        self
+    }
+
+    pub(in crate::moonlight) fn with_activity(
+        mut self,
+        epoch: vibeshine_sdk::application::windows::Activity,
+    ) -> Self {
+        self.activity = epoch;
         self
     }
 
@@ -133,15 +206,29 @@ impl Provider {
         }
         for (prep, owner) in prep {
             check_request(request, &self.app)?;
-            let process = (!prep.command.trim().is_empty())
-                .then(|| {
-                    Process::start_with_environment(
-                        &prep.command,
-                        self.app.directory.as_deref(),
-                        &self.app.environment,
-                    )
-                })
-                .transpose()?;
+            let process = if prep.command.trim().is_empty() {
+                None
+            } else if self
+                .profile
+                .as_ref()
+                .is_some_and(|p| p.handles(&prep.command))
+            {
+                // An external launcher is a handoff, never a kill-on-close job.
+                Process::handoff(
+                    &prep.command,
+                    self.app.directory.as_deref(),
+                    &self.app.environment,
+                    self.profile.as_ref(),
+                )?;
+                None
+            } else {
+                Some(Process::start_with_environment(
+                    &prep.command,
+                    self.app.directory.as_deref(),
+                    &self.app.environment,
+                    self.profile.as_ref(),
+                )?)
+            };
             self.prepared.push(Prepared {
                 process,
                 undo: prep.undo.clone(),
@@ -167,27 +254,65 @@ impl Provider {
 
     fn start(&mut self, request: &LaunchRequest) -> io::Result<Decision> {
         check_request(request, &self.app)?;
+        if let Some(launch) = self.desktop_launch
+            && (self.app.has_command()
+                || !self.app.detached.is_empty()
+                || self.global.iter().chain(&self.app.prep).any(Prep::active))
+        {
+            self.profile = Some(Profile::current(
+                launch,
+                &self.logger,
+                Some(request),
+                self.worker.clone(),
+            )?);
+        }
         self.prepare(request)?;
         let mut environment = self.app.environment_at("RUNNING");
         for command in &self.app.detached {
             check_request(request, &self.app)?;
-            Process::detach(command, self.app.directory.as_deref(), &environment)?;
+            Process::detach(
+                command,
+                self.app.directory.as_deref(),
+                &environment,
+                self.profile.as_ref(),
+            )?;
         }
         check_request(request, &self.app)?;
-        if let Some((policy, context, _)) = &self.limiter
+        // Neither manual nor automatic scoped requests may reach RTSS,
+        // NVCP or their global VSync overrides, even on a failed launch.
+        if self.desktop_launch.is_none()
+            && self.job_limiter.is_none()
+            && let Some((policy, context, _)) = &self.limiter
             && policy.requested(*context)
         {
             self.limit = frame_limiter::windows::prepare(policy, *context, &self.logger);
         }
         check_request(request, &self.app)?;
-        let external = self.app.has_command() && external_command(&self.app);
+        let external = self.app.has_command() && self.external();
+        if self.app.has_command() && !self.gamepad_environment.is_empty() {
+            // Keep the gamepad settings out of prep, detached commands,
+            // shutdown actions, the parent process and other desktops.
+            if external {
+                let _ = self.logger.log_warning(
+                    "Controller settings may not reach the game",
+                    "The application hands launch to an external process",
+                    "An existing launcher can ignore the game's controller settings and expose extra controllers",
+                );
+            }
+            for &(key, value) in self.gamepad_environment {
+                environment.insert(key.to_owned(), value.to_owned());
+            }
+        }
         let launch = super::launch_plan::apply(
             self.launch_plan.take(),
             &self.app,
             external,
             &self.logger,
             |key| {
-                let available = std::env::var_os(key).is_none();
+                let available = match &self.profile {
+                    Some(profile) => profile.allows_default(key),
+                    None => std::env::var_os(key).is_none(),
+                };
                 if !available || environment.keys().any(|k| k.eq_ignore_ascii_case(key)) {
                     return false;
                 }
@@ -207,24 +332,69 @@ impl Provider {
         Ok(launch)
     }
 
+    fn start_job_limit(&mut self, context: &ProviderContext) -> Result<(), &'static str> {
+        if self.desktop_launch.is_none() && self.job_limiter.is_none() {
+            return Ok(());
+        }
+        let Some((policy, automatic, _)) = &self.limiter else {
+            return Ok(());
+        };
+        if !policy.requested(*automatic) {
+            return Ok(());
+        }
+        let start = self
+            .job_limiter
+            .as_ref()
+            .ok_or("No session-specific limiter is installed")?;
+        let rate = policy
+            .resolve_rate(*automatic)
+            .ok_or("The application frame rate is invalid")?;
+        let application = self
+            .application
+            .as_ref()
+            .filter(|_| self.desktop_launch.is_none() || self.profile.is_some())
+            .ok_or("Application pacing needs a directly launched game in the verified job")?;
+        let job = Arc::new(
+            application
+                .placement_job()
+                .map_err(|_| "The game job could not be verified")?,
+        );
+        start(context, Arc::downgrade(&job), self.activity.reader(), rate)
+            .map_err(|_| "The application pacing worker could not start")?;
+        self.limiter_job = Some(job);
+        Ok(())
+    }
+
+    fn external(&self) -> bool {
+        external_command(&self.app)
+            || (self
+                .profile
+                .as_ref()
+                .is_some_and(|p| p.handles(&self.app.command)))
+    }
+
     fn start_command(
         &mut self,
         environment: &crate::client::actions::Environment,
         external: bool,
     ) -> io::Result<()> {
-        if let Some(id) = steam_dispatch_id(&self.app) {
+        if self.profile.is_none()
+            && let Some(id) = steam_dispatch_id(&self.app)
+        {
             dispatch_steam(id)?;
         } else if external {
             Process::handoff(
                 &self.app.command,
                 self.app.directory.as_deref(),
                 environment,
+                self.profile.as_ref(),
             )?;
         } else {
             self.application = Some(Process::start_with_environment(
                 &self.app.command,
                 self.app.directory.as_deref(),
                 environment,
+                self.profile.as_ref(),
             )?);
             self.started = Some(Instant::now());
             if self
@@ -342,6 +512,13 @@ impl ApplicationProvider for Provider {
             self.watch_placement(request, context);
         }
         let mut degraded = Vec::new();
+        if let Err(reason) = self.start_job_limit(context) {
+            frame_limiter::windows::warn(&self.logger, reason);
+            degraded.push((
+                "per-session pacing",
+                "continues without an Amaterasu frame limit",
+            ));
+        }
         if self.app.unsupported_options {
             degraded.push((
                 "per-application streaming settings",
@@ -354,7 +531,7 @@ impl ApplicationProvider for Provider {
                 "starts without writing the requested output file",
             ));
         }
-        if self.app.has_command() && external_command(&self.app) {
+        if self.app.has_command() && self.external() {
             degraded.push((
                 "external game process ownership",
                 "continues until the client quits, and leaves the external game under its launcher",
@@ -413,6 +590,7 @@ impl ApplicationProvider for Provider {
     }
 
     fn cleanup(&mut self) -> CleanupResult {
+        self.limiter_job.take();
         let timeout = Duration::from_secs(self.app.exit_timeout);
         let application_released = self
             .application
@@ -433,6 +611,9 @@ impl ApplicationProvider for Provider {
                 unresolved_jobs.insert(prep.resource.clone());
             }
         }
+        if let Some(profile) = self.profile.as_mut() {
+            profile.begin_cleanup();
+        }
         let environment = self.app.environment_at("TERMINATING");
         for prep in self.prepared.drain(..).rev() {
             let overlaps = unresolved_jobs.contains(&None)
@@ -443,7 +624,12 @@ impl ApplicationProvider for Provider {
             } else if overlaps {
                 false
             } else {
-                match undo(&prep.undo, self.app.directory.as_deref(), &environment) {
+                match undo(
+                    &prep.undo,
+                    self.app.directory.as_deref(),
+                    &environment,
+                    self.profile.as_ref(),
+                ) {
                     Rollback::Complete => true,
                     Rollback::Failed => false,
                     Rollback::ReleaseUnconfirmed => {
@@ -537,8 +723,16 @@ fn undo(
     command: &str,
     directory: Option<&str>,
     environment: &crate::client::actions::Environment,
+    profile: Option<&Profile>,
 ) -> Rollback {
-    let Ok(process) = Process::start_with_environment(command, directory, environment) else {
+    if profile.is_some_and(|p| p.handles(command)) {
+        return match Process::handoff(command, directory, environment, profile) {
+            Ok(()) => Rollback::Complete,
+            Err(_) => Rollback::Failed,
+        };
+    }
+    let Ok(process) = Process::start_with_environment(command, directory, environment, profile)
+    else {
         return Rollback::Failed;
     };
     let timeout = Duration::from_secs(20);
@@ -611,6 +805,122 @@ mod tests {
         }
     }
 
+    fn test_handoff() -> vibeshine_sdk::application::windows::DesktopLaunch {
+        vibeshine_sdk::application::windows::DesktopLaunch {
+            handles: |_| false,
+            launch: |_, _, _, _| panic!("unexpected external command"),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a headless Windows session without a verified interactive shell"]
+    fn absent_desktop_cannot_launch_commands_as_the_host() {
+        let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+        let pairing = Arc::new(
+            Arc::into_inner(pairing)
+                .unwrap()
+                .with_windows_desktop_launch(test_handoff()),
+        );
+        let (send, warnings) = std::sync::mpsc::channel();
+        let logger = Logger::with_diagnostics(move |record| {
+            if let vibeshine_sdk::logging::Diagnostic::Warning(warning) = record
+                && warning.operation == LAUNCH_OPERATION
+            {
+                let _ = send.send(warning.clone());
+            }
+            Ok(())
+        });
+        let folder = Directory::new();
+        let actions = pairing.desktop_actions(None).unwrap();
+        assert!(
+            actions(
+                &["echo unsafe>action".into()],
+                &Default::default(),
+                folder.0.to_str()
+            )
+            .is_err()
+        );
+        let app = library::catalog_records(&[json!({
+            "uuid": "headless-profile",
+            "name": "Profile unavailable",
+            "working-dir": folder.0,
+            "cmd": "echo running>game",
+            "prep-cmd": [{"do":"echo prepared>before","resource":"test.windows.headless-profile"}],
+            "exit-timeout":0
+        })])
+        .remove(0);
+        let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+        let provider =
+            Provider::new(app.clone(), vec![], logger.clone(), None).with_pairing(pairing);
+        assert!(
+            application::launch(
+                provider,
+                request.clone(),
+                logger.clone(),
+                library::resource(&app)
+            )
+            .is_err()
+        );
+        let failure = warnings.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(failure.reason.contains("could not be verified"));
+        assert!(failure.outcome.contains("unavailable"));
+        for file in ["action", "game", "before"] {
+            assert!(!folder.0.join(file).exists());
+        }
+        // Only a separate, ordinarily configured provider can run this command.
+        let running = application::launch_for_play(
+            || Provider::new(app.clone(), vec![], logger.clone(), None),
+            request,
+            logger.clone(),
+            library::resource(&app),
+            Instant::now() + Duration::from_secs(4),
+        )
+        .unwrap();
+        folder.wait_for("game");
+        drop(running);
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop with a standard shell"]
+    fn desktop_profile_applies_to_preparation_game_detached_and_rollback() {
+        let folder = Directory::new();
+        let logger = Logger::stderr("Desktop profile test");
+        let app = library::catalog_records(&[json!({
+            "uuid": "desktop-profile-lifecycle",
+            "name": "Profile fixture",
+            "working-dir": folder.0,
+            "cmd": "whoami /groups > game && echo %USERPROFILE%>>game&& echo ok>ready",
+            "prep-cmd": [{
+                "do":"whoami /groups > before && echo %USERPROFILE%>>before",
+                "undo":"whoami /groups > after && echo %USERPROFILE%>>after&& echo ok>undone",
+                "resource":"test.windows.desktop-profile"
+            }],
+            "detached":["whoami /groups > detached && echo %USERPROFILE%>>detached&& echo ok>separate"],
+            "auto-detach": false,
+            "exit-timeout": 0
+        })]).remove(0);
+        let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+        let resource = library::resource(&app);
+        let mut provider = Provider::new(app, vec![], logger.clone(), None);
+        provider.desktop_launch = Some(test_handoff());
+        let running = application::launch(provider, request.clone(), logger, resource).unwrap();
+        folder.wait_for("ready");
+        folder.wait_for("separate");
+        request.cancel_attempt();
+        drop(running);
+        folder.wait_for("undone");
+        // cmd.exe echoes spaces before &&, so keep all profile markers identical.
+        let expected = fs::read(folder.0.join("before")).unwrap();
+        // Independent readback from the child. Medium integrity, even when
+        // the operator used a different account for UAC elevation.
+        let groups = String::from_utf8_lossy(&expected);
+        assert!(groups.contains("S-1-16-8192"));
+        assert!(!groups.contains("S-1-16-12288"));
+        for file in ["game", "detached", "after"] {
+            assert!(fs::read(folder.0.join(file)).unwrap() == expected);
+        }
+    }
+
     #[test]
     fn launch_plan_defaults_are_private_to_the_windows_game() {
         use crate::moonlight::extensions::Leased;
@@ -670,6 +980,42 @@ mod tests {
             std::env::var("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS").ok(),
             inherited
         );
+    }
+
+    #[test]
+    fn controller_settings_are_private_to_the_game_command() {
+        let folder = Directory::new();
+        let mut app = library::catalog_records(&[json!({
+            "uuid": "windows-controller-launch",
+            "name": "Windows controller fixture",
+            "working-dir": folder.0,
+            "cmd": "echo %TEST_CONTROLLER%>game",
+            "prep-cmd": [{"do":"echo %TEST_CONTROLLER%>before", "undo":"echo %TEST_CONTROLLER%>after", "resource":"test.windows.controller-launch"}],
+            "auto-detach": false,
+            "exit-timeout": 0
+        })])
+        .remove(0);
+        app.environment
+            .insert("TEST_CONTROLLER".into(), "original".into());
+        let logger = Logger::stderr("Windows controller test");
+        let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+        let resource = library::resource(&app);
+        let provider = Provider::new(app, vec![], logger.clone(), None)
+            .with_gamepad_environment(&[("TEST_CONTROLLER", "selected")]);
+        let running = application::launch(provider, request, logger, resource).unwrap();
+        folder.wait_for("game");
+        drop(running);
+        folder.wait_for("after");
+        for (file, expected) in [
+            ("before", "original"),
+            ("game", "selected"),
+            ("after", "original"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(folder.0.join(file)).unwrap().trim(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -811,6 +1157,40 @@ mod tests {
         folder.wait_for("started");
         drop(running);
         folder.wait_for("rolled-back");
+    }
+
+    #[test]
+    fn job_limiter_without_owned_game_skips_global_profiles_and_keeps_launch_usable() {
+        let mut settings = crate::config::Settings::default();
+        settings
+            .options
+            .insert("frame_limiter_enable".into(), true.into());
+        let (send, receive) = std::sync::mpsc::channel();
+        let logger = Logger::with_diagnostics(move |record| {
+            if let vibeshine_sdk::logging::Diagnostic::Warning(warning) = record {
+                let _ = send.send(warning.clone());
+            }
+            Ok(())
+        });
+        let app = library::desktop();
+        let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+        let resource = library::resource(&app);
+        let backend = Arc::default();
+        let mut provider = Provider::new(app, vec![], logger.clone(), None).with_limiter(
+            frame_limiter::Policy::read(&settings, None),
+            60,
+            Arc::clone(&backend),
+        );
+        provider.desktop_launch = Some(test_handoff());
+        provider.job_limiter = Some(Arc::new(|_, _, _, _| panic!("no job to pace")));
+        let running = application::launch(provider, request, logger, resource).unwrap();
+        assert!(backend.get().is_none());
+        assert!(
+            receive
+                .try_iter()
+                .any(|w| w.reason.contains("directly launched game"))
+        );
+        drop(running);
     }
 
     #[test]

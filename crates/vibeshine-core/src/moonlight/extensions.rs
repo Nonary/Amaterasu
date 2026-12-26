@@ -34,9 +34,19 @@ pub use graph::SessionPlugins;
 pub(super) use vibeshine_sdk::application::windows::{
     ClientDesktopFactory, DesktopLaunch, DesktopWorker, JobLimiter,
 };
+pub use vibeshine_sdk::session::ClientFeature;
+
+type DeviceStatus = Arc<dyn Fn(&str) -> &'static str + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    #[cfg(any(windows, test))]
+    pub(crate) broker: Option<Arc<super::worker::Broker>>,
+    #[cfg(windows)]
+    pub(super) remote_output: Option<crate::capture::CaptureOutput>,
+    status: Vec<(&'static str, DeviceStatus)>,
+    features: Vec<ClientFeature>,
+    pub(crate) parallel: Option<vibeshine_sdk::session::ExclusiveLaunch>,
     #[cfg(windows)]
     pub(super) job_limiter: Option<JobLimiter>,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
@@ -49,6 +59,8 @@ pub(crate) struct Extensions {
     pub(super) desktops: Option<ClientDesktopFactory>,
     #[cfg(windows)]
     pub(super) worker: Option<DesktopWorker>,
+    #[cfg(windows)]
+    session_audio: bool,
     listeners: Listeners,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) test_frame_plan: bool,
@@ -70,7 +82,177 @@ impl Pairing {
     }
 }
 
+fn identifier(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+}
+
+// A versioned selector remains reserved when a provider is disabled or
+// removed. Ignoring it would silently redirect an exclusive request.
+pub(crate) fn selector_version(key: &str) -> Option<u16> {
+    let (name, version) = key.strip_prefix("paired")?.rsplit_once('V')?;
+    if key.len() > 64
+        || !name.as_bytes().first()?.is_ascii_uppercase()
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    version.parse().ok()
+}
+
+impl Extensions {
+    pub(crate) fn suggestions(&self, parallel_ready: bool, device: &str) -> String {
+        let mut xml = String::new();
+        for f in &self.features {
+            if !parallel_ready
+                && self
+                    .parallel
+                    .is_some_and(|b| f.exclusive.is_some_and(|x| x.namespace == b.namespace))
+            {
+                continue;
+            }
+            let status = self.status.iter().find(|(name, _)| *name == f.feature);
+            let value = match status {
+                Some((_, probe)) => catch_unwind(AssertUnwindSafe(|| probe(device))).ok(),
+                None => (f.capability)(),
+            };
+            if let Some(cap) = value.filter(|s| identifier(s)) {
+                xml.push_str(&format!(
+                    r#"<Feature provider="{}" id="{}" client="{}" version="{}" capability="{cap}"/>"#,
+                    f.provider, f.feature, f.client, f.version,
+                ));
+            }
+        }
+        if xml.is_empty() {
+            xml
+        } else {
+            format!(r#"<VibeshinePlugins version="1">{xml}</VibeshinePlugins>"#)
+        }
+    }
+
+    pub(crate) fn reserved_selector(&self, key: &str) -> bool {
+        self.features
+            .iter()
+            .filter_map(|f| f.exclusive)
+            .any(|b| b.selector == key)
+    }
+
+    pub(crate) fn binding(
+        &self,
+        namespace: &str,
+    ) -> Option<vibeshine_sdk::session::ExclusiveLaunch> {
+        self.features
+            .iter()
+            .filter_map(|f| f.exclusive)
+            .find(|b| b.namespace == namespace)
+    }
+
+    /// Resolve local probes outside the slot lock.
+    pub(crate) fn exclusive(
+        &self,
+        fields: &super::compatibility::Fields<'_>,
+    ) -> Result<bool, crate::pairing::Failure> {
+        let mut requested = false;
+        for (key, value) in fields {
+            if selector_version(key).is_none() {
+                continue;
+            }
+            if requested
+                || !identifier(value)
+                || !self.features.iter().any(|feature| {
+                    feature
+                        .exclusive
+                        .is_some_and(|b| b.selector == key.as_ref())
+                        && (feature.capability)() == Some(value.as_ref())
+                })
+            {
+                return Err(crate::pairing::Failure::StreamTargetUnavailable(
+                    "This host does not provide the requested application target",
+                ));
+            }
+            requested = true;
+        }
+        Ok(requested)
+    }
+}
+
 impl Pairing {
+    /// Bind an exclusive selector to its own reservation and media channel.
+    pub fn with_parallel_target(self, feature: ClientFeature) -> Result<Self, crate::Error> {
+        if self.extensions.parallel.is_some() {
+            return Err("A parallel target is already registered".into());
+        }
+        let binding = feature
+            .exclusive
+            .ok_or("Parallel targets require an exclusive binding")?;
+        let mut pairing = self.with_client_feature(feature)?;
+        pairing.extensions.parallel = Some(binding);
+        Ok(pairing)
+    }
+
+    pub fn has_parallel_target(&self) -> bool {
+        self.extensions.parallel.is_some()
+    }
+
+    /// A read-only feature visible to the authenticated device with launch
+    /// grants. It cannot bind a selector or override admission policy.
+    pub fn with_device_status(
+        self,
+        feature: ClientFeature,
+        status: impl Fn(&str) -> &'static str + Send + Sync + 'static,
+    ) -> Result<Self, crate::Error> {
+        if feature.exclusive.is_some() {
+            return Err("Device status cannot grant a launch route".into());
+        }
+        let mut pairing = self.with_client_feature(feature)?;
+        pairing.extensions.status.push((feature.feature, Arc::new(status)));
+        Ok(pairing)
+    }
+
+    pub fn with_client_feature(mut self, feature: ClientFeature) -> Result<Self, crate::Error> {
+        if let Some(binding) = feature.exclusive {
+            let valid_namespace =
+                binding
+                    .namespace
+                    .rsplit_once("-v")
+                    .is_some_and(|(name, version)| {
+                        identifier(name) && version == feature.version.to_string()
+                    });
+            if !valid_namespace
+                || !identifier(binding.namespace)
+                || selector_version(binding.selector) != Some(feature.version)
+                || self
+                    .extensions
+                    .features
+                    .iter()
+                    .filter_map(|f| f.exclusive)
+                    .any(|b| b.namespace == binding.namespace || b.selector == binding.selector)
+            {
+                return Err("Invalid or duplicate exclusive application binding".into());
+            }
+        }
+        let features = &mut self.extensions.features;
+        if features.len() >= 16
+            || feature.version == 0
+            || ![feature.provider, feature.feature, feature.client]
+                .into_iter()
+                .all(identifier)
+            || features.iter().any(|f| f.feature == feature.feature)
+        {
+            return Err("Invalid or duplicate client feature".into());
+        }
+        features.push(feature);
+        Ok(self)
+    }
+
+    /// Require a verified render endpoint on non-console Windows desktops.
+    #[cfg(windows)]
+    pub fn with_windows_session_audio(mut self) -> Self {
+        self.extensions.session_audio = true;
+        self
+    }
+
     /// Install a trusted factory for all new Moonlight providers. Earlier
     /// registrations wrap later ones. Reopens build fresh, local hook stacks.
     pub fn with_stream_hooks(mut self, hooks: impl StreamHooks) -> Self {
@@ -190,6 +372,8 @@ impl Extensions {
         };
         (
             Bindings {
+                #[cfg(windows)]
+                session_audio: self.session_audio,
                 bound: Some(Arc::new(bound)),
                 ..Default::default()
             },
@@ -203,6 +387,8 @@ pub(crate) struct Bindings {
     bound: Option<Arc<Bound>>,
     #[cfg(windows)]
     pub(super) desktop_input: super::input::DesktopInput,
+    #[cfg(windows)]
+    pub(super) session_audio: bool,
     pub(super) client: Option<Arc<crate::client::stream::Session>>,
 }
 

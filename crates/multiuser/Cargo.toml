@@ -1,0 +1,51 @@
+[package]
+name = "vibeshine-multiuser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.3"
+zeroize = "1"
+vibeshine-gamepad-reports = { path = "../gamepad-reports" }
+vibeshine-sdk = { workspace = true, features = ["json"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Input_XboxController",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input"] }
+
+[dev-dependencies]
+vibeshine-gamepad-reports = { path = "../gamepad-reports" }
+vibeshine = { path = "../.." }
+vibeshine-sdk = { workspace = true, features = ["lifecycle-tests", "json"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+disallowed_methods = "deny"
+
+[[example]]
+name = "seat_pacing"
+crate-type = ["cdylib"]

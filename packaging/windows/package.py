@@ -1,0 +1,63 @@
+"""Bundle a release host, built web console and licensed Windows runtime files."""
+
+import argparse
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+NAME = "Amaterasu-Windows-x64"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", type=Path, help="release vibeshine-core.exe")
+    parser.add_argument("runtime", type=Path, help="FFmpeg 9 and Opus DLLs with licenses/")
+    parser.add_argument("output", type=Path, help="new ZIP file")
+    parser.add_argument("--session-xinput", type=Path, help="optional x64 session XInput runtime directory")
+    parser.add_argument("--remote-display", type=Path, help="optional built SunshineSeatDisplay.dll")
+    args = parser.parse_args()
+    web = ROOT / "web/dist"
+    files = {
+        "vibeshine-core.exe": args.host,
+        "Amaterasu-Worker.ps1": ROOT / "crates/vibeshine-core/src/moonlight/library/windows/process/worker.ps1",
+        "addons/AmaterasuSeat.addon64": args.host.parent / "examples/seat_pacing.dll",
+        "amaterasu-display.exe": args.host.with_name("amaterasu-display.exe"),
+        "amaterasu-remote-hdr.exe": args.host.with_name("amaterasu-remote-hdr.exe"),
+        "docs/multiuser.md": ROOT / "crates/multiuser/README.md",
+        "docs/NOTICES.txt": ROOT / "crates/multiuser/NOTICES.txt",
+        "Install-DisplayService.ps1": HERE / "Install-DisplayService.ps1",
+    }
+    for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Start-ProfileGame.ps1", "ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
+        files[name] = HERE / name
+    for name in (
+        "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "swscale-10.dll",
+        "libopus-0.dll", "licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
+        "licenses/Opus-COPYING.txt",
+    ):
+        files[name] = args.runtime / name
+    for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md"):
+        files[f"docs/{name}"] = ROOT / "docs" / name
+    if args.session_xinput:
+        files["SessionXInput/README.md"] = ROOT / "crates/multiuser/session-xinput/README.md"
+        for name in ("xinput1_1.dll", "xinput1_2.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll", "LICENSE"):
+            files[f"SessionXInput/{name}"] = args.session_xinput / name
+    if args.remote_display:
+        files["ManagedDisplay/SunshineSeatDisplay.dll"] = args.remote_display
+        for path in sorted((HERE / "ManagedDisplay").iterdir()):
+            if path.suffix in {".cpp", ".def", ".cmd", ".md", ".ps1"} or path.name == "LICENSE":
+                files[f"ManagedDisplay/{path.name}"] = path
+    files["web/index.html"] = web / "index.html"
+    for path in sorted(web.rglob("*")):
+        if path.is_file():
+            files[f"web/{path.relative_to(web).as_posix()}"] = path
+    for path in files.values():
+        if not path.is_file():
+            parser.error(f"missing package input {path}")
+    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as archive:
+        for name, path in files.items():
+            archive.write(path, f"{NAME}/{name}")
+
+
+if __name__ == "__main__":
+    main()

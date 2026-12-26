@@ -4,9 +4,9 @@
 mod native;
 mod player_one;
 mod preference;
-mod protocol;
 pub(crate) use player_one::{PlayerOne, PlayerOneRoute};
 pub(crate) use preference::Preference;
+use vibeshine_gamepad_reports::vhf as protocol;
 #[cfg(test)]
 mod tests;
 

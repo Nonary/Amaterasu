@@ -38,6 +38,10 @@ struct ProviderCall {
     operation: String,
     queued_us: u64,
     running_us: u64,
+    // Relative to this call's queue time. The provider can finish within
+    // its own timeout while missing the enclosing frame's much shorter budget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stages: Vec<Stage>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -530,6 +534,7 @@ impl Collector {
                     operation: action.operation.clone(),
                     queued_us: action.queued_us,
                     running_us,
+                    stages: action.stages.clone(),
                 },
             );
             calls.truncate(MAX_FLOW_CALLS);
@@ -872,7 +877,8 @@ mod tests {
             snapshot.incidents.iter().any(|row| {
                 matches!(row, Incident::Slow { action, .. } if action.track == Kind::Input
                 && action.calls.iter().any(|call| call.plugin == "fixture.input"
-                    && call.operation == "provider.call"))
+                    && call.operation == "provider.call"
+                    && call.stages.iter().any(|stage| stage.name == "device.wait")))
             })
         });
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -886,6 +892,69 @@ mod tests {
         }
         drop(layer);
         let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn long_submit_survives_a_shorter_frame_in_the_same_incident() {
+        let start = Instant::now();
+        let mut collector = Collector::new(start, 1, "stream".into());
+        for (frame, ms) in [(1, 170), (3, 9)] {
+            let at = start + Duration::from_millis(frame * 200);
+            let flow = Some(frame);
+            for (id, track, operation, budget) in [
+                (frame, Track::Video, "video.presentation", 6),
+                (frame + 1, Track::Plugin, "encoder.submit", 500),
+            ] {
+                collector.record(Event::Queued {
+                    id,
+                    parent: (id != frame).then_some(frame),
+                    flow,
+                    instance: 1,
+                    plugin: Arc::from("fixture"),
+                    operation: Arc::from(operation),
+                    track,
+                    budget: Duration::from_millis(budget),
+                    at,
+                    terminal_lost: Arc::new(AtomicBool::new(false)),
+                });
+                collector.record(Event::Started { id, at });
+            }
+            let done = at + Duration::from_millis(ms);
+            collector.record(Event::Stage {
+                id: frame + 1,
+                name: "fixture.readback",
+                at: done,
+            });
+            for id in [frame + 1, frame] {
+                collector.record(Event::Finished {
+                    id,
+                    outcome: Outcome::Completed,
+                    at: done,
+                });
+            }
+        }
+        let bytes = serde_json::to_vec(&collector.incidents).unwrap();
+        let saved: Vec<Incident> = serde_json::from_slice(&bytes).unwrap();
+        let [
+            Incident::Slow {
+                action, count: 2, ..
+            },
+        ] = saved.as_slice()
+        else {
+            panic!("expected a single grouped frame incident")
+        };
+        let call = &action.calls[0];
+        assert_eq!(call.running_us, 170_000);
+        assert_eq!(call.stages[0].name, "fixture.readback");
+        assert_eq!(call.stages[0].elapsed_us, 170_000);
+        let mut legacy = serde_json::to_value(call).unwrap();
+        legacy.as_object_mut().unwrap().remove("stages");
+        assert!(
+            serde_json::from_value::<ProviderCall>(legacy)
+                .unwrap()
+                .stages
+                .is_empty()
+        );
     }
 
     #[test]

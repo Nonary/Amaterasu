@@ -25,6 +25,10 @@ mod identity;
 mod library_provider;
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 mod moonlight;
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+pub use moonlight::extensions::ClientFeature;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use moonlight::worker::{DesktopChannel, run_desktop_worker};
 pub use vibeshine_module_state::logging;
 mod pairing;
 mod steam_artwork_broker;
@@ -39,7 +43,7 @@ pub use http::PairingService;
 pub use moonlight::extensions::SessionPlugins;
 pub use pairing::{ApprovalRequest, Pairing};
 pub use vibeshine_module_state::PluginSettings;
-pub use web::WebServerLayer;
+pub use web::{WebServerLayer, lan_netmask};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 

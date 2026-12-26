@@ -840,7 +840,7 @@ pub(crate) fn check_keyframe(
 
 fn check_stopped(enforcement: vibeshine::Enforcement) {
     let warning = Warning::new(
-        "Vibeshine ended the encoder check",
+        "Amaterasu ended the encoder check",
         enforcement.reason().as_str(),
         "The check ends without a verified encoded frame.",
     )

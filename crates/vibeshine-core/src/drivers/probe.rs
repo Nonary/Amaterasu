@@ -11,20 +11,26 @@ enum State<T> {
     Complete(Instant, Option<T>),
 }
 
-pub(super) struct Probe<T> {
+pub struct Probe<T, const TIMEOUT_MS: u64 = 150> {
     state: Mutex<State<T>>,
     ready: Condvar,
 }
 
-impl<T: Clone + Send + 'static> Probe<T> {
-    pub(super) const fn new() -> Self {
+impl<T: Clone + Send + 'static, const TIMEOUT_MS: u64> Default for Probe<T, TIMEOUT_MS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone + Send + 'static, const TIMEOUT_MS: u64> Probe<T, TIMEOUT_MS> {
+    pub const fn new() -> Self {
         Self {
             state: Mutex::new(State::Idle),
             ready: Condvar::new(),
         }
     }
 
-    pub(super) fn get(
+    pub fn get(
         &'static self,
         name: &'static str,
         check: impl FnOnce() -> T + Send + std::panic::UnwindSafe + 'static,
@@ -54,7 +60,7 @@ impl<T: Clone + Send + 'static> Probe<T> {
         }
         let (state, _) = self
             .ready
-            .wait_timeout_while(state, Duration::from_millis(150), |s| {
+            .wait_timeout_while(state, Duration::from_millis(TIMEOUT_MS), |s| {
                 matches!(s, State::Checking)
             })
             .unwrap_or_else(|e| e.into_inner());
@@ -68,6 +74,16 @@ impl<T: Clone + Send + 'static> Probe<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_counter_initialization_can_exceed_the_inventory_timeout() {
+        static PROBE: Probe<u8, 2000> = Probe::new();
+        let result = PROBE.get("cold-counter", || {
+            std::thread::sleep(Duration::from_millis(200));
+            1
+        });
+        assert_eq!(result, Some(1));
+    }
 
     #[test]
     fn stalled_probe_is_bounded_and_reused_after_a_late_reply() {

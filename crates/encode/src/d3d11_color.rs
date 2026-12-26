@@ -5,7 +5,7 @@ use vibeshine_sdk::encoder::{ColorSpace, PixelFormat};
 /// Values correspond to the shader's transfer selector. A missing value means
 /// the source primaries or transfer cannot be represented by this route.
 pub(crate) fn transfer(pixel: PixelFormat, source: ColorSpace, output: ColorSpace) -> Option<f32> {
-    use ColorSpace::{Bt709, Bt2020Pq, Srgb};
+    use ColorSpace::{Bt601, Bt709, Bt2020Pq, Srgb};
 
     if pixel == PixelFormat::Rgba16Float {
         // Windows scRGB is linear with BT.709 primaries and 80-nit reference white.
@@ -22,6 +22,8 @@ pub(crate) fn transfer(pixel: PixelFormat, source: ColorSpace, output: ColorSpac
         (Srgb, Bt709) => Some(4.0),
         (Bt709, Srgb) => Some(5.0),
         (Bt709, Bt2020Pq) => Some(7.0),
+        (Srgb, Bt601) => Some(8.0),
+        (Bt709, Bt601) => Some(9.0),
         (source, output) if source == output => Some(0.0),
         // Matching only a YCbCr matrix does not convert differing RGB primaries.
         _ => None,
@@ -40,6 +42,10 @@ mod tests {
         assert_eq!(transfer(packed, Bt709, Srgb), Some(5.0));
         assert_eq!(transfer(packed, Srgb, Bt2020Pq), Some(3.0));
         assert_eq!(transfer(packed, Bt709, Bt2020Pq), Some(7.0));
+        assert_eq!(transfer(packed, Srgb, Bt601), Some(8.0));
+        assert_eq!(transfer(packed, Bt709, Bt601), Some(9.0));
+        assert_eq!(transfer(packed, Bt2020Pq, Bt601), None);
+        assert_eq!(transfer(PixelFormat::Rgba16Float, Srgb, Bt601), None);
         assert_eq!(transfer(packed, Bt709, Bt709), Some(0.0));
         assert_eq!(transfer(packed, Bt2020Pq, Bt2020Pq), Some(0.0));
         assert_eq!(transfer(packed, Srgb, Bt2020), None);

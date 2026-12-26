@@ -386,6 +386,17 @@ const virtualDisplayCustomizationFields = (): SettingsField[] => [
     descriptionKey: 'ui.settings.fields.virtual_display_layout.description',
     visibleWhen: { key: 'virtual_display_mode', notEquals: 'disabled' },
   }),
+  select('dd_virtual_display_rotation', [
+    option('-1', 'ui.settings.options.virtual_scale.preserve'),
+    ...[0, 90, 180, 270].map((angle) =>
+      option(String(angle), 'ui.settings.fields.dd_virtual_display_rotation.degrees'),
+    ),
+  ], {
+    platform: 'windows',
+    labelKey: 'ui.settings.fields.dd_virtual_display_rotation.label',
+    descriptionKey: 'ui.settings.fields.dd_virtual_display_rotation.description',
+    visibleWhen: { key: 'virtual_display_mode', notEquals: 'disabled' },
+  }),
   select('dd_virtual_display_scale', virtualScaleOptions, {
     labelKey: 'ui.settings.fields.dd_virtual_display_scale.label',
     descriptionKey: 'ui.settings.fields.dd_virtual_display_scale.description',
@@ -1140,6 +1151,7 @@ export const settingsDefaults: Record<string, unknown> = {
   remote_monitor_disconnect_on_client_disconnect: false,
   remote_monitor_terminate_on_first_request: false,
   remote_monitor_confirm_app_replacement: true,
+  dd_virtual_display_rotation: -1,
   dd_virtual_display_scale: 0,
   frame_limiter_enable: false,
   frame_limiter_provider: 'auto',

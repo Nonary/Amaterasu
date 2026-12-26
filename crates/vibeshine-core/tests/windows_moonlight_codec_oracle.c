@@ -20,6 +20,9 @@ static bool expect_stop;
 static bool remote_input;
 static bool vibeshine_input;
 static atomic_bool graceful_stop;
+#ifdef VIBESHINE_TEST_SESSION_PADS
+#include "windows_session_pad_oracle.h"
+#endif
 
 static void log_message(const char *format, ...) {
     va_list args;
@@ -38,6 +41,9 @@ static int setup(int format, int width, int height, int fps, void *context, int 
 }
 
 static int submit_frame(PDECODE_UNIT frame) {
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    if (!decode(frame)) atomic_store(&failed, true);
+#endif
     if (atomic_load(&pictures) == 0) {
         fprintf(stderr, "Moonlight first picture number=%d type=%d bytes=%d hdr=%d colorspace=%u\n",
                 frame->frameNumber, frame->frameType, frame->fullLength,
@@ -170,6 +176,10 @@ int main(int argc, char **argv) {
     config.remoteInputAesIv[3] = 7;
     CONNECTION_LISTENER_CALLBACKS listener;
     LiInitializeConnectionCallbacks(&listener);
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    console = !strcmp(argv[3], "82");
+    listener.rumble = rumble;
+#endif
     listener.logMessage = log_message;
     listener.connectionTerminated = disconnected;
     DECODER_RENDERER_CALLBACKS video;
@@ -197,6 +207,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef _WIN32
         if (check_input && !desktop_input()) atomic_store(&failed, true);
+#ifdef VIBESHINE_TEST_SESSION_PADS
+        exercise_pads(argv[3]);
+#endif
 #endif
         if (expect_stop) {
             for (unsigned tick = 0; tick < 600 && !atomic_load(&graceful_stop) &&
@@ -209,6 +222,9 @@ int main(int argc, char **argv) {
         }
         LiStopConnection();
     }
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    avcodec_free_context(&ctx);
+#endif
     unsigned count = atomic_load(&pictures);
     fprintf(stderr, "Moonlight received %u video pictures\n", count);
     /* Legacy Apollo only sends the handshake. Vibeshine v2 keeps sending video. */

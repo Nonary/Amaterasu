@@ -55,6 +55,15 @@ impl Database {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        Self::initialize(db)
+    }
+
+    /// Session-local records without a persistent database or filesystem path.
+    pub fn in_memory() -> Result<Self, Error> {
+        Self::initialize(Connection::open_in_memory()?)
+    }
+
+    fn initialize(db: Connection) -> Result<Self, Error> {
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
             "PRAGMA synchronous=FULL;

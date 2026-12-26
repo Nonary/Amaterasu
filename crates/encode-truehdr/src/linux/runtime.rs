@@ -43,6 +43,22 @@ pub(crate) struct Image {
     buffer_bytes: u64,
 }
 
+impl Image {
+    fn matches_shared(&self, pixels: *mut c_void, pitch: c_int, format: (u32, u32)) -> bool {
+        self.pixels == pixels
+            && self.pitch == pitch
+            && (self.pixel_format as u32, self.component_type as u32) == format
+            && self.pixel_bytes == 4
+            && self.planar == 0
+            && self.gpu_mem == 1
+            && self.delete_ptr.is_null()
+            && self.delete_proc.is_null()
+    }
+}
+
+type InitImage =
+    unsafe extern "C" fn(*mut Image, u32, u32, c_int, *mut c_void, u32, u32, u32, u32) -> c_int;
+
 pub(super) struct Runtime {
     pub(super) create: unsafe extern "C" fn(*const c_char, *mut Handle) -> c_int,
     pub(super) destroy: unsafe extern "C" fn(Handle),
@@ -53,6 +69,7 @@ pub(super) struct Runtime {
     pub(super) destroy_stream: unsafe extern "C" fn(Handle) -> c_int,
     pub(super) load: unsafe extern "C" fn(Handle) -> c_int,
     pub(super) run: unsafe extern "C" fn(Handle, c_int) -> c_int,
+    init: Option<InitImage>,
     alloc: unsafe extern "C" fn(*mut Image, u32, u32, u32, u32, u32, u32, u32) -> c_int,
     pub(super) dealloc: unsafe extern "C" fn(*mut Image),
     _libraries: Vec<Library>,
@@ -116,25 +133,48 @@ impl Runtime {
             destroy_stream: symbol(vfx, b"NvVFX_CudaStreamDestroy\0")?,
             load: symbol(vfx, b"NvVFX_Load\0")?,
             run: symbol(vfx, b"NvVFX_Run\0")?,
+            init: symbol(cv, b"NvCVImage_Init\0").ok(),
             alloc: symbol(cv, b"NvCVImage_Alloc\0")?,
             dealloc: symbol(cv, b"NvCVImage_Dealloc\0")?,
             _libraries: loaded,
         })
     }
 
-    pub(super) fn allocate(
+    pub(super) fn prepare_image(
         &self,
         image: &mut Image,
         width: u32,
         height: u32,
         pq: bool,
+        shared: Option<u64>,
     ) -> Result<(), &'static str> {
         let format = if pq { (13, 11) } else { (6, 1) }; // RGB10A2 or RGBA8
-        // SAFETY: fields match the NvCVImage ABI and a CUDA context is current.
-        check(
-            unsafe { (self.alloc)(image, width, height, format.0, format.1, 0, 1, 1) },
-            "The NVIDIA TrueHDR runtime could not allocate GPU images",
-        )?;
+        if let Some(address) = shared {
+            let init = self
+                .init
+                .ok_or("The NVIDIA runtime lacks external image views")?;
+            let pitch = (width * 4) as c_int;
+            let pixels = address as *mut c_void;
+            // SAFETY: NvCVImage_Init describes the caller's packed CUDA allocation;
+            // unlike Alloc it neither allocates nor takes ownership of pixels.
+            check(
+                unsafe {
+                    init(
+                        image, width, height, pitch, pixels, format.0, format.1, 0, 1,
+                    )
+                },
+                "The NVIDIA runtime could not wrap the shared RTX HDR image",
+            )?;
+            if !image.matches_shared(pixels, pitch, format) {
+                return Err("The NVIDIA runtime changed the shared RTX HDR image layout");
+            }
+        } else {
+            // SAFETY: fields match the NvCVImage ABI and a CUDA context is current.
+            check(
+                unsafe { (self.alloc)(image, width, height, format.0, format.1, 0, 1, 1) },
+                "The NVIDIA TrueHDR runtime could not allocate GPU images",
+            )?;
+        }
         if image.width != width
             || image.height != height
             || image.pixels.is_null()
@@ -157,6 +197,29 @@ fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::Image;
+
+    #[test]
+    fn shared_view_requires_the_original_pointer_packed_pitch_and_no_deleter() {
+        let pixels = std::ptr::dangling_mut();
+        let mut view = Image {
+            pixels,
+            pitch: 512,
+            pixel_format: 6,
+            component_type: 1,
+            pixel_bytes: 4,
+            gpu_mem: 1,
+            ..Image::default()
+        };
+        assert!(view.matches_shared(pixels, 512, (6, 1)));
+        assert!(!view.matches_shared(pixels, 512, (13, 11)));
+        assert!(!view.matches_shared(pixels, 508, (6, 1)));
+        assert!(!view.matches_shared(std::ptr::null_mut(), 512, (6, 1)));
+        view.delete_ptr = pixels;
+        assert!(!view.matches_shared(pixels, 512, (6, 1)));
+        view.delete_ptr = std::ptr::null_mut();
+        view.delete_proc = pixels;
+        assert!(!view.matches_shared(pixels, 512, (6, 1)));
+    }
 
     #[test]
     fn nv_cv_image_c_abi() {

@@ -62,13 +62,21 @@ impl Mode {
             height: parts.next()?.parse().ok()?,
             fps: parts.next()?.parse().ok()?,
         };
-        (parts.next().is_none()
-            && (320..=3840).contains(&mode.width)
-            && (240..=2160).contains(&mode.height)
-            && mode.width.is_multiple_of(2)
-            && mode.height.is_multiple_of(2)
-            && (15..=120).contains(&mode.fps))
-        .then_some(mode)
+        (parts.next().is_none() && mode.representable()).then_some(mode)
+    }
+
+    // Core needs nonzero dimensions, a representable packed frame and a
+    // millihertz clock. Alignment and supported modes belong to providers.
+    pub(super) fn representable(self) -> bool {
+        self.width != 0
+            && self.height != 0
+            && self
+                .width
+                .checked_mul(self.height)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .is_some()
+            && self.fps != 0
+            && self.fps.checked_mul(1000).is_some()
     }
 }
 
@@ -76,7 +84,7 @@ impl Mode {
 pub(super) struct Config {
     pub mode: Mode,
     /// Exact fractional pacing for the encoder. Layout and profile checks
-    /// still use the host's bounded launch mode.
+    /// still use the negotiated launch mode.
     pub encoding_millihz: Option<u32>,
     pub bitrate_bps: u64,
     pub packet_size: usize,
@@ -245,11 +253,7 @@ struct Timing {
 }
 
 impl Timing {
-    fn select(
-        rules: &[vibeshine_sdk::client::RateRule],
-        maximum: u32,
-        logger: &Logger,
-    ) -> Option<Self> {
+    fn select(rules: &[vibeshine_sdk::client::RateRule], maximum: u32) -> Option<Self> {
         use vibeshine_sdk::client::EncodingRate;
         let fractional = maximum > 4000;
         let announced = if fractional { maximum } else { maximum * 1000 };
@@ -257,23 +261,17 @@ impl Timing {
             (!r.fractional_only || fractional)
                 && (r.minimum_millihz..=r.maximum_millihz).contains(&announced)
         })?;
-        let encoding_millihz =
-            match rule.encoding {
-                EncodingRate::Fixed(rate) => rate,
-                EncodingRate::Announced => announced,
-                EncodingRate::PreferAnnounced { otherwise } => {
-                    if (15_000..=120_000).contains(&announced) {
-                        return Some(Self {
-                            encoding_millihz: announced,
-                            multiplier: 1,
-                        });
-                    }
-                    let _=logger.log_warning("Requested decoder rate exceeds the encoding profile",
-                    "The announced cadence is outside the supported encoding range",
-                    "The encoder keeps its verified display cadence and adjusted bitrate budget");
-                    otherwise
-                }
-            };
+        let encoding_millihz = match rule.encoding {
+            EncodingRate::Fixed(rate) => rate,
+            EncodingRate::Announced => announced,
+            EncodingRate::PreferAnnounced { .. } => {
+                // Encoding at the decoder rate needs no Warp budget adjustment.
+                return Some(Self {
+                    encoding_millihz: announced,
+                    multiplier: 1,
+                });
+            }
+        };
         Some(Self {
             encoding_millihz,
             multiplier: rule.budget_multiplier,
@@ -609,7 +607,7 @@ impl Negotiator {
         let get = |name| number(name)?.ok_or_else(invalid);
         let optional = |name, default| number(name).map(|value| value.unwrap_or(default));
         let max_fps = get("x-nv-video[0].maxFPS")?;
-        let timing = Timing::select(&self.rates, max_fps, logger);
+        let timing = Timing::select(&self.rates, max_fps);
         let encoding_millihz = timing.map(|t| t.encoding_millihz);
         let mode = Mode {
             width: get("x-nv-video[0].clientViewportWd")?,
@@ -1317,6 +1315,58 @@ mod tests {
     }
 
     #[test]
+    fn launch_and_announce_defer_mode_support_to_media_providers() {
+        let logger = Logger::stderr("mode-negotiation");
+        for value in [
+            "5120x1440x240",
+            "2880x2560x144",
+            "255x177x10",
+            "7680x4320x60",
+        ] {
+            let mode = Mode::parse(value).unwrap();
+            let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+            let (sessions, _) = super::super::tests::sessions_fixture();
+            super::super::tests::reserve_desktop_with(&sessions, &pairing, &[("mode", value)])
+                .unwrap_or_else(|_| panic!("launch refused for {value}"))
+                .sent();
+            let mut slot = sessions.lock();
+            let n = &mut slot.as_mut().unwrap().negotiation;
+            assert_eq!(n.launch_mode, mode);
+            let sdp = SDP
+                .replace("Wd:1280", &format!("Wd:{}", mode.width))
+                .replace("Ht:720", &format!("Ht:{}", mode.height))
+                .replace("maxFPS:60", &format!("maxFPS:{}", mode.fps));
+            assert!(n.announce(SDP.as_bytes(), &logger).is_err());
+            assert_eq!(n.announce(sdp.as_bytes(), &logger).unwrap().mode, mode);
+            let pacing = vibeshine_apollo::Pacing {
+                launch_millihz: mode.fps * 1000,
+                active: false,
+                limit_framerate: true,
+            };
+            n.set_rates(pacing.rules());
+            let rate = mode.fps * 1000 - 120;
+            let fractional =
+                sdp.replace(&format!("maxFPS:{}", mode.fps), &format!("maxFPS:{rate}"));
+            assert_eq!(
+                n.announce(fractional.as_bytes(), &logger)
+                    .unwrap()
+                    .encoding_millihz,
+                Some(rate)
+            );
+        }
+        for value in [
+            "0x720x60",
+            "1280x0x60",
+            "1280x720x0",
+            "1280x720x60x1",
+            "4294967295x720x60",
+            "1280x720x4294967295",
+        ] {
+            assert!(Mode::parse(value).is_none());
+        }
+    }
+
+    #[test]
     fn apollo_warp_restores_the_wire_budget_and_keeps_host_limits() {
         let mut n = negotiator(0);
         let logger = Logger::stderr("apollo-warp");
@@ -1359,11 +1409,9 @@ mod tests {
         assert_eq!(cfg.encoding_fps(), 120);
         assert_eq!(cfg.bitrate_bps, 4_148_000);
         assert_eq!(request(&n, 119880, budget).encoding_millihz, Some(119880));
-        // The host can still deliver the launch rate if the decoder
-        // advertises a Warp rate beyond the host's maximum encode cadence.
         let cfg = request(&n, 240, budget);
-        assert_eq!(cfg.encoding_fps(), 60);
-        assert_eq!(cfg.bitrate_bps, 18_508_000);
+        assert_eq!(cfg.encoding_fps(), 240);
+        assert_eq!(cfg.bitrate_bps, 4_148_000);
         n.set_audio_enabled(false);
         assert_eq!(request(&n, 59, budget).bitrate_bps, 4_320_000);
     }

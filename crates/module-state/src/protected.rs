@@ -27,6 +27,19 @@ fn vault(path: &Path, owner: &str) -> Result<Arc<dyn ProtectedStateStore>, Error
     )))
 }
 
+/// The trusted distribution grants each built-in its own vault.
+#[cfg(windows)]
+pub fn builtin_store(module: &str) -> Result<Arc<dyn ProtectedStateStore>, Error> {
+    if !(1..=64).contains(&module.len())
+        || !module
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    {
+        return Err("Invalid built-in protected state namespace".into());
+    }
+    windows::open(&format!("plugin:{module}"))
+}
+
 pub fn core_store() -> Result<Arc<dyn ProtectedStateStore>, Error> {
     #[cfg(target_os = "linux")]
     {

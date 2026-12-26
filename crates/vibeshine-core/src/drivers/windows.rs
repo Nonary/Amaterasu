@@ -34,10 +34,11 @@ pub(crate) fn display_ready() -> bool {
 
 fn display_status(probe: Option<Result<(), Failure>>) -> (State, String) {
     match probe {
+        Some(Ok(())) if virtual_display::in_remote_session()==Ok(true) => (State::Ready, "The Sunshine Remote Display Driver and display service verified the sole monitor in this Windows session. HDR still requires active presentation and FP16 capture.".into()),
         Some(Ok(())) => (State::Ready, "The Sunshine display driver answered the version and state queries. Temporary displays still require lease permission at launch.".into()),
         Some(Err(error)) => {
             let state = match error {
-                Failure::Unavailable => State::Missing,
+                Failure::Unavailable | Failure::RemoteUnavailable => State::Missing,
                 Failure::Protocol => State::Unsupported,
                 _ => State::Unavailable,
             };
@@ -71,7 +72,11 @@ pub(super) fn inspect(id: String, entry: Entry) -> Status {
                 "Sunshine Virtual Display",
                 state,
                 detail,
-                "Check the signed Sunshine virtual display driver and protocol 3.7 support. Run the host in the presenting user session.",
+                if virtual_display::in_remote_session() == Ok(true) {
+                    "Use a session provisioned with SUNSHINE_REMOTE_IDDCX protocol 3.10+ and the matching AmaterasuDisplay service. Standard RDP uses its own display driver."
+                } else {
+                    "Check the Sunshine driver (protocol 3.7+) and the AmaterasuDisplay service. Run Install-DisplayService.ps1 as administrator, then start the host elevated in the presenting session."
+                },
             )
         }
         _ => unreachable!("only the two built-in Windows probes are registered"),

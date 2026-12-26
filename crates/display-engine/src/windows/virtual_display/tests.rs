@@ -25,6 +25,7 @@ struct Fixture {
     hdr_available: bool,
     isolation: Result<bool, Failure>,
     lost_after_move: bool,
+    renewal_failure: Arc<Mutex<Option<Failure>>>,
     pending_cleanup: Arc<Mutex<Option<Receiver<()>>>>,
 }
 
@@ -47,6 +48,7 @@ impl Fixture {
             hdr_available: true,
             isolation: Ok(true),
             lost_after_move: false,
+            renewal_failure: Arc::default(),
             pending_cleanup: Arc::default(),
         }
     }
@@ -129,6 +131,13 @@ impl Backend for Fixture {
             return Err(Failure::Lease);
         }
         Ok(())
+    }
+
+    fn renew(&self, lease: &Self::Lease, output: &Published) -> Result<(), Failure> {
+        if let Some(cause) = self.renewal_failure.lock().unwrap().take() {
+            return Err(cause);
+        }
+        self.confirm(lease, output)
     }
 
     fn isolate(
@@ -217,6 +226,48 @@ fn independent_monitors_fence_each_identity_and_exclusive_layout_until_release()
     assert!(second.is_live());
     drop(second);
     drop(monitor(0).unwrap());
+}
+
+#[test]
+fn retention_allows_layout_settling_only_on_the_original_monitor() {
+    let original = Fixture::new(Scenario::None).current;
+    let mut next = original.clone();
+    next.desktop.left -= 100;
+    next.desktop.top += 5;
+    next.desktop.mode.refresh_millihz -= 120;
+    assert!(original.same_capture_target(&next));
+    for change in 0..5 {
+        let mut replaced = next.clone();
+        match change {
+            0 => replaced.monitor_interface.push('X'),
+            1 => replaced.desktop.device_name.push('3'),
+            2 => replaced.desktop.mode.width += 1,
+            3 => replaced.desktop.mode.height += 1,
+            _ => replaced.desktop.mode.refresh_millihz /= 2,
+        }
+        assert!(!original.same_capture_target(&replaced));
+    }
+}
+
+#[test]
+fn transient_snapshot_rechecks_the_lease_before_reopening() {
+    let fixture = Fixture::new(Scenario::None);
+    let (logger, events) = diagnostics();
+    let session = fixture.prepare(Selection::Create, false, logger).result.unwrap();
+    *fixture.renewal_failure.lock().unwrap() = Some(Failure::Source);
+    let limit = Instant::now() + RENEW + Duration::from_secs(2);
+    while session.is_live() {
+        assert!(Instant::now() < limit);
+        thread::sleep(Duration::from_millis(10));
+    }
+    while !session.is_live() {
+        assert!(Instant::now() < limit);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(events.try_recv().is_ok());
+    assert_eq!(fixture.actions(), ["allocate", "create", "confirm", "confirm"]);
+    drop(session);
+    assert_eq!(fixture.actions().last(), Some(&"release"));
 }
 
 #[test]
@@ -369,7 +420,7 @@ fn owned_hdr_failure_retains_the_display_and_records_sdr_fallback() {
     drop(session);
     assert_eq!(
         fixture.actions(),
-        ["allocate", "create", "confirm", "hdr", "release"]
+        ["allocate", "create", "confirm", "hdr", "confirm", "release"]
     );
 
     fixture.hdr_available = true;

@@ -301,3 +301,29 @@ fn configured_rtss_installation_failure_is_soft_at_the_native_entry() {
     assert_eq!(warnings[1].action, FailureAction::FailOperation);
     assert_eq!(warnings[1].outcome, CONTINUE);
 }
+
+#[test]
+fn application_ceiling_follows_the_existing_rate_policy() {
+    let mut settings = Settings::default();
+    let context = AutomaticPolicy {
+        stream_rate: rate(119.88),
+        ..Default::default()
+    };
+    assert_eq!(
+        WindowsPolicy::read(&settings, None)
+            .unwrap()
+            .resolve_rate(context),
+        rate(119.88)
+    );
+    let overrides = serde_json::json!({"frame_limiter_fps_limit":59.94});
+    assert_eq!(
+        WindowsPolicy::read(&settings, overrides.as_object())
+            .unwrap()
+            .resolve_rate(context),
+        rate(59.94)
+    );
+    settings
+        .options
+        .insert("frame_limiter_provider".into(), "none".into());
+    assert!(WindowsPolicy::read(&settings, None).is_none());
+}

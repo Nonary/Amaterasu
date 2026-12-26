@@ -750,6 +750,34 @@ fn tcp_service_requires_a_separate_bind_and_peer_grant() {
 }
 
 #[test]
+fn lan_grants_do_not_inherit_loopback_or_grant_other_ports() {
+    use vibeshine_sdk::network::TcpServiceNetwork;
+    let (host, audit) = harness();
+    let bind = SocketAddr::from((LOOPBACK, 0));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_lan(bind, |_| Some(Ipv4Addr::new(255, 255, 255, 0)), None);
+    grants.allow_rtsp_lan(bind, |_| Some(Ipv4Addr::new(255, 255, 255, 0)));
+    let network = host.plugin_network("local-pairing", grants);
+    let purpose = Purpose::new("LAN admission test").unwrap();
+    denied(
+        network.listen_tcp(SocketAddr::from((LOOPBACK, 1)), &purpose),
+        ReasonCode::AuthorizationDenied,
+    );
+    let server = network.listen_tcp(bind, &purpose).unwrap();
+    let mut wire = TcpStream::connect(server.local_addr()).unwrap();
+    wire.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+    let id = denied(server.accept(), ReasonCode::AuthorizationDenied);
+    assert_eq!(event(&audit, id).decision, Decision::Reject);
+    assert_eq!(wire.read(&mut [0]).unwrap(), 0);
+    let rtsp = network.serve_rtsp(bind, &purpose).unwrap();
+    let mut wire = TcpStream::connect(rtsp.local_addr()).unwrap();
+    wire.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+    let id = denied(rtsp.try_accept(), ReasonCode::AuthorizationDenied);
+    assert_eq!(event(&audit, id).decision, Decision::Reject);
+    assert_eq!(wire.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn polling_tcp_idle_is_silent_and_peer_denial_keeps_its_audit_receipt() {
     use vibeshine_sdk::network::TcpServiceNetwork;
     let (host, audit) = harness();
@@ -771,4 +799,42 @@ fn polling_tcp_idle_is_silent_and_peer_denial_keeps_its_audit_receipt() {
     assert_eq!(event(&audit, id).decision, Decision::Reject);
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     assert!(server.try_accept().unwrap().is_none());
+}
+
+#[test]
+fn persistent_tcp_rechecks_peer_grant_and_bounds_each_idle_read() {
+    let (host, audit) = harness();
+    let bind = SocketAddr::from((LOOPBACK, 0));
+    let purpose = Purpose::new("Import local USB device").unwrap();
+    let mut grants = PluginNetworkGrants::default();
+    denied(
+        host.plugin_network("device", PluginNetworkGrants::default())
+            .listen_persistent_tcp(bind, &purpose),
+        ReasonCode::AuthorizationDenied,
+    );
+    grants.allow_tcp_listen(bind, []);
+    let listener = host
+        .plugin_network("device", grants)
+        .listen_persistent_tcp(bind, &purpose)
+        .unwrap();
+    let _client = TcpStream::connect(listener.local_addr()).unwrap();
+    let id = denied(listener.accept(), ReasonCode::AuthorizationDenied);
+    assert_eq!(event(&audit, id).decision, Decision::Reject);
+
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [LOOPBACK.into()]);
+    let listener = host
+        .plugin_network("device", grants)
+        .listen_persistent_tcp(bind, &purpose)
+        .unwrap();
+    let mut client = TcpStream::connect(listener.local_addr()).unwrap();
+    let (_, mut server) = listener.accept().unwrap();
+    let mut data = [0];
+    assert!(matches!(
+        server.read(&mut data).unwrap_err().kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock
+    ));
+    client.write_all(&[42]).unwrap();
+    server.read_exact(&mut data).unwrap();
+    assert_eq!(data, [42]);
 }

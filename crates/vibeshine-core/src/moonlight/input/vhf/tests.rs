@@ -19,7 +19,14 @@ struct Device {
     feedback: Cell<bool>,
 }
 
-impl protocol::Port for Rc<Device> {
+struct Shared(Rc<Device>);
+impl protocol::Port for Shared {
+    fn exchange(&self, op: u32, data: &[u8], reply: &mut [u8]) -> io::Result<usize> {
+        self.0.exchange(op, data, reply)
+    }
+}
+
+impl protocol::Port for Device {
     fn exchange(&self, function: u32, request: &[u8], reply: &mut [u8]) -> io::Result<usize> {
         let size = match function {
             0x800 => 8,
@@ -100,7 +107,7 @@ fn route(
     let mut feedback = FeedbackHooks::default();
     let mode = Preference::resolve(mode, None, None, scope.context().logger());
     let pads = Pads::new(mode, scope.context().logger().clone(), move || {
-        Driver::query(Box::new(device.clone()))
+        Driver::query(Box::new(Shared(device.clone())))
     });
     bind(
         &scope.context(),
@@ -356,7 +363,7 @@ fn apollo_vhf_keeps_busy_slots_intact_and_cleans_up_an_ambiguous_create() {
 #[test]
 fn vhf_query_lists_usable_profiles_without_creating_devices() {
     let device = Rc::new(Device::default());
-    let driver = Driver::query(Box::new(device.clone())).unwrap();
+    let driver = Driver::query(Box::new(Shared(device.clone()))).unwrap();
     let description = driver.description();
     for name in [
         "Xbox One",
@@ -475,7 +482,7 @@ fn driver_retry_preserves_the_access_error_and_recovers_on_the_next_open() {
         if denied.replace(false) {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        Driver::query(Box::new(Rc::new(Device::default())))
+        Driver::query(Box::new(Device::default()))
     });
     for _ in 0..2 {
         assert_eq!(

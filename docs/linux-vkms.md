@@ -88,7 +88,10 @@ fence while the copy is in flight. Consumers must wait for successful fence
 completion before reading pixels. If the worker cannot duplicate the
 descriptors for early delivery, it waits for completion before delivery.
 The broker retains the source guard until EGL confirms completion, even on
-disconnect. It preserves the source timing, color and gamma metadata. After
+disconnect. Once EGL confirms a successful copy, the broker releases the scanout
+lease before destroying the completed copy's EGL and GBM objects. This lets the
+next display commit proceed even if the driver blocks during cleanup.
+The broker preserves the source timing, color and gamma metadata. After
 completion, the worker can prepare one fresh destination while waiting
 for the next frame. A size or format change discards that unused destination.
 If preparation fails, the next copy allocates on demand. Buffers sent to the
@@ -171,6 +174,14 @@ connector. Core still requires an independently captured
 and encoded frame before acknowledging PLAY. A rejected or cancelled launch
 and a normal stop close the same broker connection. The helper releases its
 own lease on EOF, including when Core exits before receiving the claim reply.
+
+Core includes the width, height and refresh in millihertz in the connector
+claim. The helper publishes the requested mode before connecting the output
+so KWin sees it on the first hotplug. A helper that explicitly rejects the
+request syntax or mode before acquisition can accept a plain claim on a new
+connection. An uncertain reply never triggers a second claim. If publication
+fails on an owned connector, Core verifies the advertised modes and reports
+the fallback.
 
 A pre-existing connected output is left to its current owner. The plugin reports
 the fallback and Core attempts capture under the ordinary capture grant. A
@@ -423,6 +434,7 @@ unchanged. It also checks closure of an unused destination on shutdown.
 stage=$(mktemp -d)
 cc -O2 -Wall -Wextra crates/virtual-screen/tests/snapshot_target.c \
   $(pkg-config --cflags --libs gbm egl glesv2 libdrm) -o "$stage/snapshot-target"
+"$stage/snapshot-target" --retirement-only  # Mocked EGL completion, no GPU required
 "$stage/snapshot-target" /dev/dri/renderD128
 ```
 

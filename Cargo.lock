@@ -1320,7 +1320,9 @@ dependencies = [
  "vibeshine-display-engine",
  "vibeshine-encode",
  "vibeshine-encode-pyrowave",
+ "vibeshine-gamepad-reports",
  "vibeshine-module-state",
+ "vibeshine-multiuser",
  "vibeshine-network-reporting",
  "vibeshine-priority",
  "vibeshine-remote-sessions",
@@ -1352,6 +1354,7 @@ dependencies = [
  "serde_json",
  "vibeshine-sdk",
  "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1393,6 +1396,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibeshine-gamepad-reports"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-sdk",
+]
+
+[[package]]
 name = "vibeshine-host"
 version = "0.1.0"
 dependencies = [
@@ -1403,6 +1413,7 @@ dependencies = [
  "vibeshine-core",
  "vibeshine-desktop-clipboard",
  "vibeshine-module-state",
+ "vibeshine-multiuser",
  "vibeshine-network-reporting",
  "vibeshine-priority",
  "vibeshine-remote-sessions",
@@ -1427,6 +1438,18 @@ dependencies = [
  "vibeshine-display-engine",
  "vibeshine-sdk",
  "vibeshine-worker-windows",
+]
+
+[[package]]
+name = "vibeshine-multiuser"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "vibeshine",
+ "vibeshine-gamepad-reports",
+ "vibeshine-sdk",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

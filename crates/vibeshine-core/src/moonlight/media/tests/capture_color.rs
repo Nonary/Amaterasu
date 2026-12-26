@@ -168,14 +168,12 @@ fn live_pyrowave_hdr_launch_qualifies_real_output() {
         settings.save(id, revision, values).unwrap();
     }
     let adapter = std::env::var("VIBESHINE_TEST_PYROWAVE_ADAPTER").unwrap();
-    pairing
-        .config
-        .save(
-            &json!({"pyrowave":true,"adapter_name":adapter,"dd_hdr_option":"auto"}),
-            false,
-            None,
-        )
-        .unwrap();
+    let downscale = std::env::var("VIBESHINE_TEST_DOWNSCALE").as_deref() == Ok("1");
+    let mut options = json!({"pyrowave":true,"adapter_name":adapter,"dd_hdr_option":"auto"});
+    if downscale {
+        options["dd_mode_remapping"] = json!({"mixed":[{"requested_resolution":"2560x1440","requested_fps":"","final_resolution":"3840x2160"}]});
+    }
+    pairing.config.save(&options, false, None).unwrap();
     let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(64).unwrap()));
     let host = NetworkHost::new(audit, Arc::new(StderrEmergencyLog));
     let stop = AtomicBool::new(false);
@@ -222,6 +220,12 @@ fn live_pyrowave_hdr_launch_qualifies_real_output() {
         config.mode.width = 3840;
         config.mode.height = 2160;
     }
+    if downscale {
+        config.mode.width = 2560;
+        config.mode.height = 1440;
+        config.mode.fps = 157;
+        config.hdr_requested = rtx;
+    }
     let require_hdr = std::env::var("VIBESHINE_TEST_REQUIRE_HDR").as_deref() == Ok("1");
     let mut color_retry = CaptureColorRetry::default();
     assert!(
@@ -255,6 +259,35 @@ fn live_pyrowave_hdr_launch_qualifies_real_output() {
                         prepared.effective_hdr,
                         color_retry.sdr_source.is_some()
                     );
+                    if downscale {
+                        let mode = prepared.desktop.as_ref().unwrap().display.render;
+                        assert_eq!(
+                            (mode.width, mode.height, mode.refresh_millihz),
+                            (3840, 2160, 157000)
+                        );
+                        let data = std::process::Command::new("kscreen-doctor")
+                            .arg("-j")
+                            .output()
+                            .unwrap();
+                        let json: serde_json::Value = serde_json::from_slice(&data.stdout).unwrap();
+                        let out = json["outputs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|o| o["name"] == format!("Virtual-{connector}"))
+                            .unwrap();
+                        let mode = out["modes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|m| m["id"] == out["currentModeId"])
+                            .unwrap();
+                        eprintln!("compositor {mode}");
+                        assert_eq!(mode["size"]["width"], 3840);
+                        assert_eq!(mode["size"]["height"], 2160);
+                        assert!((mode["refreshRate"].as_f64().unwrap() - 157.).abs() < 0.05);
+                        eprintln!("Qualified 3840x2160 at 157 Hz for 2560x1440 PyroWave");
+                    }
                     if let Some(settings) = config.rtx_hdr {
                         let expected = HdrState::enabled(settings.mastering_metadata());
                         assert!(!prepared.effective_hdr, "expected SDR capture");
@@ -367,4 +400,32 @@ fn exercise_rtx_transitions(ctx: &Context<'_>, prepared: &mut Prepared, mut conf
         );
         eprintln!("qualified PyroWave picture with TrueHDR={enabled}");
     }
+}
+
+#[test]
+fn pyrowave_resolution_override_matches_wire_mode() {
+    let wire = vibeshine_display_engine::Mode {
+        width: 2560,
+        height: 1440,
+        refresh_millihz: 157000,
+    };
+    let rules = serde_json::json!([
+        {"requested_resolution":"2560x1440","requested_fps":"120","final_resolution":"3200x1800"},
+        {"requested_resolution":"2560x1440","requested_fps":"","final_resolution":"3840x2160"}
+    ]);
+    assert_eq!(pyrowave_render_size(&rules, wire), Some((3840, 2160)));
+    assert_eq!(
+        pyrowave_render_size(
+            &rules,
+            vibeshine_display_engine::Mode {
+                width: 1920,
+                ..wire
+            }
+        ),
+        None
+    );
+    use vibeshine_encode_pyrowave::PyroWaveProvider as Provider;
+    assert!(Provider::supports_dmabuf_size((3840, 2160), (2560, 1440)));
+    assert!(!Provider::supports_dmabuf_size((3840, 2160), (2560, 1600)));
+    assert!(!Provider::supports_dmabuf_size((1920, 1080), (2560, 1440)));
 }

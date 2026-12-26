@@ -11,7 +11,11 @@ mod graphics_capture;
 #[path = "windows/tests.rs"]
 mod tests;
 
+#[path = "windows/remote_check.rs"]
+mod remote_check;
 pub use desktop_duplication::WindowsHdr;
+pub use remote_check::{check_remote_hdr, check_remote_seat};
+pub(crate) use remote_check::{prepare_remote_output, verify_remote_output};
 use std::{fmt, sync::OnceLock};
 use vibeshine_sdk::{
     encoder::{ColorInfo, ColorRange, ColorSpace, EncoderFrame, FrameKind},

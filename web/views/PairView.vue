@@ -19,10 +19,12 @@ interface PairResponse {
 
 const requests = ref<{ ticket: number; peer: string }[]>([]);
 const ticket = ref<number>();
+const certificate = ref('');
 let interval: number;
 async function refreshTickets() {
   try {
-    const data = await apiGet<{requests: typeof requests.value}>('/api/pairing/pending');
+    const data = await apiGet<{ requests: typeof requests.value; certificate_sha256?: string }>('/api/pairing/pending');
+    certificate.value = data.certificate_sha256 ?? '';
     requests.value = data.requests;
     if (!requests.value.some(r => r.ticket === ticket.value))
       ticket.value = requests.value.length === 1 ? requests.value[0].ticket : undefined;
@@ -190,6 +192,12 @@ function resetForm(): void {
             </div>
           </li>
         </ol>
+        <details v-if="certificate">
+          <summary>Verify phone pairing</summary>
+          <p>Before signing in on your phone, check that the host certificate has this SHA-256
+            fingerprint. If you cannot verify it, enter the PIN here instead.</p>
+          <code style="overflow-wrap: anywhere">{{ certificate }}</code>
+        </details>
       </section>
 
       <section class="pair-panel vs-surface" aria-labelledby="pair-form-title">

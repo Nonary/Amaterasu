@@ -18,6 +18,29 @@ pub(super) struct Target {
     pub(super) connector: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Binding {
+    pub source: LUID,
+    pub source_id: u32,
+    pub adapter: LUID,
+    pub id: u32,
+    pub rotation: u32,
+}
+
+impl Binding {
+    pub(super) fn same_path(self, other: Self) -> bool {
+        Self {
+            rotation: other.rotation,
+            ..self
+        } == other
+    }
+
+    pub(super) fn active_hdr(self) -> bool {
+        crate::windows::native::remote_color(self.adapter, self.id)
+            .is_some_and(|(_, active)| active)
+    }
+}
+
 impl Target {
     fn matches(self, path: &DISPLAYCONFIG_PATH_INFO) -> bool {
         path.targetInfo.adapterId == self.adapter && path.targetInfo.id == self.id
@@ -50,7 +73,7 @@ impl Topology {
         let Some(name) = target_name(path) else {
             return Ok(None);
         };
-        if !indirect(name.outputTechnology) {
+        if !sunshine_output(name.outputTechnology) {
             return Err(Failure::Source);
         }
         // CCD assigns its own connector instance number. Use the driver
@@ -61,6 +84,37 @@ impl Topology {
         Ok(self.publish(path, &name).map(|output| (output, product)))
     }
 
+    /// A RemoteDisplayEnum device presents exactly one sign-in path. Some
+    /// versions report OTHER, so require the actual adapter devnode and EDID
+    /// instead of loosening the console monitor technology check.
+    pub(super) fn remote(
+        &self,
+        instance: &str,
+        product: u16,
+    ) -> Result<(Published, Binding), Failure> {
+        let [path] = self.paths.as_slice() else {
+            return Err(Failure::Source);
+        };
+        if adapter_instance(path.targetInfo.adapterId).as_deref() != Some(instance) {
+            return Err(Failure::Source);
+        }
+        let name = target_name(path).ok_or(Failure::Source)?;
+        if edid_product(&name) != Some(product) {
+            return Err(Failure::Source);
+        }
+        let output = self.publish(path, &name).ok_or(Failure::Source)?;
+        Ok((
+            output,
+            Binding {
+                source: path.sourceInfo.adapterId,
+                source_id: path.sourceInfo.id,
+                adapter: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+                rotation: path.targetInfo.rotation.0 as u32,
+            },
+        ))
+    }
+
     pub(super) fn borrowed(
         &self,
         monitor_interface: &str,
@@ -69,11 +123,14 @@ impl Topology {
         let mut matches = self.paths.iter().filter_map(|path| {
             let name = target_name(path)?;
             let interface = read_string(&name.monitorDevicePath)?;
-            (interface.eq_ignore_ascii_case(monitor_interface) && indirect(name.outputTechnology))
-                .then_some((path, name))
+            (interface.eq_ignore_ascii_case(monitor_interface)
+                && sunshine_output(name.outputTechnology))
+            .then_some((path, name))
         });
         let (path, name) = matches.next().ok_or(Failure::Source)?;
-        if matches.next().is_some() || adapter_instance(path).as_deref() != Some(instance) {
+        if matches.next().is_some()
+            || adapter_instance(path.targetInfo.adapterId).as_deref() != Some(instance)
+        {
             return Err(Failure::Source);
         }
         let output = self.publish(path, &name).ok_or(Failure::Source)?;
@@ -179,6 +236,39 @@ impl Topology {
         })
     }
 
+    /// Windows can make the newly arrived target primary and translate the
+    /// entire desktop. Undo only that uniform translation, using the live
+    /// paths. Any other change to a peer still invalidates this operation.
+    pub(super) fn restore_origin(&self, baseline: &Self, target: Target) -> Option<Self> {
+        let owned = self.paths.iter().find(|p| target.matches(p))?;
+        let position = self.source_mode(owned)?.position;
+        if (position.x, position.y) != (0, 0)
+            || self.paths.iter().filter(|p| same_source(owned, p)).count() != 1
+            || self.paths.iter().filter(|p| target.matches(p)).count() != 1
+        {
+            return None;
+        }
+        let primary = baseline.paths.iter().find(|p| {
+            baseline
+                .source_mode(p)
+                .is_some_and(|m| (m.position.x, m.position.y) == (0, 0))
+        })?;
+        let shifted = self.paths.iter().find(|p| same_source(primary, p))?;
+        let offset = self.source_mode(shifted)?.position;
+        if (offset.x, offset.y) == (0, 0) {
+            return None;
+        }
+        let mut next = self.clone();
+        for path in &self.paths {
+            let mut source = self.source_mode(path)?;
+            source.position.x = source.position.x.checked_sub(offset.x)?;
+            source.position.y = source.position.y.checked_sub(offset.y)?;
+            next.modes.get_mut(Self::source_index(path))?.Anonymous =
+                DISPLAYCONFIG_MODE_INFO_0 { sourceMode: source };
+        }
+        next.preserves(baseline, target).then_some(next)
+    }
+
     pub(super) fn prepare_target(
         current: &Self,
         target: Target,
@@ -188,7 +278,7 @@ impl Topology {
         let Some(mut selected) = all.paths.iter().copied().find(|path| {
             target.matches(path)
                 && path.targetInfo.targetAvailable.as_bool()
-                && indirect(path.targetInfo.outputTechnology)
+                && sunshine_output(path.targetInfo.outputTechnology)
                 && current
                     .paths
                     .iter()
@@ -427,11 +517,11 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Topology, Failure> {
     Err(Failure::Topology)
 }
 
-fn adapter_instance(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+pub(super) fn adapter_instance(adapter: LUID) -> Option<String> {
     let mut name = DISPLAYCONFIG_ADAPTER_NAME {
         header: header(
             DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
-            path.targetInfo.adapterId,
+            adapter,
             0,
             size_of::<DISPLAYCONFIG_ADAPTER_NAME>(),
         ),
@@ -473,11 +563,15 @@ fn header(
     }
 }
 
-fn indirect(technology: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) -> bool {
+// Sunshine also publishes a DisplayPort sink for high-refresh HDR. This
+// check only filters sink types; both owned and borrowed paths separately
+// require the adapter PnP instance of the opened control device.
+fn sunshine_output(technology: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) -> bool {
     matches!(
         technology,
         DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED
             | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL
+            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL
     )
 }
 
@@ -549,6 +643,28 @@ mod tests {
                 connector: 0,
             },
         )
+    }
+
+    #[test]
+    fn arrival_can_only_undo_a_uniform_primary_shift() {
+        let (current, target) = fixture(&[(0, 0), (1280, 0), (3200, 0)]);
+        let (mut baseline, _) = fixture(&[(-1280, 0), (0, 0), (1920, 0)]);
+        baseline.paths.remove(0);
+        let repaired = current.restore_origin(&baseline, target).unwrap();
+        assert!(repaired.preserves(&baseline, target));
+        assert_eq!(
+            repaired.source_mode(&repaired.paths[0]).unwrap().position.x,
+            -1280
+        );
+        assert!(repaired.restore_origin(&baseline, target).is_none());
+        let (drift, _) = fixture(&[(0, 0), (1280, 0), (3200, 1)]);
+        assert!(drift.restore_origin(&baseline, target).is_none());
+        let mut changed = current.clone();
+        changed.paths[1].targetInfo.refreshRate.Numerator = 120;
+        assert!(changed.restore_origin(&baseline, target).is_none());
+        let mut clone = current.clone();
+        clone.paths[1].sourceInfo = clone.paths[0].sourceInfo;
+        assert!(clone.restore_origin(&baseline, target).is_none());
     }
 
     #[test]

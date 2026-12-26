@@ -43,8 +43,11 @@ pub(crate) struct PairingHandler {
     tls: Arc<ServerConfig>,
     http_port: u16,
     https_port: u16,
+    qr_port: Option<u16>,
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     pub(crate) sessions: Option<Arc<crate::moonlight::Sessions>>,
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    pub(crate) parallel: Option<Arc<crate::moonlight::Sessions>>,
     #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     bandwidth_quotas: Mutex<HashMap<[u8; 32], (Instant, u8)>>,
 }
@@ -377,8 +380,11 @@ impl PairingService {
                 tls,
                 http_port: http.local_addr().port(),
                 https_port: https.local_addr().port(),
+                qr_port: None,
                 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
                 sessions: None,
+                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                parallel: None,
                 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
                 bandwidth_quotas: Mutex::new(HashMap::new()),
             }),
@@ -413,6 +419,43 @@ impl PairingService {
             network,
             &handler.pairing,
             handler.stopping.clone(),
+            None,
+        )?);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    pub fn enable_parallel_streaming(
+        &mut self,
+        network: &vibeshine::PluginNetwork,
+        rtsp: SocketAddr,
+    ) -> Result<(), Error> {
+        let mut bind = self.http_addr();
+        if rtsp.ip() != bind.ip() {
+            return Err("Parallel media must use the console interface".into());
+        }
+        if rtsp.port() != 0 {
+            bind.set_port(
+                rtsp.port()
+                    .checked_sub(21)
+                    .ok_or("Invalid parallel media port")?,
+            );
+        }
+        let handler = Arc::get_mut(&mut self.handler).ok_or("Pairing service already shared")?;
+        if !handler.pairing.has_parallel_target()
+            || handler.sessions.is_none()
+            || handler.parallel.is_some()
+        {
+            return Err("Parallel target unavailable or already started".into());
+        }
+        handler.parallel = Some(crate::moonlight::Sessions::start(
+            bind,
+            rtsp,
+            handler.authority.clone(),
+            network,
+            &handler.pairing,
+            handler.stopping.clone(),
+            handler.sessions.as_deref(),
         )?);
         Ok(())
     }
@@ -420,6 +463,13 @@ impl PairingService {
     pub fn http_addr(&self) -> SocketAddr {
         self.http.local_addr()
     }
+    pub(crate) fn set_qr_port(&mut self, port: u16) -> Result<(), Error> {
+        Arc::get_mut(&mut self.handler)
+            .ok_or("pairing service already started")?
+            .qr_port = Some(port);
+        Ok(())
+    }
+
     pub fn https_addr(&self) -> SocketAddr {
         self.https.local_addr()
     }
@@ -444,6 +494,29 @@ impl PairingService {
             .and_then(|(peer, wire)| self.handler.serve_https(peer.ip(), wire, &logger));
         complete_connection(&logger, result)
     }
+}
+
+// Versioned aliases enter the same authentication, hook and audit path as
+// stock operations. A stale client must never fall through to a normal launch.
+fn launch_route(path: &str) -> (&str, Option<(&str, &str)>) {
+    if let Some(parts) = path.strip_prefix('/')
+        && let Some((namespace, rest)) = parts.split_once('/')
+        && namespace
+            .rsplit_once("-v")
+            .is_some_and(|(id, v)| !id.is_empty() && v.parse::<u16>().is_ok())
+        && let Some((value, op)) = rest.split_once('/')
+        && matches!(op, "launch" | "resume" | "serverinfo")
+    {
+        return (
+            match op {
+                "launch" => "/launch",
+                "resume" => "/resume",
+                _ => "/serverinfo",
+            },
+            Some((namespace, value)),
+        );
+    }
+    (path, None)
 }
 
 impl PairingHandler {
@@ -517,7 +590,14 @@ impl PairingHandler {
             target: &target,
         };
         {
-            if let Some((_, route)) = self.pairing.protocol.route(&source) {
+            // An extension template cannot shadow a bound launch alias.
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            let bound = launch_route(target.split('?').next().unwrap_or_default())
+                .1
+                .is_some_and(|(namespace, _)| self.pairing.extensions.binding(namespace).is_some());
+            #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+            let bound = false;
+            if !bound && let Some((_, route)) = self.pairing.protocol.route(&source) {
                 let result =
                     self.dispatch_extension(incoming, source, &route.operation, &body, metadata);
                 return self.reply_extension(wire, result, condition.as_deref(), logger);
@@ -875,14 +955,32 @@ impl PairingHandler {
         } = incoming;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        let (path, alias) = launch_route(path);
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         let stream_request = matches!(path, "/launch" | "/resume");
         let mut fields = BTreeMap::new();
         let mut duplicate = false;
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        if let Some((namespace, capability)) = alias {
+            let Some(binding) = self.pairing.extensions.binding(namespace) else {
+                self.pairing
+                    .authorize_launch(transport.leaf()?, || Ok(()))?;
+                return Err(Failure::StreamTargetUnavailable(
+                    "The requested application provider is unavailable",
+                ));
+            };
+            fields.insert(binding.selector.into(), capability.into());
+        }
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             if stream_request && let Some(previous) = fields.get_mut(&k) {
                 match k.as_ref() {
                     "pairedSessionApp" if path != "/resume" => {}
+                    name if self.pairing.extensions.reserved_selector(name) => {
+                        return Err(Failure::InvalidLaunch(
+                            "An exclusive application selector was repeated",
+                        ));
+                    }
                     name if self.pairing.protocol.viewer_identifier(name) => {
                         return Err(Failure::InvalidLaunch("The viewer role was repeated"));
                     }
@@ -920,6 +1018,73 @@ impl PairingHandler {
         if duplicate && !calibration_path {
             return Err(Failure::Invalid);
         }
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        let worker_entry: Option<Option<vibeshine_sdk::client::Entry>> = None;
+        #[cfg(any(windows, test))]
+        let mut worker_entry = worker_entry;
+        #[cfg(any(windows, test))]
+        if let Some(broker) = &self.pairing.extensions.broker
+            && fields
+                .get(broker.selector)
+                .is_some_and(|s| s == broker.capability)
+            && (stream_request || path == "/serverinfo" && alias.is_some())
+        {
+            let leaf = transport.leaf()?;
+            self.pairing.authorize_launch(leaf, || Ok(()))?;
+            if fields.keys().any(|k| {
+                k != broker.selector && crate::moonlight::extensions::selector_version(k).is_some()
+            }) {
+                return Err(Failure::InvalidLaunch(
+                    "Conflicting exclusive desktop selectors",
+                ));
+            }
+            let sessions = self
+                .sessions
+                .as_ref()
+                .ok_or(Failure::StreamTargetUnavailable("Streaming is offline"))?;
+            if stream_request {
+                let mut reply = broker.launch(
+                    &self.pairing,
+                    sessions,
+                    ip,
+                    leaf,
+                    &fields,
+                    path == "/resume",
+                )?;
+                let xml = std::mem::take(&mut reply.xml);
+                *launch = Some(reply);
+                return Ok(xml);
+            }
+            worker_entry = Some(broker.current(leaf));
+        }
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        let selected = {
+            let ext = &self.pairing.extensions;
+            let parallel = ext
+                .parallel
+                .is_some_and(|b| fields.contains_key(b.selector));
+            if path == "/serverinfo" && alias.is_some() && worker_entry.is_none() {
+                self.pairing
+                    .authorize_launch(transport.leaf()?, || Ok(()))?;
+                if !parallel {
+                    return Err(Failure::Invalid);
+                }
+                ext.exclusive(&fields)?;
+            }
+            if parallel && (stream_request || path == "/serverinfo" && alias.is_some()) {
+                self.pairing
+                    .authorize_launch(transport.leaf()?, || Ok(()))?;
+                Some(
+                    self.parallel
+                        .as_ref()
+                        .ok_or(Failure::StreamTargetUnavailable(
+                            "The independent streaming target is offline",
+                        ))?,
+                )
+            } else {
+                self.sessions.as_ref()
+            }
+        };
         let get = |name: &str| fields.get(name).map(|v| v.as_ref()).ok_or(Failure::Invalid);
         let host = &self.pairing.host;
         let client_for = |cert: Option<&[u8]>| {
@@ -1033,7 +1198,7 @@ impl PairingHandler {
             "/applist" | "/appasset" | "/launch" | "/cancel" | "/resume"
                 if self.sessions.is_some() =>
             {
-                let sessions = self.sessions.as_ref().expect("streaming enabled");
+                let sessions = selected.expect("streaming enabled");
                 let leaf = transport.leaf()?;
                 if matches!(path, "/launch" | "/resume") {
                     let mut reply = sessions.reserve(
@@ -1199,12 +1364,14 @@ impl PairingHandler {
                 let client = client_for(cert)?;
                 let profile = &client.profile;
                 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
-                let current_app = self
-                    .sessions
-                    .as_ref()
-                    .zip(cert)
-                    .filter(|_| !profile.active)
-                    .and_then(|(sessions, cert)| sessions.visible_game(cert));
+                let current_app = if let Some(entry) = &worker_entry {
+                    entry.as_ref().map(|e| e.id)
+                } else {
+                    selected
+                        .zip(cert)
+                        .filter(|_| !profile.active)
+                        .and_then(|(sessions, cert)| sessions.visible_game(cert))
+                };
                 let (game, state) = match current_app.filter(|_| profile.policy.grants().catalog())
                 {
                     Some(game) => (game, "VIBESHINE_SERVER_BUSY"),
@@ -1212,11 +1379,12 @@ impl PairingHandler {
                 };
                 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
                 let (game, state, extension) = if profile.active {
-                    let discovery = crate::moonlight::discovery(
+                    let discovery = crate::moonlight::discovery_on(
                         &self.pairing,
-                        self.sessions.as_deref(),
+                        selected.map(Arc::as_ref),
                         &client,
                         cert,
+                        worker_entry,
                     );
                     (discovery.game, discovery.state, discovery.fields)
                 } else {
@@ -1228,14 +1396,40 @@ impl PairingHandler {
                 };
                 #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
                 let extension = String::new();
+                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                let extension = {
+                    let grants = profile.policy.grants();
+                    if paired == 1
+                        && streaming
+                        && grants.catalog()
+                        && grants.view()
+                        && grants.allows(crate::client::access::LAUNCH)
+                    {
+                        extension + &self.pairing.extensions.suggestions(self.parallel.is_some(), &client.uuid())
+                    } else {
+                        extension
+                    }
+                };
                 let session_control = if paired == 1 && streaming && profile.policy.grants().view()
                 {
                     "<VibeshinePairedSessionControl>1</VibeshinePairedSessionControl>"
                 } else {
                     ""
                 };
+                let phone = if let Some(port) = self.qr_port
+                    && paired == 0
+                    && self.pairing.qr_allowed()
+                {
+                    let fingerprint =
+                        data_encoding::HEXLOWER.encode(&crate::identity::hash(&[&host.cert]));
+                    format!(
+                        "<TsukiPairVersion>1</TsukiPairVersion><TsukiPairPort>{port}</TsukiPairPort><TsukiPairCert>{fingerprint}</TsukiPairCert>"
+                    )
+                } else {
+                    String::new()
+                };
                 Ok(format!(
-                    "<hostname>{name}</hostname><uniqueid>{}</uniqueid><appversion>{version}</appversion><GfeVersion>3.23.0.74</GfeVersion><ExternalPort>{}</ExternalPort><HttpsPort>{}</HttpsPort><PairStatus>{paired}</PairStatus><currentgame>{game}</currentgame><state>{state}</state>{codecs}{session_control}{extension}<mac>00:00:00:00:00:00</mac>",
+                    "<hostname>{name}</hostname><uniqueid>{}</uniqueid><appversion>{version}</appversion><GfeVersion>3.23.0.74</GfeVersion><ExternalPort>{}</ExternalPort><HttpsPort>{}</HttpsPort><PairStatus>{paired}</PairStatus><currentgame>{game}</currentgame><state>{state}</state>{codecs}{session_control}{extension}{phone}<mac>00:00:00:00:00:00</mac>",
                     host.id, self.http_port, self.https_port
                 ))
             }

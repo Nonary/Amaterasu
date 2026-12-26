@@ -1,5 +1,5 @@
 [Unit]
-Description=Vibeshine Virtual Screen capture connection
+Description=Amaterasu Virtual Screen capture connection
 After=vibeshine2-vkms.service vibeshine-vkms.service
 PartOf=vibeshine2-virtual-capture.socket vibeshine2-vkms-control.socket vibeshine-vkms-control.socket
 

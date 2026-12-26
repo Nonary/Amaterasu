@@ -96,6 +96,8 @@ impl Sessions {
 #[derive(Clone, Default)]
 pub(super) struct Game {
     pub(super) lifetime: Arc<()>,
+    #[cfg(windows)]
+    pub(super) activity: vibeshine_sdk::application::windows::Activity,
     pub(super) desktop_uuid: String,
     pub(super) playback: crate::client::actions::Playback,
     pub(super) terminate_on_pause: bool,

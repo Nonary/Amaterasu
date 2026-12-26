@@ -2,6 +2,13 @@
 
 #[cfg(target_os = "windows")]
 mod native;
+mod remote;
+#[cfg(windows)]
+pub use native::{RemoteSnapshot, activate_remote_hdr, in_remote_session, remote_snapshot};
+pub use remote::RemoteLayout;
+
+#[cfg(windows)]
+pub use native::run_display_service;
 
 use super::{DesktopOutput, Stop, refresh_matches};
 use crate::Mode;
@@ -51,11 +58,15 @@ pub enum Selection {
 pub enum Ownership {
     Created,
     Borrowed,
+    /// Exclusive settings reservation on the pre-existing RDS monitor.
+    Remote,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     Unavailable,
+    RemoteUnavailable,
+    Session,
     AmbiguousDriver,
     DriverAccess,
     Protocol,
@@ -76,6 +87,8 @@ impl fmt::Display for Failure {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
             Self::Unavailable => "The installed Sunshine virtual display driver interface is absent",
+            Self::RemoteUnavailable => "This Windows session has no Sunshine Remote Display Driver. The console driver cannot supply an RDP monitor",
+            Self::Session => "Windows could not confirm the presenting session for display control",
             Self::AmbiguousDriver => "Multiple Sunshine virtual display driver interfaces are present",
             Self::DriverAccess => "Windows did not grant access to the Sunshine display driver interface",
             Self::Protocol => "The driver did not confirm a compatible Sunshine virtual display protocol or response",
@@ -100,6 +113,22 @@ impl std::error::Error for Failure {}
 struct Published {
     desktop: DesktopOutput,
     monitor_interface: String,
+}
+
+impl Published {
+    // Desktop coordinates can settle after hotplug. Capture pins the monitor
+    // interface and device name, and reads its current bounds for pointer input.
+    #[cfg(any(windows, test))]
+    fn same_capture_target(&self, current: &Self) -> bool {
+        self.monitor_interface == current.monitor_interface
+            && self.desktop.device_name == current.desktop.device_name
+            && self.desktop.mode.width == current.desktop.mode.width
+            && self.desktop.mode.height == current.desktop.mode.height
+            && refresh_matches(
+                current.desktop.mode.refresh_millihz,
+                self.desktop.mode.refresh_millihz,
+            )
+    }
 }
 
 pub struct Session {
@@ -199,6 +228,38 @@ pub fn prepare_with_identity(
     logger: Logger,
     cancelled: impl Fn() -> bool,
 ) -> Completion<Result<Session, Failure>> {
+    prepare_with_layout(
+        request,
+        identity,
+        RemoteLayout::default(),
+        logger,
+        cancelled,
+    )
+}
+
+#[cfg(windows)]
+pub fn prepare_with_layout(
+    request: Request,
+    identity: Option<MonitorIdentity>,
+    layout: RemoteLayout,
+    logger: Logger,
+    cancelled: impl Fn() -> bool,
+) -> Completion<Result<Session, Failure>> {
+    match native::current_seat() {
+        Err(cause) => return failure(&logger, cause),
+        Ok(Some(session)) => {
+            let hdr = request.hdr;
+            return prepare_with(
+                request,
+                logger,
+                cancelled,
+                move |_| native::Remote::open(session, layout, hdr),
+                super::TOPOLOGY_RESOURCE,
+                None,
+            );
+        }
+        Ok(None) => {}
+    }
     let display_id = identity.as_ref().map(|id| id.display_id);
     prepare_with(
         request,
@@ -226,11 +287,17 @@ pub fn inspect_driver() -> Result<(), Failure> {
 
 trait Backend: 'static {
     type Lease: Clone;
+    fn ownership(&self) -> Ownership {
+        Ownership::Created
+    }
 
     fn borrow(&self, monitor_interface: &str) -> Result<Published, Failure>;
     fn allocate(&self) -> Result<Self::Lease, Failure>;
     fn create(&self, lease: &Self::Lease, mode: Mode, stop: &Stop) -> Result<Published, Failure>;
     fn confirm(&self, lease: &Self::Lease, output: &Published) -> Result<(), Failure>;
+    fn renew(&self, lease: &Self::Lease, output: &Published) -> Result<(), Failure> {
+        self.confirm(lease, output)
+    }
     fn isolate(
         &self,
         lease: &Self::Lease,
@@ -287,19 +354,41 @@ fn prepare_with<B: Backend>(
             match preparation {
                 Ok((Active { backend, lease, output }, fallback, hdr_enabled, decision)) => {
                     scope.started();
-                    let ownership = if lease.is_some() { Ownership::Created } else { Ownership::Borrowed };
+                    let ownership = if lease.is_some() { backend.ownership() } else { Ownership::Borrowed };
                     confirm_at(Some(Instant::now()));
                     let report = Completion { result: Ok((output.clone(), ownership, fallback, hdr_enabled)), decision };
                     if reply.send(report).is_ok() {
-                        while stop.signal.recv_timeout(RENEW) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        let mut last_verified = Instant::now();
+                        let mut retrying = false;
+                        loop {
+                            let wait = if retrying { Duration::from_millis(125) } else { RENEW };
+                            if stop.signal.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                                break;
+                            }
                             let observed = match &lease {
-                                Some(lease) => backend.confirm(lease, &output),
+                                Some(lease) => backend.renew(lease, &output),
                                 None => backend.borrow(&output.monitor_interface).and_then(|current| {
                                     (current == output).then_some(()).ok_or(Failure::Source)
                                 }),
                             };
                             if let Err(cause) = observed {
                                 confirm_at(None);
+                                // A topology snapshot may briefly omit an owned monitor.
+                                // Never retry a rejected lease or reselect another output.
+                                if ownership == Ownership::Created
+                                    && matches!(cause, Failure::Source | Failure::Topology)
+                                    && last_verified.elapsed() < FRESH_CONFIRMATION
+                                {
+                                    if !retrying {
+                                        let _ = worker_logger.log_warning(
+                                            "Virtual display verification interrupted",
+                                            &cause.to_string(),
+                                            "Capture reopen is suspended while the same display and lease are rechecked",
+                                        );
+                                    }
+                                    retrying = true;
+                                    continue;
+                                }
                                 let _ = worker_logger.record_warning(
                                     Warning::new(
                                         "Windows virtual display is no longer verified",
@@ -311,7 +400,12 @@ fn prepare_with<B: Backend>(
                                 let _ = stop.signal.recv();
                                 break;
                             }
-                            confirm_at(Some(Instant::now()));
+                            last_verified = Instant::now();
+                            confirm_at(Some(last_verified));
+                            if retrying {
+                                retrying = false;
+                                let _ = worker_logger.info("Virtual display and lease reverified on the original output");
+                            }
                         }
                     }
                 }
@@ -491,6 +585,12 @@ fn complete_settings<B: Backend>(
                 stop.check().map_err(|_| Failure::Cancelled)?;
             }
         }
+    }
+    if request.hdr
+        && let Some(lease) = &active.lease
+    {
+        // A mode or color transition can recreate the target.
+        active.backend.confirm(lease, &active.output)?;
     }
     Ok((fallback, hdr_enabled, decision))
 }

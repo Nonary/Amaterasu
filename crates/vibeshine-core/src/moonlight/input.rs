@@ -2,13 +2,11 @@ pub(crate) mod direct;
 #[cfg(target_os = "linux")]
 mod dualsense;
 #[cfg(target_os = "linux")]
-mod dualsense_usb;
-#[cfg(target_os = "linux")]
 mod gamepad;
 mod keys;
 #[cfg(target_os = "linux")]
 mod player_one;
-mod snapshot;
+use vibeshine_gamepad_reports::snapshot;
 #[cfg(any(windows, test))]
 pub(super) mod vhf;
 #[cfg(target_os = "linux")]

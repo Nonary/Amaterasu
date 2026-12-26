@@ -498,7 +498,12 @@ fn open_desktop_audio(
             #[cfg(target_os = "linux")]
             let result = provider.open_with_processing(&mut decision, processing);
             #[cfg(windows)]
-            let result = provider.open_with_processing(context.logger(), &mut decision, processing);
+            let result = provider.open_with_processing(
+                context.logger(),
+                &mut decision,
+                hooks.session_audio,
+                processing,
+            );
             if let Err(cause) = decision.check_result(result.is_ok()) {
                 vibeshine_sdk::outcome::report_violation(
                     context.logger(),

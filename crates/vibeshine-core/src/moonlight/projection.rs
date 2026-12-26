@@ -161,7 +161,10 @@ impl Pairing {
             grants.0 &= !access::CONTROLLER;
         }
         #[cfg(windows)]
-        if _paired && grants.allows(access::CONTROLLER) && !crate::drivers::windows::gamepad_ready()
+        if _paired
+            && grants.allows(access::CONTROLLER)
+            && !self.extensions.replaces_gamepads()
+            && !crate::drivers::windows::gamepad_ready()
         {
             grants.0 &= !access::CONTROLLER;
         }
@@ -169,11 +172,12 @@ impl Pairing {
     }
 }
 
-pub(crate) fn discovery(
+pub(crate) fn discovery_on(
     pairing: &Pairing,
     sessions: Option<&Sessions>,
     client: &crate::client::Client,
     cert: Option<&[u8]>,
+    worker: Option<Option<sdk::Entry>>,
 ) -> Discovery {
     let paired = cert.is_some();
     let profile = &client.profile;
@@ -185,11 +189,15 @@ pub(crate) fn discovery(
             .as_ref()
             .is_some_and(|p| p.manifest.viewer.is_some()))
     .then_some(client.id.as_str());
-    let (current, live) = sessions
-        .zip(cert)
-        .filter(|_| grants.catalog())
-        .map(|(s, cert)| s.current_entry(profile, cert, viewer))
-        .unwrap_or_default();
+    let (current, live) = if let Some(entry) = worker {
+        (entry.filter(|_| paired && grants.catalog()), None)
+    } else {
+        sessions
+            .zip(cert)
+            .filter(|_| grants.catalog())
+            .map(|(s, cert)| s.current_entry(profile, cert, viewer))
+            .unwrap_or_default()
+    };
     let facts = sdk::DiscoveryFacts {
         current,
         live,

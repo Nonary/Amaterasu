@@ -14,6 +14,91 @@ use zeroize::Zeroizing;
 /// The distribution chooses installed SDK modules and resource grants.
 /// The core library does not depend on either implementation.
 fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, Error> {
+    let multiuser = std::env::var_os("VIBESHINE_MULTIUSER");
+    let pairing = match multiuser.as_deref() {
+        None => pairing,
+        Some(value) if value == "0" => pairing,
+        #[cfg(all(windows, feature = "multiuser"))]
+        Some(value) => {
+            use vibeshine_multiuser as plugin;
+            use vibeshine_sdk::session::desktop::Provider;
+            let (controller, feature) = plugin::configure(value, || {
+                let bind = SocketAddr::from(([127, 0, 0, 1], 0));
+                let mut grants = PluginNetworkGrants::default();
+                grants.allow_tcp_listen(bind, [bind.ip()]);
+                let network = _host.plugin_network(plugin::MODULE_ID, grants);
+                move |purpose: &vibeshine_sdk::network::Purpose| {
+                    network.listen_persistent_tcp(bind, purpose)
+                }
+            })?;
+            let settings =
+                pairing.register_plugin_settings(plugin::MODULE_ID, plugin::settings()?)?;
+            let mut pairing = pairing.with_client_feature(feature)?;
+            let launch = plugin::handoff();
+            if matches!(controller, plugin::Controller::Managed) {
+                let vault = vibeshine_module_state::protected::builtin_store(plugin::MODULE_ID)?;
+                if (feature.capability)() == Some("console") {
+                    if plugin::controller::enabled() {
+                        let owner = vault.clone();
+                        pairing = pairing
+                            .with_device_status(
+                                plugin::managed_status(),
+                                plugin::worker_status(vault.clone()),
+                            )?
+                            .with_desktop_broker(feature, "isolated", move |id, w, h| {
+                                let mut controller =
+                                    plugin::controller::Controller::start(&owner, id, w, h)?;
+                                Ok(Box::new(move |data, timeout| {
+                                    controller.exchange(data, timeout)
+                                }))
+                            })?;
+                    }
+                    pairing = pairing.with_device_status(
+                        plugin::local_status(),
+                        plugin::paired_status(vault.clone()),
+                    )?;
+                }
+                pairing.register_windows_providers(
+                    plugin::MODULE_ID,
+                    [Provider::Managed {
+                        launch,
+                        desktops: plugin::desktops(vault, settings),
+                    }],
+                )?;
+            } else {
+                if let Some(prepare) = controller.preparation() {
+                    pairing = pairing.with_stream_hooks(prepare);
+                }
+                if controller.session_audio() {
+                    pairing = pairing.with_windows_session_audio();
+                }
+                let game_environment = controller.game_environment();
+                pairing.register_windows_providers(
+                    plugin::MODULE_ID,
+                    [
+                        Provider::DesktopLaunch(launch),
+                        Provider::JobLimiter(plugin::limiter(settings)),
+                        Provider::Gamepads {
+                            hooks: Arc::new(controller),
+                            game_environment,
+                        },
+                    ],
+                )?;
+            }
+            let logger = vibeshine_module_state::diagnostic_logger("vibeshine-host");
+            for (resource, owner) in pairing.windows_provider_owners() {
+                let _ = logger.info(format!(
+                    "Linked desktop provider: {} = {owner}",
+                    resource.name()
+                ));
+            }
+            pairing
+        }
+        #[cfg(not(all(windows, feature = "multiuser")))]
+        Some(_) => {
+            return Err("multiuser requires a Windows host with the multiuser plugin".into());
+        }
+    };
     let menu = std::env::var_os("VIBESHINE_SESSION_MENU");
     let protocol = std::env::var_os("VIBESHINE_CLIENT_PROTOCOL");
     let dialects = std::env::var_os("VIBESHINE_CLIENT_DIALECTS");
@@ -97,7 +182,10 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
         pairing
     };
 
-    let grants = desktop_grants(desktop.as_deref(), protocol.is_none())?;
+    let grants = desktop_grants(
+        desktop.as_deref(),
+        protocol.is_none() && multiuser.as_deref().is_none_or(|v| v == "0"),
+    )?;
     if !grants.is_empty() {
         #[cfg(feature = "desktop-text")]
         {
@@ -133,6 +221,70 @@ fn main() -> Result<(), Error> {
     // Confine an inherited capability before any other thread can copy it.
     let elevated = vibeshine_priority::adopt()?;
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let [command, w, h] = args.as_slice()
+        && command == "remote-seat-check"
+    {
+        return vibeshine_core::capture::check_remote_seat(w.parse()?, h.parse()?);
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let [command, w, h, hz] = args.as_slice()
+        && command == "remote-hdr-check"
+    {
+        return vibeshine_core::capture::check_remote_hdr(w.parse()?, h.parse()?, hz.parse()?);
+    }
+    #[cfg(all(windows, target_arch = "x86_64", feature = "multiuser"))]
+    if let [cmd, name, seat, user, parent] = args.as_slice()
+        && cmd == "managed-worker"
+    {
+        use vibeshine_multiuser as plugin;
+        use vibeshine_sdk::session::desktop::Provider;
+        let pipe = plugin::controller::worker_pipe(name, seat.parse()?, user, parent.parse()?)?;
+        let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(1024).unwrap()));
+        let host = NetworkHost::new(audit, Arc::new(StderrEmergencyLog));
+        return vibeshine_core::run_desktop_worker(pipe, host, |pairing| {
+            #[cfg(feature = "bundled")]
+            let pairing = pairing
+                .with_client_protocol(vibeshine_apollo::MODULE_ID, vibeshine_apollo::Apollo)?;
+            let pads = plugin::session_pads();
+            let mut pairing = pairing
+                .with_stream_hooks(pads.preparation())
+                .with_client_feature(plugin::suggestion(plugin::seat_capability))?;
+            let settings =
+                pairing.register_plugin_settings(plugin::MODULE_ID, plugin::settings()?)?;
+            pairing.register_windows_providers(
+                plugin::MODULE_ID,
+                [
+                    Provider::DesktopLaunch(plugin::handoff()),
+                    Provider::JobLimiter(plugin::limiter(settings)),
+                    Provider::Gamepads {
+                        hooks: Arc::new(pads),
+                        game_environment: &[],
+                    },
+                ],
+            )?;
+            Ok(pairing)
+        });
+    }
+    #[cfg(all(windows, target_arch = "x86_64", feature = "multiuser"))]
+    if let Some(check) = vibeshine_multiuser::diagnostics(&args) {
+        use vibeshine_core::drivers::{self, Probe};
+        static QUICK: Probe<&'static str> = Probe::new();
+        static SLOW: Probe<&'static str, 2000> = Probe::new();
+        let mut report = serde_json::json!({"audio": drivers::desktop_audio_readiness()});
+        for (key, task, timeout, slow) in check? {
+            report[key] = if slow {
+                SLOW.get(key, task)
+            } else {
+                QUICK.get(key, task)
+            }
+            .unwrap_or(timeout)
+            .into();
+        }
+        report["drivers"] = serde_json::to_value(drivers::inventory())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if matches!(args.as_slice(), [command, action] if command == "drivers" && action == "check") {
         let drivers = vibeshine_core::drivers::inventory();
         let ready = drivers
@@ -190,7 +342,7 @@ fn main() -> Result<(), Error> {
     }
     let [database, http, https, peers @ ..] = args.as_slice() else {
         return Err(
-            "usage: vibeshine-core serve DATABASE [--trust-root-plugin PIN]... [--init-port PORT] [PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
+            "usage: vibeshine-core serve DATABASE [--trust-root-plugin PIN]... [--init-port PORT] [--lan | PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
         );
     };
     if peers.is_empty() {
@@ -429,6 +581,19 @@ fn start_installed_bundle(config: &Path) -> Result<(), Error> {
     }
 }
 
+#[cfg(any(test, all(windows, feature = "multiuser")))]
+fn monitor_supervisor(
+    mut input: impl io::Read,
+    stopping: &std::sync::atomic::AtomicBool,
+    wake: &std::sync::mpsc::SyncSender<()>,
+) {
+    // EOF or loss of the launcher pipe requests normal shutdown. The queue
+    // can already contain a restart, so never block trying to wake the owner.
+    let _ = io::copy(&mut input, &mut io::sink());
+    stopping.store(true, std::sync::atomic::Ordering::Release);
+    let _ = wake.try_send(());
+}
+
 fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -470,12 +635,17 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
         [flag, port, rest @ ..] if flag == "--init-port" => (Some(port.parse::<u16>()?), rest),
         _ => (None, devices),
     };
-    let mut peers = devices
-        .iter()
-        .map(|ip| ip.parse::<IpAddr>())
-        .collect::<Result<Vec<_>, _>>()?;
+    let lan = matches!(devices, [flag] if flag == "--lan");
+    let mut peers = if lan {
+        Vec::new()
+    } else {
+        devices
+            .iter()
+            .map(|ip| ip.parse::<IpAddr>())
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let loopback = Ipv4Addr::LOCALHOST;
-    let bind = if peers.is_empty() {
+    let bind = if !lan && peers.is_empty() {
         loopback
     } else {
         Ipv4Addr::UNSPECIFIED
@@ -545,6 +715,16 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
             "The console could not install its graceful interrupt handler",
         );
     }
+    #[cfg(all(windows, feature = "multiuser"))]
+    if vibeshine_multiuser::supervised() {
+        // Only the launcher's anonymous stdin pipe keeps this instance alive.
+        // Losing the supervisor follows the same shutdown route as Ctrl+C.
+        let stopping = stopping.clone();
+        let wake = restart.clone();
+        std::thread::Builder::new()
+            .name("supervisor-lifetime".into())
+            .spawn(move || monitor_supervisor(io::stdin().lock(), &stopping, &wake))?;
+    }
     while !stopping.load(Ordering::Acquire) {
         let preferred = pairing.configured_port()?;
         let (moonlight, console) =
@@ -555,20 +735,50 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
                 let mut grants = PluginNetworkGrants::default();
                 for addr in [http, https] {
                     grants.allow_tcp_listen(addr, peers.iter().copied());
+                    if lan {
+                        grants.allow_tcp_lan(addr, vibeshine_core::lan_netmask, None);
+                    }
                 }
                 grants.allow_tcp_listen(admin, [loopback.into()]);
+                let phone = port
+                    .checked_add(2)
+                    .filter(|_| {
+                        lan || peers
+                            .iter()
+                            .any(|ip| matches!(ip, IpAddr::V4(v4) if v4.is_private()))
+                    })
+                    .map(|p| SocketAddr::from((bind, p)));
+                if let Some(addr) = phone {
+                    grants.allow_tcp_lan(
+                        addr,
+                        vibeshine_core::lan_netmask,
+                        (!lan).then_some(peers.as_slice()),
+                    );
+                }
                 let rtsp = (cfg!(any(
                     target_os = "linux",
                     all(windows, target_arch = "x86_64")
                 )) && streaming)
                     .then(|| SocketAddr::from((bind, port + 21)));
-                if let Some(rtsp) = rtsp {
-                    grants.allow_rtsp(rtsp, peers.iter().copied());
+                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                let extra = rtsp
+                    .filter(|_| pairing.has_parallel_target())
+                    .and_then(|addr| {
+                        addr.port()
+                            .checked_add(100)
+                            .map(|n| SocketAddr::from((bind, n)))
+                    });
+                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                for addr in rtsp.into_iter().chain(extra) {
+                    grants.allow_rtsp(addr, peers.iter().copied());
+                    if lan {
+                        grants.allow_rtsp_lan(addr, vibeshine_core::lan_netmask);
+                    }
                 }
                 let network = host.plugin_network("vibeshine-core", grants);
-                let moonlight =
+                let mut moonlight =
                     PairingService::bind(pairing.clone(), host.clone(), &network, http, https)?;
-                let console = AdminService::start_managed(
+                let mut console = AdminService::start_managed(
                     pairing.clone(),
                     protected.clone(),
                     &network,
@@ -583,11 +793,32 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
                         logs: Some(logs.clone()),
                     },
                 )?;
+                if let Some(addr) = phone
+                    && let Err(error) = console.start_phone_pairing(&mut moonlight, &network, addr)
+                {
+                    let _ = port_logger.log_warning(
+                        "Phone approval unavailable",
+                        &error.to_string(),
+                        "Enter the PIN in the local web console to pair.",
+                    );
+                }
                 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
                 let (moonlight, stream_error) = {
                     let mut service = moonlight;
                     let error = rtsp
                         .and_then(|rtsp| service.enable_desktop_streaming(&network, rtsp).err());
+                    if error.is_none() && streaming && pairing.has_parallel_target() {
+                        let result = extra
+                            .ok_or_else(|| Error::from("Parallel media port out of range"))
+                            .and_then(|addr| service.enable_parallel_streaming(&network, addr));
+                        if let Err(cause) = result {
+                            let _ = port_logger.log_warning(
+                                "Parallel stream unavailable",
+                                &cause.to_string(),
+                                "Console playback remains available without a parallel target",
+                            );
+                        }
+                    }
                     (service, error)
                 };
                 #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
@@ -817,6 +1048,37 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 200"));
         println!("{}", reply.split_once("\r\n\r\n").unwrap().1);
         Ok(())
+    }
+
+    #[test]
+    fn losing_one_launcher_pipe_only_stops_its_own_host() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+        let spawn = |pending_restart: bool| {
+            let (reader, writer) = io::pipe().unwrap();
+            let (wake, wait) = mpsc::sync_channel(1);
+            if pending_restart {
+                wake.try_send(()).unwrap();
+            }
+            let stopping = Arc::new(AtomicBool::new(false));
+            let seen = stopping.clone();
+            let thread = std::thread::spawn(move || monitor_supervisor(reader, &seen, &wake));
+            (writer, stopping, wait, thread)
+        };
+        let (a, first, one, t1) = spawn(false);
+        let (b, second, two, t2) = spawn(true);
+        drop(a);
+        one.recv_timeout(Duration::from_secs(2)).unwrap();
+        t1.join().unwrap();
+        assert!(first.load(Ordering::Acquire));
+        assert!(!second.load(Ordering::Acquire));
+        drop(b);
+        t2.join().unwrap();
+        assert!(second.load(Ordering::Acquire));
+        assert_eq!(two.try_iter().count(), 1);
     }
 
     #[test]

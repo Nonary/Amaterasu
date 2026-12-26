@@ -2,12 +2,19 @@
 //! libvirtualdisplay producer pinned by Vibeshine Canary at b6874684.
 #![allow(unsafe_code)]
 
+mod broker;
+mod seat;
+use super::super::remote::{Control, Panel, Settings, State};
+pub use broker::run_display_service;
+pub(in super::super) use seat::current_seat;
+
 use std::mem::{offset_of, size_of};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::{
     Win32::{
         Devices::DeviceAndDriverInstallation::*,
         Foundation::{
-            CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GENERIC_READ,
+            ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GENERIC_READ,
             GENERIC_WRITE, HANDLE, LUID,
         },
         Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
@@ -21,6 +28,9 @@ use super::{Failure, Target};
 use crate::Mode;
 
 const INTERFACE: GUID = GUID::from_u128(0x5f894d6c_3a69_48a2_86ef_e4c671932d63);
+const REMOTE_INTERFACE: GUID = GUID::from_u128(0x2e82b34d_53b8_49c2_9d8d_13467991c487);
+const SET_HDR: u32 = ioctl(0x90e, 3);
+const SET_MODE: u32 = ioctl(0x90f, 3);
 const NAMESPACE: [u8; 16] = *b"\x84\x42\x86\xa2\xfe\x77\x36\x43\xa8\x28\x00\xfe\xec\x89\xeb\xac";
 const GET_VERSION: u32 = ioctl(0x900, 0);
 const REMOVE: u32 = ioctl(0x902, 3);
@@ -45,23 +55,28 @@ pub(super) struct LeaseIds {
 }
 
 pub(super) struct Driver {
-    handle: HANDLE,
+    transport: Transport,
     interface: Vec<u16>,
 }
 
-impl Drop for Driver {
-    fn drop(&mut self) {
-        // SAFETY: The open call created this exclusive handle value.
-        let _ = unsafe { CloseHandle(self.handle) };
-    }
+enum Transport {
+    Direct(OwnedHandle),
+    Service(std::fs::File),
 }
 
 impl Driver {
     pub(super) fn open(write: bool) -> Result<Self, Failure> {
-        let interface = control_interface()?;
+        if current_seat()?.is_some() {
+            return Err(Failure::Session);
+        }
+        Self::connect(write, true, None)
+    }
+
+    fn connect(write: bool, allow_service: bool, seat: Option<u32>) -> Result<Self, Failure> {
+        let interface = control_interface(seat)?;
         // SAFETY: The configuration manager supplied this terminated path.
         // Retain a non-overlapped handle only on the scoped worker thread.
-        let handle = unsafe {
+        let transport = match unsafe {
             CreateFileW(
                 PCWSTR(interface.as_ptr()),
                 GENERIC_READ.0 | if write { GENERIC_WRITE.0 } else { 0 },
@@ -71,16 +86,58 @@ impl Driver {
                 FILE_ATTRIBUTE_NORMAL,
                 None,
             )
-        }
-        .map_err(|_| Failure::DriverAccess)?;
-        let driver = Self { handle, interface };
+        } {
+            // SAFETY: CreateFileW transferred ownership of this handle.
+            Ok(handle) => Transport::Direct(unsafe { OwnedHandle::from_raw_handle(handle.0) }),
+            Err(e) if allow_service && e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                Transport::Service(broker::connect(false).map_err(|_| Failure::DriverAccess)?)
+            }
+            Err(_) => return Err(Failure::DriverAccess),
+        };
+        let driver = Self {
+            transport,
+            interface,
+        };
         let response = driver.response::<24>(GET_VERSION, &[])?;
         if u16::from_le_bytes(response[16..18].try_into().unwrap()) != 3
-            || u16::from_le_bytes(response[18..20].try_into().unwrap()) < 7
+            || u16::from_le_bytes(response[18..20].try_into().unwrap())
+                < if seat.is_some() { 10 } else { 7 }
         {
             return Err(Failure::Protocol);
         }
         Ok(driver)
+    }
+
+    pub(super) fn remote(seat: u32) -> Result<Self, Failure> {
+        if current_seat()? != Some(seat) {
+            return Err(Failure::Session);
+        }
+        let interface = control_interface(Some(seat))?;
+        let driver = Self {
+            interface,
+            transport: Transport::Service(broker::connect(true).map_err(|_| Failure::DriverAccess)?),
+        };
+        // A legacy service must never mistake remote operations for console IOCTLs.
+        let version = driver.response::<24>(broker::REMOTE_VERSION, &[])?;
+        if u16::from_le_bytes(version[16..18].try_into().unwrap()) != 3
+            || u16::from_le_bytes(version[18..20].try_into().unwrap()) < 10
+        {
+            return Err(Failure::Protocol);
+        }
+        Ok(driver)
+    }
+
+    pub(super) fn reserve(&self, panel: Panel) -> Result<(), Failure> {
+        let mut request = message::<48>();
+        put(&mut request, 16, panel.id.to_le_bytes());
+        put(&mut request, 24, panel.container);
+        put(&mut request, 40, panel.serial.to_le_bytes());
+        put(&mut request, 44, panel.connector.to_le_bytes());
+        self.operation(broker::BEGIN, &request)
+    }
+
+    pub(super) fn restore(&self) -> Result<(), Failure> {
+        self.operation(broker::RESTORE, &[])
     }
 
     pub(super) fn instance(&self) -> Result<String, Failure> {
@@ -176,14 +233,8 @@ impl Driver {
         product: u16,
     ) -> Result<(), Failure> {
         let state = self.state().map_err(|_| Failure::Lease)?;
-        let mut owned = state.entries().filter(|row| {
-            read32(row, 0) == 2
-                && read64(row, 8) == lease.id
-                && read64(row, 16) == lease.display
-                && read32(row, 40) == connector
-                && read32(row, 44) == u32::from(product)
-        });
-        if owned.next().is_none() || owned.next().is_some() {
+        let live = self.query_lease(lease).map_err(|_| Failure::Lease)?;
+        if !state.confirms(lease, connector, product, &live) {
             return Err(Failure::Lease);
         }
         self.operation(FEED, &lease_message(lease))
@@ -198,10 +249,7 @@ impl Driver {
             // The create reply could have been lost or the lease already
             // reaped. Inspect the exact IDs before treating removal as clean.
             let state = self.state().map_err(|_| Failure::Release)?;
-            if state
-                .entries()
-                .any(|row| read64(row, 8) == lease.id && read64(row, 16) == lease.display)
-            {
+            if state.entries().any(|row| read64(row, 16) == lease.display) {
                 return Err(Failure::Release);
             }
         }
@@ -270,12 +318,16 @@ impl Driver {
     }
 
     fn call(&self, ioctl: u32, input: &[u8], output: &mut [u8]) -> Result<u32, Failure> {
+        let handle = match &self.transport {
+            Transport::Direct(handle) => HANDLE(handle.as_raw_handle()),
+            Transport::Service(pipe) => return broker::call(pipe, ioctl, input, output),
+        };
         let mut returned = 0;
         // SAFETY: The initialized Rust buffers remain valid for the entire
         // synchronous buffered request; empty buffers use null pointers.
         unsafe {
             DeviceIoControl(
-                self.handle,
+                handle,
                 ioctl,
                 (!input.is_empty()).then_some(input.as_ptr().cast()),
                 input.len() as u32,
@@ -290,15 +342,61 @@ impl Driver {
     }
 }
 
+impl Control for Driver {
+    fn read(&self) -> Result<State, Failure> {
+        State::decode(&self.state()?.reply)
+    }
+    fn mode(&self, panel: Panel, value: Settings) -> Result<(), Failure> {
+        let mut req = message::<48>();
+        put(&mut req, 16, panel.id.to_le_bytes());
+        put(&mut req, 24, value.mode.width.to_le_bytes());
+        put(&mut req, 28, value.mode.height.to_le_bytes());
+        put(&mut req, 32, value.mode.refresh_millihz.to_le_bytes());
+        put(&mut req, 36, value.layout().to_le_bytes());
+        self.operation(SET_MODE, &req)
+    }
+    fn color(&self, panel: Panel, value: Settings) -> Result<(), Failure> {
+        let mut req = message::<40>();
+        put(&mut req, 16, panel.id.to_le_bytes());
+        put(&mut req, 24, u32::from(value.hdr).to_le_bytes());
+        put(&mut req, 28, value.white.to_le_bytes());
+        self.operation(SET_HDR, &req)
+    }
+}
+
 struct DisplayState {
     reply: [u8; 1696],
     count: usize,
 }
 
 impl DisplayState {
+    // Sunshine omits the lease ID from public inventory. Require a live,
+    // single-display lease queried with the ID acknowledged by CREATE_OWNED
+    // as well as one exact display, connector and EDID product match.
+    fn confirms(&self, lease: LeaseIds, connector: u32, product: u16, live: &[u8; 48]) -> bool {
+        let mut rows = self
+            .entries()
+            .filter(|row| read64(row, 16) == lease.display);
+        let Some(row) = rows.next() else {
+            return false;
+        };
+        rows.next().is_none()
+            && read32(row, 0) == 2
+            && (read64(row, 8) == 0 || read64(row, 8) == lease.id)
+            && read32(row, 40) == connector
+            && read32(row, 44) == u32::from(product)
+            && read64(live, 16) == lease.id
+            && read32(live, 24) == 1
+            && read32(live, 36) == 1
+            && read32(live, 40) == 0
+    }
+
     fn entries(&self) -> impl Iterator<Item = &[u8]> {
         self.reply[32..]
-            .chunks_exact(STATE_ENTRY_BYTES)
+            .as_chunks::<STATE_ENTRY_BYTES>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .take(self.count)
     }
 }
@@ -328,12 +426,17 @@ fn read64(buffer: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(buffer[offset..offset + 8].try_into().unwrap())
 }
 
-fn control_interface() -> Result<Vec<u16>, Failure> {
-    // SAFETY: The GUID selects the installed Sunshine device interface.
+fn control_interface(seat: Option<u32>) -> Result<Vec<u16>, Failure> {
+    let class = if seat.is_some() {
+        &REMOTE_INTERFACE
+    } else {
+        &INTERFACE
+    };
+    // SAFETY: Enumerate only present local interfaces of this driver class.
     let set = DeviceSet(
         unsafe {
             SetupDiGetClassDevsW(
-                Some(&INTERFACE),
+                Some(class),
                 PCWSTR::null(),
                 None,
                 DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
@@ -341,23 +444,43 @@ fn control_interface() -> Result<Vec<u16>, Failure> {
         }
         .map_err(|_| Failure::DriverAccess)?,
     );
-    let mut first = interface_data();
-    let mut extra = interface_data();
-    // SAFETY: The set and writable interface data structures are initialized.
-    if let Err(error) =
-        unsafe { SetupDiEnumDeviceInterfaces(set.0, None, &INTERFACE, 0, &mut first) }
-    {
-        return Err(if error.code() == ERROR_NO_MORE_ITEMS.to_hresult() {
-            Failure::Unavailable
-        } else {
-            Failure::DriverAccess
-        });
+    let mut found = None;
+    for index in 0.. {
+        let mut item = interface_data();
+        // SAFETY: item is a sized output for this live setup set.
+        if let Err(error) =
+            unsafe { SetupDiEnumDeviceInterfaces(set.0, None, class, index, &mut item) }
+        {
+            if error.code() == ERROR_NO_MORE_ITEMS.to_hresult() {
+                break;
+            }
+            return Err(Failure::DriverAccess);
+        }
+        let (path, device) = detail_path(&set, item)?;
+        if let Some(id) = seat
+            && !seat::matches(&set, &device, id)?
+        {
+            continue;
+        }
+        if found.replace(path).is_some() {
+            return Err(Failure::AmbiguousDriver);
+        }
     }
-    match unsafe { SetupDiEnumDeviceInterfaces(set.0, None, &INTERFACE, 1, &mut extra) } {
-        Err(error) if error.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {}
-        Ok(()) => return Err(Failure::AmbiguousDriver),
-        Err(_) => return Err(Failure::DriverAccess),
-    }
+    found.ok_or(if seat.is_some() {
+        Failure::RemoteUnavailable
+    } else {
+        Failure::Unavailable
+    })
+}
+
+fn detail_path(
+    set: &DeviceSet,
+    first: SP_DEVICE_INTERFACE_DATA,
+) -> Result<(Vec<u16>, SP_DEVINFO_DATA), Failure> {
+    let mut device = SP_DEVINFO_DATA {
+        cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+        ..Default::default()
+    };
     let mut required = 0;
     // SAFETY: The first call only asks SetupAPI for the required buffer size.
     let status = unsafe {
@@ -375,7 +498,14 @@ fn control_interface() -> Result<Vec<u16>, Failure> {
     // SAFETY: The aligned buffer is writable through its declared length.
     unsafe {
         (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-        SetupDiGetDeviceInterfaceDetailW(set.0, &first, Some(detail), required, None, None)
+        SetupDiGetDeviceInterfaceDetailW(
+            set.0,
+            &first,
+            Some(detail),
+            required,
+            None,
+            Some(&mut device),
+        )
     }
     .map_err(|_| Failure::DriverAccess)?;
     let path_offset = offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
@@ -392,7 +522,7 @@ fn control_interface() -> Result<Vec<u16>, Failure> {
         .position(|unit| *unit == 0)
         .filter(|end| *end > 0)
         .ok_or(Failure::DriverAccess)?;
-    Ok(path[..=end].to_vec())
+    Ok((path[..=end].to_vec(), device))
 }
 
 fn interface_data() -> SP_DEVICE_INTERFACE_DATA {
@@ -456,6 +586,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redacted_inventory_requires_the_exact_live_lease_and_monitor() {
+        let lease = LeaseIds {
+            id: MIN_LEASE_ID + 1,
+            display: 123,
+            owner_capability: [1; 32],
+        };
+        let mut state = DisplayState {
+            reply: message(),
+            count: 1,
+        };
+        put(&mut state.reply, 32, 2u32.to_le_bytes());
+        put(&mut state.reply, 48, lease.display.to_le_bytes());
+        put(&mut state.reply, 72, 7u32.to_le_bytes());
+        put(&mut state.reply, 76, 20489u32.to_le_bytes());
+        let mut live = [0; 48];
+        put(&mut live, 16, lease.id.to_le_bytes());
+        put(&mut live, 24, 1u32.to_le_bytes());
+        put(&mut live, 36, 1u32.to_le_bytes());
+        assert!(state.confirms(lease, 7, 20489, &live));
+        assert!(!state.confirms(lease, 8, 20489, &live));
+        assert!(!state.confirms(lease, 7, 20488, &live));
+        for offset in [16, 24, 36, 40] {
+            let mut stale = live;
+            stale[offset] ^= 1;
+            assert!(!state.confirms(lease, 7, 20489, &stale));
+        }
+        put(&mut state.reply, 40, (lease.id + 1).to_le_bytes());
+        assert!(!state.confirms(lease, 7, 20489, &live));
+        put(&mut state.reply, 40, lease.id.to_le_bytes());
+        assert!(state.confirms(lease, 7, 20489, &live));
+        state.count = 2;
+        state.reply.copy_within(32..136, 136);
+        assert!(!state.confirms(lease, 7, 20489, &live));
+    }
+
+    #[test]
     fn apollo_monitor_identity_is_independent_of_the_owned_lease() {
         let mode = Mode {
             width: 1920,
@@ -491,8 +657,10 @@ mod tests {
         // discovery. Installed-driver access must confirm the exact ABI.
         match Driver::open(false) {
             Ok(driver) => {
-                assert!(driver.state().is_ok());
-                println!("Installed Sunshine virtual display driver ABI confirmed");
+                let (permanent, temporary) = driver.inventory_counts().unwrap();
+                println!(
+                    "Sunshine ABI confirmed with {permanent} permanent and {temporary} temporary displays"
+                );
             }
             Err(Failure::Unavailable) => println!("Sunshine virtual display interface absent"),
             Err(cause) => panic!("{cause}"),

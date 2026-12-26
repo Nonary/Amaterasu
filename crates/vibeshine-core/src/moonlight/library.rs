@@ -120,6 +120,22 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn foreground_identity(&self) -> Option<(&'static str, String)> {
+        if let Some(id) = &self.steam_id {
+            return Some(("steam", id.clone()));
+        }
+        if let Some(id) = self.lutris_id {
+            return Some(("lutris", id.to_string()));
+        }
+        let cmd = self.command.trim_start();
+        let executable = match cmd.chars().next()? {
+            quote @ ('"' | '\'') => cmd[1..].split_once(quote)?.0,
+            _ => cmd.split_whitespace().next()?,
+        };
+        Some(("executable", executable.to_owned()))
+    }
+
     pub(super) fn has_command(&self) -> bool {
         !self.command.trim().is_empty()
     }
@@ -214,7 +230,7 @@ fn available_apps(records: &[Value], controls: &SessionControls) -> Vec<App> {
     apps
 }
 #[cfg(test)]
-fn catalog_records(records: &[Value]) -> Vec<App> {
+pub(super) fn catalog_records(records: &[Value]) -> Vec<App> {
     use vibeshine_sdk::client::Protocol;
     controls_catalog(
         records,
@@ -419,7 +435,13 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
             unsupported_options: overrides.is_some_and(|values| {
                 values
                     .keys()
-                    .any(|key| !frame_limiter::is_application_option(key))
+                    .any(|key| {
+                        #[cfg(target_os = "linux")]
+                        if super::rtx_hdr::application_option(key) {
+                            return false;
+                        }
+                        !frame_limiter::is_application_option(key)
+                    })
             }) || [
                 "gen1-framegen-fix",
                 "gen2-framegen-fix",

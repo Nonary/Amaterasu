@@ -56,6 +56,25 @@ struct State {
 pub(in crate::moonlight) struct Standard(Arc<Mutex<State>>);
 
 impl Standard {
+    // The console serves discovery before the remote process even exists.
+    // Qualify codecs on this desktop before its first RTSP DESCRIBE.
+    #[cfg(windows)]
+    pub fn warm_desktop(&self, pairing: &Pairing, logger: &Logger) {
+        self.profiles(pairing, true, logger);
+        let until = Instant::now() + Duration::from_secs(4);
+        while self.0.lock().unwrap_or_else(|e| e.into_inner()).running {
+            if Instant::now() >= until {
+                let _ = logger.log_warning(
+                    "Desktop encoder discovery is still running",
+                    "The worker reached its initial codec qualification deadline",
+                    "Only profiles verified so far are available for this connection",
+                );
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     pub fn profiles(&self, pairing: &Pairing, allow_probe: bool, logger: &Logger) -> Offer {
         let Ok(settings) = pairing.config.snapshot() else {
             let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());

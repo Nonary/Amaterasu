@@ -1,5 +1,5 @@
 [Unit]
-Description=Vibeshine core and web console
+Description=Amaterasu core and web console
 StartLimitIntervalSec=0
 
 [Service]
@@ -10,7 +10,7 @@ StateDirectory=vibeshine2
 StateDirectoryMode=0700
 # vibeshine-launch passes on CAP_SYS_NICE and then sets NoNewPrivileges itself.
 # Setting NoNewPrivileges here would stop it from receiving the capability.
-ExecStart=/usr/local/libexec/vibeshine2/vibeshine-launch /usr/local/libexec/vibeshine2/vibeshine-core serve %S/vibeshine2/core.sqlite --init-port 48989
+ExecStart=/usr/local/libexec/vibeshine2/vibeshine-launch /usr/local/libexec/vibeshine2/vibeshine-core serve %S/vibeshine2/core.sqlite --init-port 48989 --lan
 Restart=on-failure
 RestartSec=3
 UMask=0077

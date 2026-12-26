@@ -737,8 +737,8 @@
         "presetFpsOnly": "FPS only",
         "presetHorizontal": "Horizontal",
         "provider": "Limiter provider",
-        "providerAuto": "Automatic — Proton limiter + MangoHUD overlay",
-        "providerDescription": "Automatic uses Proton's built-in DXVK or vkd3d-proton limiter and keeps the MangoHUD overlay visible. On native Linux, games started through supported Proton installations while streaming are also covered when launched outside Amaterasu. Start the stream before the game; running games retain their launch-time limit. Proton supports frame-generated output. Choose MangoHUD for early or late limiter timing.",
+        "providerAuto": "Automatic — MangoHUD first, then Proton",
+        "providerDescription": "Automatic uses MangoHUD when available and falls back to Proton. The MangoHUD overlay stays visible when available. On native Linux, games started through supported Proton installations while streaming are also covered when launched outside Amaterasu. Start the stream before the game; running games retain their launch-time limit. Proton supports frame-generated output. Choose MangoHUD for early or late limiter timing.",
         "providerMangoHud": "MangoHUD",
         "providerMangoHudProton": "MangoHUD + Proton",
         "providerProton": "Proton DXVK/VKD3D",
@@ -2096,6 +2096,11 @@
           "description": "Keep up to four virtual monitors outside streams. 0 creates them only when needed.",
           "label": "Always-available virtual displays"
         },
+        "dd_virtual_display_rotation": {
+          "description": "Rotate the Sunshine remote session monitor for this stream. The console and standard Windows RDP displays keep their orientation.",
+          "label": "Remote display rotation",
+          "degrees": "{value}°"
+        },
         "dd_virtual_display_scale": {
           "description": "@:config.virtual_display_scale_desc",
           "label": "@:config.virtual_display_scale_label"
@@ -2157,7 +2162,7 @@
           "label": "Capture timing (virtual screen refresh)"
         },
         "frame_limiter_provider": {
-          "description": "Used by manual limiting and automatic virtual-screen game smoothness. On Linux, Automatic uses the frame-generation-capable Proton limiter and presents MangoHUD; on Windows it prefers RTSS, then NVIDIA Control Panel."
+          "description": "Automatic uses MangoHUD then Proton on Linux, or RTSS then NVIDIA Control Panel on Windows. Select None to disable limiting."
         },
         "frame_limiter_fps_limit": {
           "description": "0 follows the stream rate. A nonzero value also replaces the automatically calculated virtual-screen limit."
@@ -2522,7 +2527,7 @@
           "vrr": "VRR — always 1000 Hz, frames captured within 1 ms"
         },
         "frame_limiter_provider": {
-          "autoLinux": "Automatic — Proton limiter + MangoHUD overlay",
+          "autoLinux": "Automatic — MangoHUD first, then Proton",
           "mangohud": "MangoHUD",
           "mangohudProton": "MangoHUD + Proton",
           "proton": "Proton DXVK/VKD3D",

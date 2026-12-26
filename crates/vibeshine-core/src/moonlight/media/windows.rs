@@ -80,7 +80,9 @@ impl DisplayHold {
     }
 
     pub(in crate::moonlight) fn is_virtual_selection(&self) -> bool {
-        self.virtual_session.is_some() || self.output.is_none() && self.policy.virtual_required
+        self.policy.remote_output.is_some()
+            || self.virtual_session.is_some()
+            || self.output.is_none() && self.policy.virtual_required
     }
 
     pub(super) fn for_pause(&self, retains_application: bool, logger: &Logger) -> Self {
@@ -92,7 +94,7 @@ impl DisplayHold {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .ownership()
-                    == Ownership::Created
+                    != Ownership::Borrowed
             })
         {
             if retains_application {
@@ -148,13 +150,29 @@ impl DisplayHold {
             .as_ref()
             .and_then(|session| session.monitor());
         let id = identity.as_ref().map(|m| m.display_id);
-        let prepared = virtual_display::prepare_with_identity(
+        // Remote Monitor requires its own per-device display. The existing
+        // RDS sign-in screen cannot satisfy that separate authority.
+        if ctx
+            .hooks
+            .client
+            .as_ref()
+            .is_some_and(|s| s.remote_monitor().is_some())
+            && virtual_display::in_remote_session()?
+        {
+            ctx.warn(
+                "The RDS monitor is already the session desktop",
+                "A private additional monitor cannot borrow the sign-in monitor",
+            );
+            return Err(virtual_display::Failure::Source.into());
+        }
+        let prepared = virtual_display::prepare_with_layout(
             virtual_display::Request {
                 mode: ctx.hooks.virtual_mode(mode),
                 selection,
                 hdr: hdr && policy.allow_hdr_switch,
             },
             identity,
+            policy.remote_layout,
             ctx.logger.clone(),
             || ctx.stopped() || Instant::now() >= deadline,
         );
@@ -181,7 +199,7 @@ impl DisplayHold {
                 io::Error::other("The selected virtual display could not be verified").into(),
             );
         }
-        if policy.layout_change_requested {
+        if policy.layout_change_requested && session.ownership() != Ownership::Remote {
             ctx.warn(
                 "The requested virtual display layout would change other monitors",
                 "The host activates the verified virtual output in an extended layout",
@@ -346,7 +364,8 @@ impl WindowsRoute {
         retained: &CaptureRetention,
         hooks: &crate::moonlight::extensions::Bindings,
     ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
-        let first = match self.open(logger, display, retained, hooks) {
+        let timeout = Duration::from_millis(250);
+        let first = match self.open(logger, display, retained, hooks, timeout) {
             Ok(capture) => return Ok(capture),
             Err(error) => error,
         };
@@ -354,7 +373,7 @@ impl WindowsRoute {
             if route.0 == self.0 || route.0.hdr() != self.0.hdr() || route.cpu() != self.cpu() {
                 continue;
             }
-            if let Ok(capture) = route.open(logger, display, retained, hooks) {
+            if let Ok(capture) = route.open(logger, display, retained, hooks, timeout) {
                 let _ = logger.log_warning(
                     "The original Windows capture route could not reopen",
                     "An alternate provider opened the same monitor with a compatible input layout",
@@ -367,12 +386,13 @@ impl WindowsRoute {
         Err(first)
     }
 
-    pub(super) fn open(
+    fn open(
         self,
         logger: &Logger,
         display: &DisplayHold,
         retained: &CaptureRetention,
         hooks: &crate::moonlight::extensions::Bindings,
+        timeout: Duration,
     ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
         if !display.virtual_live() {
             let _ = logger.log_warning(
@@ -394,7 +414,7 @@ impl WindowsRoute {
         let mode = display.mode;
         CaptureLayer::start_with_context_mapped_bounded(
             logger.clone(),
-            Some(Duration::from_millis(250)),
+            Some(timeout),
             move |context| {
                 let source = if self.0 == CaptureRoute::Gdi {
                     WindowsCapture::open_pinned_scaled(&output, mode.width, mode.height, &context)?
@@ -482,9 +502,32 @@ pub(in crate::moonlight) fn prepare(
     } else {
         resume_display.map_or(launch_policy, |display| &display.policy)
     };
+    if let Some(output) = &policy.remote_output {
+        let pinned = resume_display
+            .and_then(|display| display.output.as_ref())
+            .unwrap_or(output);
+        crate::capture::verify_remote_output(pinned, ctx.logger)?;
+    }
     let prefer_ddx = resume_display.map_or(preference == Some("ddx"), |display| display.prefer_ddx);
-    let retained =
-        resume_display.filter(|display| display.output.is_some() && display.virtual_live());
+    let retained = resume_display.filter(|display| {
+        if display.output.is_none() || !display.virtual_live() {
+            return false;
+        }
+        // An unshared RDS monitor can be resized in place on resume. The
+        // old service connection restores first. Viewers never change it.
+        if !display.shared_lease()
+            && let Some(lease) = &display.virtual_session
+        {
+            let worker = lease.worker.lock().unwrap_or_else(|e| e.into_inner());
+            if worker.ownership() == Ownership::Remote
+                && (worker.mode() != ctx.hooks.virtual_mode(config.mode)
+                    || worker.hdr_enabled() != (requested_hdr && policy.allow_hdr_switch))
+            {
+                return false;
+            }
+        }
+        true
+    });
     if let Some(display) = resume_display {
         ctx.check_monitor(display, &mut request)?;
     }
@@ -521,7 +564,13 @@ pub(in crate::moonlight) fn prepare(
             deadline,
         ) {
             Ok(display) => display,
-            Err(error) if policy.virtual_required || ctx.stopped() => {
+            Err(error)
+                if policy.virtual_required
+                    || ctx.stopped()
+                    || (virtual_display::in_remote_session() != Ok(false)
+                        && error.downcast_ref::<virtual_display::Failure>()
+                            != Some(&virtual_display::Failure::RemoteUnavailable)) =>
+            {
                 let cause = "The configured virtual output could not be verified and the launch requires that output";
                 ctx.warn(
                     cause,
@@ -555,7 +604,9 @@ pub(in crate::moonlight) fn prepare(
             Err(_) => {
                 ctx.warn(
                     "The automatic virtual display could not be prepared",
-                    "The host tries the configured physical desktop for this automatic selection",
+                    if virtual_display::in_remote_session()==Ok(true) {
+                        "The host tries capture on the current RDP desktop without modifying it"
+                    } else { "The host tries the configured physical desktop for this automatic selection" },
                 );
                 None
             }
@@ -569,7 +620,10 @@ pub(in crate::moonlight) fn prepare(
         display.mode = config.mode;
         display
     } else {
-        let output = CaptureOutput::select(policy.output.as_deref(), ctx.logger)?;
+        let output = match &policy.remote_output {
+            Some(output) => output.clone(),
+            None => CaptureOutput::select(policy.output.as_deref(), ctx.logger)?,
+        };
         let requested_mode = ctx.hooks.base_display_mode(config.mode);
         let physical_policy = option("dd_configuration_option");
         let requested_manage = matches!(
@@ -587,9 +641,9 @@ pub(in crate::moonlight) fn prepare(
         }
         let automatic_mode = option("dd_resolution_option") == Some("auto")
             && option("dd_refresh_rate_option") == Some("auto");
-        let interface = output
-            .monitor_interface()
-            .filter(|_| requested_manage && automatic_mode);
+        let interface = output.monitor_interface().filter(|_| {
+            requested_manage && automatic_mode && virtual_display::in_remote_session() == Ok(false)
+        });
         let mode = if let Some(interface) = interface {
             let prepared = display::prepare(
                 display::Request {
@@ -625,7 +679,8 @@ pub(in crate::moonlight) fn prepare(
         } else {
             if requested_manage {
                 ctx.warn(
-                    if automatic_mode { "The selected Windows display has no unambiguous monitor interface" }
+                    if virtual_display::in_remote_session()!=Ok(false) { "Windows owns mode changes for the selected RDP desktop" }
+                    else if automatic_mode { "The selected Windows display has no unambiguous monitor interface" }
                     else { "The Windows physical-output provider supports automatic resolution and refresh together" },
                     "The host leaves display settings intact and can scale the captured picture",
                 );
@@ -647,7 +702,13 @@ pub(in crate::moonlight) fn prepare(
         && display
             .output
             .as_ref()
-            .is_some_and(|output| output.hdr_state().is_ok_and(|state| state.is_some()));
+            .is_some_and(|output| output.hdr_state().is_ok_and(|state| state.is_some()))
+        && display.virtual_session.as_ref().is_none_or(|lease| {
+            let worker = lease.worker.lock().unwrap_or_else(|e| e.into_inner());
+            worker.ownership() != Ownership::Remote
+                || !policy.allow_hdr_switch
+                || worker.hdr_enabled()
+        });
     if config.hdr_requested && !hdr_available {
         ctx.warn(
             "The selected Windows output has no verified HDR presentation for this codec",
@@ -739,10 +800,26 @@ pub(in crate::moonlight) fn prepare(
         if !route.0.hdr() && candidate.video.color.space == ColorSpace::Bt2020Pq {
             candidate.video.color.space = ColorSpace::Bt709;
         }
+        // Use fixed stage descriptions here. Provider errors can contain
+        // device paths or other details unsuitable for the session log.
+        // Two desktops can initialize FP16 swap chains on the same GPU
+        // concurrently. Both HDR providers need a cold-start opportunity
+        // before falling back to SDR. Keep the overall PLAY deadline.
+        let budget = Duration::from_millis(match (route.0.hdr(), index) {
+            (true, 0) => 2500,
+            (true, _) => 1000,
+            (false, 0) => 1500,
+            _ => 250,
+        });
+        let timeout = budget.min(deadline.saturating_duration_since(Instant::now()));
+        let mut cause = "capture initialization failed";
         let result = (|| {
             let capture = route
-                .open(ctx.logger, &display, &retained, &ctx.hooks)
+                .open(ctx.logger, &display, &retained, &ctx.hooks, timeout)
                 .inspect_err(|error| {
+                    if matches!(error, LayerError::TimedOut(_)) {
+                        cause = "capture initialization timed out";
+                    }
                     if let LayerError::Provider(_, cause) = error
                         && cause.is::<FrameSizeMismatch>()
                     {
@@ -751,6 +828,7 @@ pub(in crate::moonlight) fn prepare(
                         );
                     }
                 })?;
+            cause = "capture did not return a matching first frame";
             let first = wait_for_first_frame(ctx, &capture, candidate, deadline)?;
             let hdr_state = frame_hdr_state(&first, candidate.hdr_requested);
             let mut encode_config = encoder_configuration(
@@ -778,6 +856,7 @@ pub(in crate::moonlight) fn prepare(
             earlier_encode_inconclusive = true;
             let hooks = ctx.hooks.clone();
             let color = hooks.prepare_color(&mut encode_config, ctx.logger);
+            cause = "encoder initialization failed for the captured format";
             let encoder = EncoderModule::start_configured(
                 &snapshot.value,
                 pending.as_ref().unwrap_or(&registry),
@@ -786,9 +865,11 @@ pub(in crate::moonlight) fn prepare(
                 ctx.hooks.prefer_encoder(),
                 move |context| hooks.picture_encoder(context, color),
             )?;
+            cause = "the encoder could not bind to the pending PLAY request";
             encoder.bind_admission(attempt.target())?;
             let mut hdr_states = VecDeque::new();
             let mut video_traces = trace::Frames::new(config.encoding_fps());
+            cause = "the encoder did not return a compatible first picture";
             let initial_units = qualify_capture_encoder(
                 ctx,
                 &capture,
@@ -877,7 +958,7 @@ pub(in crate::moonlight) fn prepare(
             }
             Err(error) => {
                 ctx.warn(
-                    "A Windows capture and encoder route did not deliver a compatible picture",
+                    &format!("{}: {cause}", route.0.name()),
                     if more_routes {
                         "The host checks the next route for the same output"
                     } else {

@@ -1,6 +1,7 @@
 use super::{App, GLOBAL_PREP, PREP_GATE, Prep, local_prep};
 #[cfg(test)]
 use super::{catalog_records, global_prep, resource, xml};
+use crate::frame_limiter::proton::{LaunchColor, Limiter};
 use crate::{
     frame_limiter,
     moonlight::steam_tracking::{Retirement, Tracker},
@@ -14,10 +15,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vibeshine_sdk::{
-    application::ApplicationExit, frame_limiter::AutomaticPolicy, library::LibraryEntryKind,
-    logging::Logger,
-};
+use vibeshine_sdk::{application::ApplicationExit, library::LibraryEntryKind, logging::Logger};
 
 fn shell(command: &str, dir: Option<&str>) -> Command {
     let mut c = Command::new("/bin/sh");
@@ -228,12 +226,6 @@ fn run_undo(
     }
     result
 }
-struct Limiter {
-    policy: frame_limiter::Policy,
-    context: AutomaticPolicy,
-    backend: Arc<OnceLock<frame_limiter::Backend>>,
-}
-
 pub(super) struct Running {
     child: Option<Child>,
     anchor: Option<Child>,
@@ -257,6 +249,7 @@ pub(super) struct Running {
     started: Option<Instant>,
     detached: bool,
     limiter: Option<Limiter>,
+    launch_color: Option<LaunchColor>,
     launch_plan: Option<super::launch_plan::Plan>,
     proton_policy: Option<frame_limiter::proton::Lease>,
 }
@@ -285,6 +278,7 @@ impl Running {
             started: None,
             detached: false,
             limiter: None,
+            launch_color: None,
             launch_plan: None,
             proton_policy: None,
         }
@@ -458,28 +452,31 @@ impl Running {
         }
         check_cancelled()?;
         let limiter = self.limiter.take();
-        let backend = limiter.as_ref().and_then(|limiter| {
-            if let Some(app_id) = app.steam_id.as_deref() {
-                self.proton_policy = frame_limiter::proton::Lease::start(
-                    &limiter.policy,
-                    limiter.context,
-                    app_id,
-                    limiter.backend.clone(),
-                    &self.logger,
-                );
-                return None;
-            }
-            if app.external_launcher {
-                frame_limiter::warn(
-                    &self.logger,
-                    "The external launcher owns the game's environment",
-                );
-                return None;
-            }
-            limiter
-                .policy
-                .apply(&mut command, limiter.context, &self.logger)
-        });
+        // Steam may already be running. Publish the game policy before the
+        // handoff even when the operator has disabled frame limiting.
+        if let Some(app_id) = app.steam_id.as_deref() {
+            self.proton_policy = frame_limiter::proton::Lease::start(
+                limiter.as_ref(),
+                self.launch_color,
+                app_id,
+                &self.logger,
+            );
+        }
+        let backend = limiter
+            .as_ref()
+            .filter(|_| app.steam_id.is_none())
+            .and_then(|limiter| {
+                if app.external_launcher {
+                    frame_limiter::warn(
+                        &self.logger,
+                        "The external launcher owns the game's environment",
+                    );
+                    return None;
+                }
+                limiter
+                    .policy
+                    .apply(&mut command, limiter.context, &self.logger)
+            });
         // Capture the baseline before the launcher can hand off to Steam or Lutris.
         let tracker = self
             .tracking_directory
@@ -756,6 +753,7 @@ pub(in crate::moonlight) struct Provider {
     logger: Logger,
     running: Option<Running>,
     limiter: Option<Limiter>,
+    launch_color: Option<LaunchColor>,
     pub(super) launch_plan: Option<super::launch_plan::Plan>,
     placement: Option<vibeshine_display_engine::linux::placement::Placement>,
     pairing: Option<Arc<crate::pairing::Pairing>>,
@@ -773,6 +771,7 @@ impl Provider {
             logger,
             running: None,
             limiter: None,
+            launch_color: None,
             launch_plan: None,
             placement,
             pairing: None,
@@ -785,6 +784,26 @@ impl Provider {
         self.pairing = Some(pairing);
         self
     }
+    pub(in crate::moonlight) fn with_launch_color(mut self, color: Option<LaunchColor>) -> Self {
+        // Only the Proton hook knows the Steam game uses Proton. Direct
+        // commands get the Vulkan WSI default without forcing a Wine driver.
+        if self.app.steam_id.is_none()
+            && color == Some(LaunchColor::WaylandHdr)
+            && self
+                .app
+                .environment
+                .get("ENABLE_HDR_WSI")
+                .is_none_or(String::is_empty)
+            && std::env::var_os("ENABLE_HDR_WSI").is_none_or(|v| v.is_empty())
+        {
+            self.app
+                .environment
+                .insert("ENABLE_HDR_WSI".into(), "1".into());
+        }
+        self.launch_color = color;
+        self
+    }
+
     pub(in crate::moonlight) fn with_limiter(
         mut self,
         policy: Option<frame_limiter::Policy>,
@@ -811,6 +830,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
     ) -> vibeshine_sdk::stream::ProviderResult<()> {
         let running = self.running.insert(Running::new(&self.app, &self.logger));
         running.limiter = self.limiter.take();
+        running.launch_color = self.launch_color;
         running.launch_plan = self.launch_plan.take();
         if let Some(pairing) = self.pairing.take().filter(|_| self.app.has_command()) {
             running.tracking_directory = if let Some(id) = &self.app.steam_id {
@@ -987,6 +1007,33 @@ mod tests {
     }
 
     #[test]
+    fn direct_hdr_launch_preserves_explicit_values_and_skips_proton_defaults() {
+        let logger = Logger::with_diagnostics(|_| Ok(()));
+        for (steam, color, explicit, expected) in [
+            ("", LaunchColor::WaylandHdr, Some("0"), Some("0")),
+            ("", LaunchColor::Sdr10, None, None),
+            ("", LaunchColor::Hdr, None, None),
+            ("427", LaunchColor::WaylandHdr, None, None),
+        ] {
+            let mut app = catalog_records(&[
+                json!({"uuid":"color-test", "name":"Game", "cmd":"true", "steam-id":steam}),
+            ])
+            .remove(0);
+            if let Some(value) = explicit {
+                app.environment
+                    .insert("ENABLE_HDR_WSI".into(), value.into());
+            }
+            let provider =
+                Provider::new(app, vec![], logger.clone(), None).with_launch_color(Some(color));
+            let env = provider.app.environment_at("RUNNING");
+            assert_eq!(env.get("ENABLE_HDR_WSI").map(String::as_str), expected);
+            for key in ["PROTON_ENABLE_HDR", "PROTON_ENABLE_WAYLAND", "DXVK_HDR"] {
+                assert!(!env.contains_key(key));
+            }
+        }
+    }
+
+    #[test]
     fn frame_limiter_reaches_the_owned_child_and_recovers_after_soft_failure() {
         use std::sync::atomic::AtomicBool;
         use vibeshine_sdk::{
@@ -1020,7 +1067,7 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let cmd = if expected.is_some() {
-                r#"printf '%s:%s' "$DXVK_FRAME_RATE" "$VKD3D_FRAME_RATE" > cap; exec sleep 30"#
+                r#"printf '%s:%s:%s' "$DXVK_FRAME_RATE" "$VKD3D_FRAME_RATE" "$ENABLE_HDR_WSI" > cap; exec sleep 30"#
             } else {
                 "printf fallback > cap; exec sleep 30"
             };
@@ -1031,11 +1078,13 @@ mod tests {
             .remove(0);
             let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
             let backend = Arc::<OnceLock<_>>::default();
-            let mut provider = Provider::new(app, vec![], logger.clone(), None).with_limiter(
-                frame_limiter::Policy::read(&settings, None),
-                60,
-                backend.clone(),
-            );
+            let mut provider = Provider::new(app, vec![], logger.clone(), None)
+                .with_limiter(
+                    frame_limiter::Policy::read(&settings, None),
+                    60,
+                    backend.clone(),
+                )
+                .with_launch_color(Some(LaunchColor::WaylandHdr));
             let launch =
                 Completion::run(|decision| provider.launch(&request, &scope.context(), decision));
             assert!(launch.result.is_ok());
@@ -1051,7 +1100,11 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             };
             if let Some((dxvk, vkd3d)) = expected {
-                assert_eq!(output, format!("{dxvk}:{vkd3d}"));
+                let wsi = std::env::var("ENABLE_HDR_WSI")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| "1".into());
+                assert_eq!(output, format!("{dxvk}:{vkd3d}:{wsi}"));
                 assert_eq!(backend.get(), Some(&frame_limiter::Backend::Proton));
             } else {
                 assert_eq!(output, "fallback");

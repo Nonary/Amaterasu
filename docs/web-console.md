@@ -35,6 +35,22 @@ That example prefers **https://127.0.0.1:48990/** for the console. When a requir
 
 To pair a LAN device, append its IPv4 address to the command. On Linux and Windows x64, LAN-enabled Core publishes **Amaterasu** over mDNS so Moonlight can find the selected HTTP port. You can also add the host manually with its IPv4 address and HTTP port. Core grants Moonlight access to the specified device IPs and loopback. The management listener stays on loopback. Choose **Devices → Pair a device**, match the request to its address and submit the four digits displayed by Moonlight. The Devices page lists trusted certificates and can revoke an individual pairing.
 
+### Approve Tsuki from a phone
+
+Set up the administrator account locally first. Windows Setup enables private network access by default. The installed Linux user service uses `--lan`. For a manual launch with automatic LAN access, run the following command.
+
+```sh
+cargo run --locked -p vibeshine-host -- serve ~/.local/state/vibeshine/core.sqlite --lan
+```
+
+Any phone on the same directly connected private IPv4 subnet can open the HTTPS pairing page. You do not need to enter the phone’s address. A manual list of streaming clients in place of `--lan` restricts streaming to those clients and phone access to their local subnets. A manual launch without either option stays local. The full management console always stays on loopback.
+
+Enable pairing and LAN WebUI access. The phone uses TCP base + 2 (normally 47991, or 48991 with the Linux unit’s preferred port). Windows Setup allows the installed core’s TCP and UDP ports from the local subnet on private profiles. The Linux unit controls application access and leaves system firewall policy to the distribution. Use the PIN form on the PC if the port is unavailable or Wi-Fi client isolation prevents the phone connecting.
+
+1. Start pairing on Tsuki. Scan the QR beside the PIN directly from that screen. Keep the code private. It expires after at most two minutes.
+2. Check the host address. For a self-signed certificate, compare the SHA-256 fingerprint with **Devices → Pair a device → Verify phone pairing** in the local console before entering credentials. If you cannot verify the certificate, use the local PIN form.
+3. Sign in if prompted. A valid session goes straight to review. Check the PC and Tsuki address, enter a client name and choose **Approve pairing**, or choose **Deny**. Wait for Tsuki to confirm completion.
+
 For a packaged binary, set `VIBESHINE_WEB_DIR` to the deployed contents of `web/dist`. Source builds look for the bundle in the checkout. The original positional pairing command remains available for terminal PIN approval.
 
 ## Persistent Linux service
@@ -183,13 +199,26 @@ verified virtual monitor. The host creates temporary owned outputs or borrows
 an explicitly selected permanent Sunshine monitor. It keeps other monitors
 in their current topology. A paused application can retain its virtual output.
 
-The Sunshine 1.6.3 driver uses control protocol 3.7 and restricts temporary
-lease operations to its authorized service context. The installed broker's
-interactive commands manage permanent outputs. Temporary leases use the
-trusted LocalSystem runtime in the presenting session. An elevated interactive
-administrator receives the driver's access decision. Automatic display
-selection can then try the pinned physical route. An explicit virtual choice
-keeps its requested source.
+In RDP, **Plugins → Drivers** checks the Sunshine Remote Display Driver in
+the current Windows session. Its sign-in monitor supports per-stream refresh,
+resolution, rotation, scale and HDR through protocol 3.10 and the matching
+display service. Normal Microsoft RDP desktops use Windows display settings.
+The packaged multiseat guide covers prerequisites and the live HDR check.
+
+Sunshine 1.6.3 restricts its protocol 3.7 control interface to service
+accounts. For temporary virtual displays, run
+`.\Install-DisplayService.ps1` from an elevated Windows PowerShell in the
+extracted Windows package. The **AmaterasuDisplay** service starts automatically
+and accepts only local administrators and SYSTEM. Each connection uses its own
+driver handle. Only the creating connection can renew or remove its display.
+Desktop activation and capture stay in the presenting user session.
+
+Run `.\vibeshine-core.exe drivers check` as administrator to confirm that the
+driver answers version and inventory queries. An explicit virtual request still
+needs a verified lease and monitor. Automatic selection can use a physical
+output when virtual capture is unavailable. To uninstall, stop virtual streams
+and run `.\Install-DisplayService.ps1 -Remove`. This leaves the Sunshine driver
+and permanent display settings intact.
 
 **Input** controls which devices are available on new connections. The
 host applies the keyboard, mouse and native pen/touch switches alongside
@@ -237,8 +266,11 @@ The frame limiter applies to a game's main command when Amaterasu launches it.
 Set the limit to zero to follow the negotiated stream FPS, or use a fixed limit
 with up to three decimal places. Proton applies renderer limits through DXVK and
 vkd3d-proton. DXVK uses whole FPS. MangoHUD can cap a game or provide the overlay
-while Proton caps it. If MangoHUD is unavailable, Auto and MangoHUD + Proton use
-Proton alone.
+while Proton caps it. Automatic uses MangoHUD whenever it is available and
+falls back to Proton otherwise. The Proton hook also falls back if it cannot
+expose the host MangoHUD layer in Steam's container. This choice is independent
+of the game and renderer. Proton + MangoHUD keeps the cap in Proton and uses
+MangoHUD only for the overlay.
 
 The application keeps its launch policy when the stream pauses and resumes.
 Changes apply on the next new game launch. Automatic mode activates for a
@@ -246,8 +278,20 @@ prepared Virtual Screen and for catalog entries with an active frame-generation
 mode or Lossless Scaling rate. A fixed limit takes priority over the Lossless
 Scaling rate and negotiated stream FPS.
 
-For a Steam-hosted Proton game, install the hook once for the Proton tool the
-game uses.
+### KDE Wayland HDR and Steam games
+
+Enable **KDE Wayland HDR compatibility** in the Linux display settings for games
+that need native Wayland. The switch defaults to off. On an HDR stream from a
+Wayland desktop, Core supplies `ENABLE_HDR_WSI=1` to direct launches. For Steam
+games the Proton hook also supplies `PROTON_ENABLE_WAYLAND=1`. The hook uses the
+verified capture color for `PROTON_ENABLE_HDR` and `DXVK_HDR` regardless of that
+switch. Both default to 1 for HDR and 0 for SDR, including 10-bit SDR and HDR
+fallback. The Wayland flags are omitted on SDR and X11. Explicit values such as
+`PROTON_ENABLE_WAYLAND=0` take precedence.
+
+Install the hook for the Proton tool the game uses, or rerun the installer to
+upgrade the original frame limiter hook. Color support works with the limiter
+disabled. Start a new streamed game for the change to take effect.
 
 ```sh
 python3 packaging/linux/proton/install_hook.py "/path/to/Proton"

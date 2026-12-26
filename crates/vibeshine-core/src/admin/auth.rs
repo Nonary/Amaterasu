@@ -45,6 +45,8 @@ struct Account {
 }
 #[derive(Serialize, Deserialize)]
 struct Session {
+    #[serde(default)]
+    pairing_only: bool,
     csrf: String,
     created_at: u64,
     #[serde(default)]
@@ -64,6 +66,12 @@ struct ApiToken {
 struct Scope {
     path: String,
     methods: Vec<String>,
+}
+
+pub(super) struct SessionPolicy {
+    pub remember: bool,
+    pub ttl: u64,
+    pub pairing_only: bool,
 }
 
 pub(super) struct Auth {
@@ -202,11 +210,15 @@ impl Auth {
         &self,
         name: &str,
         password: &str,
-        remember: bool,
         previous: &str,
-        ttl: u64,
         agent: &str,
+        policy: SessionPolicy,
     ) -> Result<String, Fault> {
+        let SessionPolicy {
+            remember,
+            ttl,
+            pairing_only,
+        } = policy;
         {
             let mut attempts = self.attempts.lock().unwrap();
             attempts.retain(|at| at.elapsed() < Duration::from_secs(60));
@@ -233,6 +245,7 @@ impl Auth {
             a.sessions.insert(
                 fingerprint(&id),
                 Session {
+                    pairing_only,
                     csrf: token()?,
                     created_at: now(),
                     last_seen: now(),
@@ -251,12 +264,12 @@ impl Auth {
         }
         Ok(cookie)
     }
-    pub fn context(&self, id: &str) -> Result<(bool, bool, String), Fault> {
+    pub fn context(&self, id: &str, phone: bool) -> Result<(bool, bool, String), Fault> {
         let a = self.read()?;
         let session = a
             .as_ref()
             .and_then(|a| a.sessions.get(&fingerprint(id)))
-            .filter(|s| self.active(s));
+            .filter(|s| self.active(s) && (phone || !s.pairing_only));
         if session.is_some_and(|s| now().saturating_sub(s.last_seen.max(s.created_at)) >= 60) {
             self.edit(|a| {
                 let s = a

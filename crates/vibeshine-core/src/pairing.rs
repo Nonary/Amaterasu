@@ -69,6 +69,8 @@ pub(crate) struct Client {
 struct Attempt {
     server_stopping: Arc<AtomicBool>,
     ticket: u64,
+    salt: [u8; 16],
+    qr_expires: Instant,
     expires: Instant,
     name: Option<String>,
     invitation: bool,
@@ -77,9 +79,34 @@ struct Attempt {
     stage: Stage,
 }
 
+impl Attempt {
+    // Claim the sole sender before changing the name. A late approval must
+    // never rename or invalidate the winner while its HTTP worker wakes up.
+    fn approve(&mut self, secret: &[u8], name: Option<&str>, qr: bool) -> bool {
+        let Stage::Waiting(sender) = &mut self.stage else {
+            return false;
+        };
+        let Some(sender) = sender.take() else {
+            return false;
+        };
+        self.name = name.map(str::to_owned);
+        sender
+            .send(Approval {
+                key: pin_key(&self.salt, secret),
+                qr,
+            })
+            .is_ok()
+    }
+}
+
 type Key = Zeroizing<[u8; 16]>;
+struct Approval {
+    key: Key,
+    qr: bool,
+}
+
 enum Stage {
-    Waiting(Option<mpsc::Sender<Zeroizing<[u8; 4]>>>),
+    Waiting(Option<mpsc::Sender<Approval>>),
     Approved(Key),
     Challenged {
         key: Key,
@@ -164,6 +191,11 @@ impl Pairing {
     ) -> Result<Self, Error> {
         let db = vibeshine_module_state::Database::open(database)?;
         let host = Identity::open(&db, protected)?;
+        Self::from_identity(db, host, notify)
+    }
+
+    fn from_identity(db: vibeshine_module_state::Database, host: Identity,
+        notify: impl Fn(ApprovalRequest) + Send + Sync + 'static) -> Result<Self,Error> {
         let plugin_settings = vibeshine_module_state::PluginSettings::new(db);
         Ok(Self {
             #[cfg(target_os = "linux")]
@@ -190,6 +222,13 @@ impl Pairing {
             notify: Box::new(notify),
             logger: vibeshine_module_state::diagnostic_logger("vibeshine-core"),
         })
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn temporary() -> Result<Self, Error> {
+        let db = vibeshine_module_state::Database::in_memory()?;
+        let host = Identity::temporary(&db)?;
+        Self::from_identity(db, host, |_| {})
     }
 
     /// Select the trusted native source for this host's Steam catalog. It
@@ -247,11 +286,32 @@ impl Pairing {
         &self.plugin_settings
     }
 
-    /// Open encoders with a fresh snapshot of the settings edited in the console.
-    pub fn encoder(&self) -> &crate::encoder::EncoderModule {
-        &self.encoder
-    }
-
+    /// Import settings moved out of the host catalog only for a newly
+    /// registered schema. Never overwrite edits made in the plugin editor.
+    pub fn register_plugin_settings(
+        &self,
+        id: &str,
+        schema: vibeshine_sdk::settings::Schema,
+    ) -> Result<vibeshine_sdk::settings::Reader, crate::Error> {
+        let current = self.config.snapshot()?;
+        let edits: vibeshine_sdk::settings::Values = schema
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let value = current.value.options.get(&field.key)?;
+                (crate::config::default_setting(&field.key).is_none()
+                    && field.kind.accepts_value(value))
+                .then(|| (field.key.clone(), value.clone()))
+            })
+            .collect();
+        let reader = self.plugin_settings.register_builtin(id, schema)?;
+        if !edits.is_empty() && reader.snapshot()?.revision == 1 {
+            match self.plugin_settings.save(id, 1, edits) {
+                Ok(_) | Err(vibeshine_sdk::settings::Error::Conflict) => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(reader)
     }
 
     /// Verify and pin a signed User encoder from a trusted deployment file.
@@ -263,6 +323,13 @@ impl Pairing {
         self.encoder
             .configure_playback(self.plugin_settings.clone(), host, path);
         self
+    }
+
+    /// Open encoders with a fresh snapshot of the settings edited in the console.
+    pub fn encoder(&self) -> &crate::encoder::EncoderModule {
+        &self.encoder
+    }
+
     /// Create session-scoped capture layers using the settings edited in the console.
     #[cfg(target_os = "linux")]
     pub fn virtual_screen(&self) -> &crate::capture::VirtualScreenModule {
@@ -301,6 +368,67 @@ impl Pairing {
         pending
     }
 
+    // The salt commits to both DER identities and the out-of-band secret. The
+    // discovery and pairing HTTP requests never contain the secret itself.
+    fn qr_matches(&self, attempt: &Attempt, secret: &[u8; 32]) -> bool {
+        if !matches!(attempt.stage, Stage::Waiting(Some(_))) || Instant::now() >= attempt.qr_expires
+        {
+            return false;
+        }
+        let expected = hash(&[
+            b"Tsuki-QR-v1",
+            &hash(&[&self.host.cert]),
+            &hash(&[&attempt.cert]),
+            secret,
+        ]);
+        bool::from(attempt.salt[..].ct_eq(&expected[..16]))
+    }
+
+    pub(crate) fn qr_request(&self, secret: &[u8; 32]) -> Option<ApprovalRequest> {
+        let attempts = self.live();
+        self.check_pairing().ok()?;
+        let mut matches = attempts.iter().filter(|(_, a)| self.qr_matches(a, secret));
+        let (client, attempt) = matches.next()?;
+        matches.next().is_none().then_some(ApprovalRequest {
+            ticket: attempt.ticket,
+            peer: client.ip,
+        })
+    }
+
+    pub(crate) fn decide_qr(&self, ticket: u64, secret: &[u8; 32], name: Option<&str>) -> bool {
+        let mut attempts = self.live();
+        if self.check_pairing().is_err() {
+            return false;
+        }
+        let Some((client, attempt)) = attempts
+            .iter_mut()
+            .find(|(_, a)| a.ticket == ticket && self.qr_matches(a, secret))
+        else {
+            return false;
+        };
+        let Some(name) = name else {
+            let client = client.clone();
+            attempts.remove(&client);
+            return true;
+        };
+        if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return false;
+        }
+        attempt.approve(secret, Some(name.trim()), true)
+    }
+
+    pub(crate) fn qr_allowed(&self) -> bool {
+        self.config.snapshot().is_ok_and(|settings| {
+            matches!(
+                settings
+                    .value
+                    .option("origin_web_ui_allowed")
+                    .and_then(serde_json::Value::as_str),
+                Some("lan" | "wan")
+            )
+        }) && self.protocol.settings().is_ok_and(|s| s.enable_pairing)
+    }
+
     /// Supplies the Moonlight-displayed PIN to one outstanding request, once.
     pub fn submit_pin(&self, ticket: u64, pin: &str) -> bool {
         self.submit_named_pin(ticket, pin, None)
@@ -316,12 +444,7 @@ impl Pairing {
         let Some(attempt) = attempts.values_mut().find(|a| a.ticket == ticket) else {
             return false;
         };
-        let Stage::Waiting(sender) = &mut attempt.stage else {
-            return false;
-        };
-        let buffer = Zeroizing::new(pin.as_bytes().try_into().unwrap());
-        attempt.name = name.map(str::to_owned);
-        sender.take().is_some_and(|tx| tx.send(buffer).is_ok())
+        attempt.approve(pin.as_bytes(), name, false)
     }
 
     // Discovery and pairing precede dialect detection and must have one
@@ -410,6 +533,8 @@ impl Pairing {
                 Attempt {
                     server_stopping: server_stopping.clone(),
                     ticket,
+                    salt,
+                    qr_expires: deadline.min(Instant::now() + Duration::from_secs(120)),
                     expires: deadline,
                     name,
                     invitation: invitation_proof.is_some(),
@@ -438,17 +563,22 @@ impl Pairing {
             ticket,
             peer: client.ip,
         });
-        let pin = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let approval = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let mut attempts = self.live();
         let attempt = attempts
             .get_mut(&client)
             .filter(|a| a.ticket == ticket)
             .ok_or(Failure::Conflict)?;
-        let pin = pin.map_err(|_| Failure::Conflict)?;
-        attempt.stage = Stage::Approved(pin_key(&salt, &pin[..]));
+        let approval = approval.map_err(|_| Failure::Conflict)?;
+        attempt.stage = Stage::Approved(approval.key);
         attempt.expires = Instant::now() + lifetime;
+        let marker = if approval.qr {
+            "<TsukiPairQR>1</TsukiPairQR>"
+        } else {
+            ""
+        };
         Ok(format!(
-            "<plaincert>{}</plaincert>",
+            "{marker}<plaincert>{}</plaincert>",
             HEXLOWER.encode(self.host.pem.as_bytes())
         ))
     }
@@ -556,6 +686,10 @@ impl Pairing {
             .unwrap_or_else(|error| error.into_inner());
         let mut attempts = self.live();
         self.host.forget(cert)?;
+        #[cfg(any(windows, test))]
+        if let Some(broker) = &self.extensions.broker {
+            broker.update(cert, false, crate::client::access::Grants(0));
+        }
         attempts.retain(|_, attempt| attempt.cert.as_ref() != cert);
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         streams.retain(|service| {
@@ -617,6 +751,15 @@ impl Pairing {
     }
 
     pub(crate) fn connected(&self, cert: &[u8]) -> bool {
+        #[cfg(any(windows, test))]
+        if self
+            .extensions
+            .broker
+            .as_ref()
+            .is_some_and(|b| b.connected(cert))
+        {
+            return true;
+        }
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         return self
             .streams
@@ -641,6 +784,10 @@ impl Pairing {
                 .filter_map(std::sync::Weak::upgrade)
                 .collect::<Vec<_>>();
             let mut disconnected = false;
+            #[cfg(any(windows, test))]
+            if let Some(broker) = &self.extensions.broker {
+                disconnected |= broker.disconnect(cert);
+            }
             for service in streams {
                 disconnected |= service.disconnect(cert);
             }
@@ -703,6 +850,10 @@ impl Pairing {
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         let streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         save()?;
+        #[cfg(any(windows, test))]
+        if let Some(broker) = &self.extensions.broker {
+            broker.update(cert, enabled, grants);
+        }
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         for service in streams.iter().filter_map(std::sync::Weak::upgrade) {
             service.update_access(cert, enabled, grants);

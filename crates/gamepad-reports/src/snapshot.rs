@@ -4,7 +4,7 @@ use std::io;
 use vibeshine_sdk::stream::InputEvent;
 
 // Moonlight bit and Linux evdev key, indexed by one-based SDK usage.
-pub(super) const BUTTONS: &[(u32, u16)] = &[
+pub const BUTTONS: &[(u32, u16)] = &[
     (0x1000, 0x130),
     (0x2000, 0x131),
     (0x4000, 0x133),
@@ -18,8 +18,8 @@ pub(super) const BUTTONS: &[(u32, u16)] = &[
     (0x80, 0x13e),
 ];
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Snapshot {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Snapshot {
     pub buttons: u32,
     pub lt: u8,
     pub rt: u8,
@@ -30,7 +30,6 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    #[cfg(target_os = "linux")]
     pub fn hat(self) -> (i32, i32) {
         (
             i32::from(self.buttons & 8 != 0) - i32::from(self.buttons & 4 != 0),
@@ -38,7 +37,7 @@ impl Snapshot {
         )
     }
 
-    pub(super) fn updated(mut self, event: InputEvent) -> io::Result<Option<Self>> {
+    pub fn updated(mut self, event: InputEvent) -> io::Result<Option<Self>> {
         match event {
             InputEvent::GamepadState {
                 buttons,

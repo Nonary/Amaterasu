@@ -249,13 +249,17 @@ fn policy_payload(
             return None;
         }
     };
-    Some(json!({
+    let mut fields = json!({
         "provider": backend.name(),
         "limit_millihz": limit_millihertz,
         "preset": preset,
         "method": method,
         "graph": graph,
-    }))
+    });
+    if policy.provider == "auto" && backend == Backend::MangoHud {
+        fields["automatic"] = json!(true);
+    }
+    Some(fields)
 }
 
 fn payload(policy: serde_json::Value) -> Vec<u8> {
@@ -301,6 +305,23 @@ fn read_request(socket: &mut UnixStream) -> io::Result<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_policy_delegates_only_one_cap() {
+        let logger = Logger::with_diagnostics(|_| Ok(()));
+        let mut policy = Policy::read(&crate::config::Settings::default(), None).unwrap();
+        policy.provider = "auto".into();
+        for (available, name) in [(true, "mangohud"), (false, "proton")] {
+            let backend = policy.select_backend(available, &logger).unwrap();
+            let reply = policy_payload(&policy, backend, 116_000, &logger).unwrap();
+            assert_eq!(reply["provider"], name);
+            assert_eq!(reply["limit_millihz"], 116_000);
+            assert_eq!(reply.get("automatic").is_some(), available);
+        }
+        policy.provider = "mangohud".into();
+        let manual = policy_payload(&policy, Backend::MangoHud, 116_000, &logger).unwrap();
+        assert!(manual.get("automatic").is_none());
+    }
 
     #[test]
     fn only_verified_wayland_hdr_enables_the_native_driver() {

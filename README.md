@@ -4,6 +4,8 @@ Amaterasu is a Rust streaming host for Moonlight. It includes a governed network
 
 PyroWave clients can [negotiate their existing wire format](docs/stream-compatibility.md) directly with the host. No Vibeshine SDK, M7 component or common-c patch is required.
 
+Amaterasu was previously called Vibeshine 3.0. Existing installations keep their service names, state directories and plugin identifiers. Custom host names are preserved.
+
 ## Get the source
 
 ```sh
@@ -39,7 +41,7 @@ To add independent permissions, paired routes or request hooks, see [Extend the 
 
 ## Use Remote Input and Remote Monitor
 
-After pairing, refresh the Moonlight app list. **Remote Input** sends controls while showing a black picture. **Remote Monitor** opens a private virtual screen. The default distribution enables both through the [Vibeshine remote sessions plugin](docs/remote-sessions.md). Use **Library** to hide or restore either tile, or add a named monitor profile.
+After pairing, refresh the Moonlight app list. **Remote Input** sends controls while showing a black picture. **Remote Monitor** opens a private virtual screen. The default distribution enables both through the [Amaterasu remote sessions plugin](docs/remote-sessions.md). Use **Library** to hide or restore either tile, or add a named monitor profile.
 
 ## Input, capture and video
 
@@ -67,6 +69,12 @@ and VHF controllers. **Force gamepad #1 always connected** can keep the
 first controller attached while the application is paused. See
 [Windows desktop streaming](docs/web-console.md#windows-desktop-streaming)
 for model selection, display requirements and limitations.
+
+For separate Windows desktops, the experimental [multiuser plugin](crates/multiuser/README.md)
+launches games as the signed-in desktop user. Use `-Mode vhf` on each desktop for
+session-bound Xbox Series controllers, or USB/IP for wired DualSense reports. A second desktop using the same remembered Steam login
+[starts Steam in Offline Mode](crates/multiuser/README.md#windows-profiles-and-steam).
+The optional `sdl` profile helps compatible games keep player one when another desktop joins.
 
 ### Stream the Linux Virtual Screen
 

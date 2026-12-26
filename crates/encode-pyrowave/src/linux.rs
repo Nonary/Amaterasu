@@ -882,10 +882,10 @@ impl DmaBufInput {
         Ok(())
     }
 
-    /// The caller must retain the native device and library if a failed wait
-    /// prevented proving retirement of its imported image.
-    pub(super) fn is_lost(&self) -> bool {
-        self.lost
+    /// The device backs both the imported capture and the shared HDR buffers.
+    /// Retain it if either Vulkan or CUDA could not prove retirement.
+    pub(super) fn must_retain_device(&self) -> bool {
+        self.lost || self.hdr_startup_unsettled
     }
 
     /// Bind external memory only. No image access, layout transition or
@@ -902,11 +902,19 @@ impl DmaBufInput {
             .ok_or("The DMA-BUF fourcc is unsupported for PyroWave GPU conversion")?;
         let backing = presentation_backing(frame)?;
         self.check_format(frame, format)?;
+        vibeshine_sdk::trace::stage("pyrowave.import_begin");
+        let image = self.import(frame, backing, format)?;
+        vibeshine_sdk::trace::stage("pyrowave.import_end");
         Ok(PreparedImage {
             _owner: encoder,
-            image: self.import(frame, backing, format)?,
+            image,
             destroy: self.destroy,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn uses_packed_buffers_for_test(&self) -> bool {
+        matches!(&self.hdr, Some(Ok(active)) if active.renderer.uses_packed_buffers())
     }
 
     #[cfg(test)]
@@ -967,6 +975,7 @@ impl DmaBufInput {
             None => self.prepare_import(encoder, &frame)?,
         }
         .into_submission();
+        vibeshine_sdk::trace::stage("pyrowave.source_imported");
         let mut view = ImageView::default();
         // SAFETY: image was imported on this device and is valid until destroyed.
         if unsafe { (self.image_view)(image, COLOR_ASPECT, IMAGE_SAMPLED, &mut view) } != 0 {
@@ -1054,11 +1063,13 @@ impl DmaBufInput {
                 return Err(error);
             }
         };
+        vibeshine_sdk::trace::stage("pyrowave.encode_queued");
         let readback = if result == 0 {
             encoder.readback_size()
         } else {
             Err("PyroWave GPU conversion or encode failed")
         };
+        vibeshine_sdk::trace::stage("pyrowave.readback_returned");
         // SAFETY: successful readback has waited on this encoder's submission.
         // Verify its fence also covers release back to the capture producer.
         let frame_retired =
@@ -1097,10 +1108,64 @@ impl DmaBufInput {
             destroy: self.destroy,
             _frame: frame,
         });
+        vibeshine_sdk::trace::stage("pyrowave.release_handoff");
         if device_lost {
             return Err("The Vulkan device was lost during PyroWave frame retirement");
         }
         readback
+    }
+
+    /// Open without reading a source or submitting a frame. A retired failure
+    /// is speculative: retry on real demand, using the usual backoff thereafter.
+    pub(super) fn prepare_hdr(
+        &mut self,
+        encoder: &Encoder,
+        output_size: (u32, u32),
+        settings: RtxHdrSettings,
+    ) -> Result<(), &'static str> {
+        let result = self
+            .hdr_resources(encoder.handle, output_size, settings)
+            .as_ref()
+            .map(|_| ())
+            .map_err(|reason| *reason);
+        if result.is_err() && !self.hdr_startup_unsettled {
+            self.hdr = None;
+        }
+        result
+    }
+
+    fn hdr_resources(
+        &mut self,
+        encoder: Handle,
+        output_size: (u32, u32),
+        settings: RtxHdrSettings,
+    ) -> &mut Result<ActiveHdr, &'static str> {
+        self.hdr.get_or_insert_with(|| {
+            let api = self
+                .hdr_api
+                .ok_or("The PyroWave library lacks NVIDIA RTX HDR staging")?;
+            let bridge = HdrBridge::new(api, encoder)?;
+            let renderer = match truehdr::TrueHdr::open(
+                &truehdr::runtime_root(),
+                self.device_uuid,
+                output_size,
+                bridge.buffers()?,
+                bridge.timeline(),
+                settings,
+                &self.logger,
+            ) {
+                Ok(renderer) => renderer,
+                Err(truehdr::OpenFailure::Retired(reason)) => return Err(reason),
+                Err(truehdr::OpenFailure::Unsettled(reason)) => {
+                    // CUDA retained the imported buffers. Pin their Vulkan owner
+                    // too, but allow the independent neutral PQ path to continue.
+                    std::mem::forget(bridge);
+                    self.hdr_startup_unsettled = true;
+                    return Err(reason);
+                }
+            };
+            Ok(ActiveHdr { renderer, bridge })
+        })
     }
 
     fn encode_expanded_hdr(
@@ -1127,31 +1192,7 @@ impl DmaBufInput {
                 self.hdr = None;
                 self.hdr_retry_at = None;
             }
-            let active = self.hdr.get_or_insert_with(|| {
-                let api = self
-                    .hdr_api
-                    .ok_or("The PyroWave library lacks NVIDIA RTX HDR staging")?;
-                let bridge = HdrBridge::new(api, encoder)?;
-                let renderer = match truehdr::TrueHdr::open(
-                    &truehdr::runtime_root(),
-                    self.device_uuid,
-                    output_size,
-                    bridge.buffers()?,
-                    bridge.timeline(),
-                    settings,
-                    &self.logger,
-                ) {
-                    Ok(renderer) => renderer,
-                    Err(truehdr::OpenFailure::Retired(reason)) => return Err(reason),
-                    Err(truehdr::OpenFailure::Unsettled(reason)) => {
-                        // No frame reached the CUDA bridge. Its setup owner retained
-                        // the uncertain resources. Use neutral Vulkan PQ for this instance.
-                        self.hdr_startup_unsettled = true;
-                        return Err(reason);
-                    }
-                };
-                Ok(ActiveHdr { renderer, bridge })
-            });
+            let active = self.hdr_resources(encoder, output_size, settings);
             match active {
                 Ok(active) => {
                     let bridge = &active.bridge;
@@ -1187,15 +1228,18 @@ impl DmaBufInput {
                             (None, None) => (bridge.api.prepare)(bridge.handle, sync, scaling),
                         }
                     };
+                    vibeshine_sdk::trace::stage("pyrowave.hdr_prepared");
                     match prepared {
                         0 => match active.renderer.run(settings, asynchronous.map(|_| ready)) {
                             Ok(()) => {
-                                self.hdr_outcome.applied(decision);
+                                vibeshine_sdk::trace::stage("pyrowave.hdr_effect_returned");
                                 let finish =
                                     asynchronous.map_or(bridge.api.finish, |api| api.finish);
-                                return Ok(unsafe {
+                                let status = unsafe {
                                     finish(bridge.handle, scaling, rate, transform.as_ptr().cast())
-                                });
+                                };
+                                self.hdr_outcome.applied(decision);
+                                return Ok(status);
                             }
                             Err(error) if error.retired => {
                                 // SAFETY: CUDA has stopped using both exported buffers.
@@ -1383,7 +1427,7 @@ pub(super) fn render_node_uuid(
     let app = ApplicationInfo {
         s_type: 0,
         next: ptr::null(),
-        application_name: c"Vibeshine PyroWave".as_ptr(),
+        application_name: c"Amaterasu PyroWave".as_ptr(),
         application_version: 0,
         engine_name: ptr::null(),
         engine_version: 0,
@@ -1686,59 +1730,6 @@ mod tests {
     use std::mem::{align_of, offset_of, size_of};
     use vibeshine_sdk::stream::dmabuf::{GammaLut, GammaLutSource};
 
-    fn red_tint() -> ColorMatrix {
-        ColorMatrix::new([[500, 0, 0, 500], [0, 500, 0, 0], [0, 0, 500, 0]]).unwrap()
-    }
-
-    #[test]
-    fn sdr_plan_fuses_once_and_leaves_hdr_and_untuned_sessions_unchanged() {
-        use vibeshine_sdk::encoder::{Codec, FrameKind, FrameRate};
-        for depth in [BitDepth::Eight, BitDepth::Ten] {
-            for range in [ColorRange::Limited, ColorRange::Full] {
-                let mut config = EncoderConfig::new(
-                    Codec::PyroWave,
-                    128,
-                    128,
-                    FrameRate {
-                        numerator: 60,
-                        denominator: 1,
-                    },
-                    40_000_000,
-                    FrameKind::DmaBuf,
-                );
-                config.bit_depth = depth;
-                config.color.range = range;
-                let rows = color_coefficients(&config.color, depth == BitDepth::Ten);
-                assert_eq!(scaler_transform(&config), rows);
-                red_tint().write_tuning(&mut config.tuning);
-                let transformed = scaler_transform(&config);
-                let apply = |coeff: [f32; 4], [r, g, b]: [f32; 3]| {
-                    coeff[0] * r + coeff[1] * g + coeff[2] * b + coeff[3]
-                };
-                for (actual, original) in transformed.into_iter().zip(rows) {
-                    let out = apply(actual, [0.2, 0.8, 0.7]);
-                    let expected = apply(original, [0.6, 0.4, 0.35]);
-                    assert!((out - expected).abs() < 1e-6);
-                }
-                RtxHdrSettings {
-                    enabled: true,
-                    ..Default::default()
-                }
-                .write_tuning(&mut config.tuning)
-                .unwrap();
-                assert_eq!(scaler_transform(&config), rows);
-                RtxHdrSettings::default()
-                    .write_tuning(&mut config.tuning)
-                    .unwrap();
-                config.color.space = ColorSpace::Bt2020Pq;
-                assert_eq!(
-                    scaler_transform(&config),
-                    color_coefficients(&config.color, depth == BitDepth::Ten)
-                );
-            }
-        }
-    }
-
     #[test]
     fn pending_planes_prepare_once_and_still_require_success_on_each_fence() {
         let fd: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
@@ -1821,6 +1812,67 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires NVIDIA TrueHDR and the installed PyroWave runtime"]
+    fn actual_dmabuf_desktop_game_transitions_preserve_pq() {
+        use crate::session::Session;
+        use vibeshine_sdk::encoder::{
+            ControlResult, EncoderControl, EncoderFrame, EncoderSession, SubmitResult,
+        };
+        use vibeshine_sdk::lifecycle::ProviderScope;
+
+        let scope = ProviderScope::new(Logger::stderr("pyrowave-focus-test"));
+        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
+        let mut session = None;
+        let mut samples = Vec::new();
+        for (index, (enabled, sdr_brightness)) in
+            [(false, 0), (false, 100), (true, 100), (false, 100), (true, 100)]
+                .into_iter()
+                .enumerate()
+        {
+            let (mut frame, _allocation) = fixture_dmabuf(FrameColor::Srgb, [130; 3], None);
+            frame.sequence = index as u64 + 1;
+            frame.timestamp_ns = frame.sequence * 16_666_667;
+            let settings = RtxHdrSettings {
+                enabled,
+                sdr_brightness,
+                ..Default::default()
+            };
+            let encoder = session.get_or_insert_with(|| {
+                let mut config = dmabuf_config(&frame, Some(settings));
+                config.tuning.insert(
+                    crate::PyroWaveProvider::PREPARE_RTX_HDR.into(),
+                    vibeshine_sdk::encoder::TuningValue::Bool(true),
+                );
+                let mut encoder =
+                    Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap();
+                encoder.prepare_rtx_hdr();
+                encoder
+            });
+            assert_eq!(
+                encoder
+                    .control(EncoderControl::SetRtxHdr(settings))
+                    .unwrap(),
+                ControlResult::Applied
+            );
+            let mut decision = Decision::default();
+            let result = encoder.submit_reported(EncoderFrame::DmaBuf(frame), &mut decision);
+            assert!(matches!(result.unwrap(), SubmitResult::Accepted));
+            assert_eq!(decision, Decision::fulfilled());
+            let unit = encoder.poll().unwrap().unwrap();
+            assert_eq!(unit.sequence, index as u64 + 1);
+            let word = u32::from_le_bytes(unit.bytes[12..16].try_into().unwrap());
+            assert_eq!((word >> 27) & 15, 15);
+            let data = encoder.decode_luma_for_test(&unit);
+            samples.push(u16::from_le_bytes(data[..2].try_into().unwrap()));
+        }
+        eprintln!("PQ luma, baseline / desktop / game / desktop / game: {samples:?}");
+        assert!(samples[1] > samples[0] + 8);
+        assert!(samples[2].abs_diff(samples[1]) > 8);
+        assert!(samples[3].abs_diff(samples[1]) <= 4);
+        assert!(samples[4].abs_diff(samples[2]) <= 4);
+    }
+
+    #[test]
     #[ignore = "requires NVIDIA hardware, the pinned NVIDIA TrueHDR runtime and patched PyroWave"]
     fn actual_dmabuf_truehdr_differs_from_neutral_pq() {
         let settings = RtxHdrSettings {
@@ -1855,6 +1907,61 @@ mod tests {
             enhanced.abs_diff(neutral) > 8,
             "expected distinct effect output: {enhanced} vs {neutral}"
         );
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA TrueHDR and patched PyroWave with direct image views"]
+    fn actual_dmabuf_shared_truehdr_matches_staged_frames() {
+        use crate::session::Session;
+        use vibeshine_sdk::encoder::{EncoderFrame, EncoderSession, SubmitResult};
+        use vibeshine_sdk::lifecycle::ProviderScope;
+
+        let scope = ProviderScope::new(Logger::stderr("pyrowave-shared-test"));
+        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
+        let settings = RtxHdrSettings {
+            enabled: true,
+            peak_brightness: 1600,
+            ..Default::default()
+        };
+        let encode = |staged| {
+            truehdr::FORCE_STAGING.set(staged);
+            let mut session = None;
+            let mut outputs = Vec::new();
+            // Changing the pixels and LUT catches stale data on either side of
+            // the effect. Decode after all reads, without extra decoder fences.
+            for (index, rgb) in [[50, 80, 120], [240, 160, 50], [50, 80, 120]]
+                .into_iter()
+                .enumerate()
+            {
+                let gamma = (index == 1).then(|| fixture_lut(vec![[0; 3], [50000; 3]]));
+                let (mut frame, _allocation) = fixture_dmabuf(FrameColor::Srgb, rgb, gamma);
+                frame.sequence = index as u64 + 1;
+                frame.timestamp_ns = frame.sequence * 16_666_667;
+                let encoder = session.get_or_insert_with(|| {
+                    let config = dmabuf_config(&frame, Some(settings));
+                    Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap()
+                });
+                let mut decision = Decision::default();
+                let result = encoder
+                    .submit_reported(EncoderFrame::DmaBuf(frame), &mut decision)
+                    .unwrap();
+                assert!(matches!(result, SubmitResult::Accepted));
+                assert_eq!(decision, Decision::fulfilled());
+                assert_eq!(encoder.uses_packed_buffers_for_test(), !staged);
+                outputs.push(encoder.poll().unwrap().unwrap());
+            }
+            let encoder = session.unwrap();
+            outputs
+                .iter()
+                .map(|unit| encoder.decode_luma_for_test(unit))
+                .collect::<Vec<_>>()
+        };
+        let staged = encode(true);
+        let direct = encode(false);
+        assert_ne!(direct[0], direct[1]);
+        for (actual, expected) in direct.iter().zip(&staged) {
+            assert_luma_matches(actual, expected, true);
+        }
     }
 
     #[test]
@@ -1920,6 +2027,134 @@ mod tests {
             warnings.is_empty(),
             "native PQ was incorrectly processed: {warnings:?}"
         );
+    }
+
+    fn linear_pq_fixture() -> DmaBufFrame {
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+        use vibeshine_sdk::stream::dmabuf::DmaBufPlane;
+
+        // A same-device GBM import may bypass the external DMA-BUF entirely.
+        // Use a foreign, linear allocation like the virtual display's scanout.
+        #[repr(C)]
+        struct Create {
+            memfd: u32,
+            flags: u32,
+            offset: u64,
+            size: u64,
+        }
+        // SAFETY: linux/udmabuf.h defines UDMABUF_CREATE as a read-only
+        // request returning a newly owned descriptor on success.
+        unsafe impl rustix::ioctl::Ioctl for Create {
+            type Output = OwnedFd;
+            const IS_MUTATING: bool = false;
+            fn opcode(&self) -> rustix::ioctl::Opcode {
+                opcode::write::<Self>(b'u', 0x42)
+            }
+            fn as_ptr(&mut self) -> *mut c_void {
+                std::ptr::from_mut(self).cast()
+            }
+            unsafe fn output_from_ptr(fd: i32, _: *mut c_void) -> rustix::io::Result<OwnedFd> {
+                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+            }
+        }
+        let mem = memfd_create(
+            "pyrowave-source",
+            MemfdFlags::ALLOW_SEALING | MemfdFlags::CLOEXEC,
+        )
+        .unwrap();
+        let mut mem = std::fs::File::from(mem);
+        let pixels: Vec<u8> = [0, 85, 170, 255]
+            .into_iter()
+            .flat_map(|gray| [gray, gray, gray, 255].repeat(128 * 32))
+            .collect();
+        std::io::Write::write_all(&mut mem, &pixels).unwrap();
+        fcntl_add_seals(&mem, SealFlags::SHRINK).unwrap();
+        let dev = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/udmabuf")
+            .unwrap();
+        let create = Create {
+            memfd: mem.as_raw_fd() as u32,
+            flags: 1,
+            offset: 0,
+            size: pixels.len() as u64,
+        };
+        // SAFETY: both the sealed backing file and the device outlive this ioctl.
+        let dma_buf = unsafe { ioctl(&dev, create) }.unwrap();
+        DmaBufFrame {
+            width: 128,
+            height: 128,
+            fourcc: u32::from_le_bytes(*b"AR24"),
+            modifier: 0,
+            sequence: 1,
+            timestamp_ns: 10,
+            color: FrameColor::Bt2020Pq([0; 32]),
+            gamma_lut: None,
+            planes: vec![DmaBufPlane {
+                dma_buf,
+                acquire_fence: None,
+                pitch: 512,
+                offset: 0,
+            }],
+        }
+    }
+
+    #[test]
+    #[ignore = "requires /dev/udmabuf, DMA-BUF fdinfo, a DRM render node and patched PyroWave"]
+    fn actual_dmabuf_releases_import_before_next_frame() {
+        use crate::session::Session;
+        use vibeshine_sdk::encoder::{EncoderFrame, EncoderSession, SubmitResult};
+        use vibeshine_sdk::lifecycle::ProviderScope;
+
+        let frame = linear_pq_fixture();
+        let mut config = dmabuf_config(&frame, Some(RtxHdrSettings::default()));
+        config.color.range = ColorRange::Full;
+        let scope = ProviderScope::new(Logger::stderr("pyrowave-retirement-test"));
+        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
+        let mut session =
+            Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap();
+        let probe = presentation_backing(&frame).unwrap().try_clone().unwrap();
+        let references = || {
+            let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", probe.as_raw_fd()))
+                .unwrap();
+            info.lines()
+                .find_map(|line| line.strip_prefix("count:"))
+                .expect("DMA-BUF reference count")
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+        };
+        let before = references();
+        let mut decision = Decision::default();
+        let result = session
+            .submit_reported(EncoderFrame::DmaBuf(frame), &mut decision)
+            .unwrap();
+        assert!(matches!(result, SubmitResult::Accepted));
+        assert_eq!(decision, Decision::fulfilled());
+        let unit = session.poll().unwrap().unwrap();
+        // A direct scanout lease prevents the next presentation. Neither another
+        // submit nor session teardown may be needed to release the input.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while references() != before - 1 {
+            assert!(
+                Instant::now() < deadline,
+                "the finished capture stayed held"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let word = u32::from_le_bytes(unit.bytes[12..16].try_into().unwrap());
+        assert_eq!((word >> 27) & 15, 7, "full-range BT.2020 PQ signal");
+        let luma = session.decode_luma_for_test(&unit);
+        for (band, expected) in [0, 341, 682, 1023].into_iter().enumerate() {
+            let offset = ((band * 32 + 16) * 128 + 64) * 2;
+            let actual = u16::from_le_bytes(luma[offset..offset + 2].try_into().unwrap());
+            assert!(
+                actual.abs_diff(expected) <= 4,
+                "band {band}: {actual} vs {expected}"
+            );
+        }
     }
 
     fn fixture_lut(entries: Vec<[u16; 3]>) -> GammaLut {
@@ -2225,10 +2460,454 @@ mod tests {
         }
     }
 
+    fn repeated_frame(source: &DmaBufFrame, sequence: u64, interval_ns: u64) -> DmaBufFrame {
+        use vibeshine_sdk::stream::dmabuf::DmaBufPlane;
+
+        // Re-submit the immutable surface, not its original capture lease.
+        let planes = source
+            .planes
+            .iter()
+            .map(|plane| DmaBufPlane {
+                dma_buf: plane.dma_buf.try_clone().unwrap(),
+                acquire_fence: plane
+                    .acquire_fence
+                    .as_ref()
+                    .map(|fd| fd.try_clone().unwrap()),
+                pitch: plane.pitch,
+                offset: plane.offset,
+            })
+            .collect();
+        DmaBufFrame {
+            sequence,
+            timestamp_ns: sequence * interval_ns,
+            planes,
+            gamma_lut: None,
+            ..*source
+        }
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA TrueHDR and patched PyroWave"]
+    fn actual_dmabuf_preparation_failure_preserves_play_and_focus() {
+        use crate::PyroWaveProvider;
+        use truehdr::{OpenFailure, STARTUP_FAILURE};
+        use vibeshine_sdk::encoder::{
+            ControlResult, EncoderControl, EncoderFrame, EncoderProvider, SubmitResult, TuningValue,
+        };
+        use vibeshine_sdk::lifecycle::ProviderScope;
+        use vibeshine_sdk::logging::Diagnostic;
+
+        let provider = PyroWaveProvider::installed();
+        let candidate = PyroWaveProvider::CANDIDATE;
+        let desktop = RtxHdrSettings::default();
+        let (source, _allocation) = fixture_dmabuf(FrameColor::Srgb, [130; 3], None);
+        let mut config = dmabuf_config(&source, Some(desktop));
+        config.tuning.insert(
+            PyroWaveProvider::PREPARE_RTX_HDR.into(),
+            TuningValue::Bool(true),
+        );
+        let reason = "Fixture could not initialize CUDA";
+        let failure = OpenFailure::Retired(reason);
+        STARTUP_FAILURE.set(Some(failure));
+        let probe = ProviderScope::new(Logger::stderr("pyrowave-probe-test"));
+        provider
+            .probe(candidate, &config, &probe.context())
+            .unwrap();
+        drop(probe);
+        assert_eq!(STARTUP_FAILURE.get(), Some(failure), "probe loaded effect");
+        for failure in [failure, OpenFailure::Unsettled(reason)] {
+            let (send, warnings) = std::sync::mpsc::channel();
+            let scope = ProviderScope::new(Logger::with_diagnostics(move |event| {
+                if let Diagnostic::Warning(warning) = event {
+                    send.send(warning.clone()).unwrap();
+                }
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }));
+            STARTUP_FAILURE.set(Some(failure));
+            let mut session = provider.open(candidate, &config, &scope.context()).unwrap();
+            assert!(STARTUP_FAILURE.get().is_none());
+            let warning = warnings.try_recv().unwrap();
+            assert_eq!(warning.operation, "pyrowave.open");
+            assert_eq!(warning.reason, reason);
+            assert_eq!(warning.action, FailureAction::Degrade);
+            for (seq, enabled) in [(1, false), (2, true), (3, false)] {
+                let settings = RtxHdrSettings { enabled, ..desktop };
+                assert_eq!(
+                    session
+                        .control(EncoderControl::SetRtxHdr(settings))
+                        .unwrap(),
+                    ControlResult::Applied
+                );
+                let frame = repeated_frame(&source, seq, 16_666_667);
+                let mut decision = Decision::default();
+                let result = session.submit_reported(EncoderFrame::DmaBuf(frame), &mut decision);
+                assert!(matches!(result.unwrap(), SubmitResult::Accepted));
+                if enabled && matches!(failure, OpenFailure::Unsettled(_)) {
+                    assert_neutral_decision(&decision, reason);
+                } else {
+                    assert_eq!(decision, Decision::fulfilled());
+                }
+                let unit = session.poll().unwrap().unwrap();
+                assert_eq!(unit.sequence, seq);
+                assert!(!unit.bytes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA TrueHDR and patched PyroWave; run in a fresh release process"]
+    fn actual_dmabuf_truehdr_first_focus() {
+        use crate::PyroWaveProvider;
+        use vibeshine_sdk::encoder::{
+            ControlResult, EncoderControl, EncoderFrame, EncoderProvider, SubmitResult, TuningValue,
+        };
+        use vibeshine_sdk::lifecycle::ProviderScope;
+
+        let prepare = std::env::var_os("VIBESHINE_TEST_PYROWAVE_COLD_FOCUS").is_none();
+        let scope = ProviderScope::new(Logger::stderr("pyrowave-first-focus"));
+        let provider = PyroWaveProvider::installed();
+        let desktop = RtxHdrSettings::default();
+        let (frame, _allocation) =
+            fixture_dmabuf_size(FrameColor::Srgb, [130; 3], None, (3840, 2160));
+        let mut config = dmabuf_config(&frame, Some(desktop));
+        config.frame_rate.numerator = 116;
+        config.bitrate_bps = 600_000_000;
+        config.pyrowave.as_mut().unwrap().wire_bitrate_bps = config.bitrate_bps;
+        if prepare {
+            config.tuning.insert(
+                PyroWaveProvider::PREPARE_RTX_HDR.into(),
+                TuningValue::Bool(true),
+            );
+        }
+        let start = Instant::now();
+        let mut session = provider
+            .open(PyroWaveProvider::CANDIDATE, &config, &scope.context())
+            .unwrap();
+        let open = start.elapsed();
+        let mut elapsed = Vec::new();
+        for (index, enabled) in [false, true, true, false, true].into_iter().enumerate() {
+            let frame = repeated_frame(&frame, index as u64 + 1, 8_620_690);
+            let settings = RtxHdrSettings { enabled, ..desktop };
+            let mut decision = Decision::default();
+            let start = Instant::now();
+            assert_eq!(
+                session
+                    .control(EncoderControl::SetRtxHdr(settings))
+                    .unwrap(),
+                ControlResult::Applied
+            );
+            let result = session.submit_reported(EncoderFrame::DmaBuf(frame), &mut decision);
+            assert!(matches!(result.unwrap(), SubmitResult::Accepted));
+            let unit = session.poll().unwrap().unwrap();
+            elapsed.push(start.elapsed());
+            assert_eq!(decision, Decision::fulfilled());
+            assert_eq!(unit.sequence, index as u64 + 1);
+            assert!(!unit.bytes.is_empty());
+        }
+        eprintln!("4K prepare={prepare} open={open:?} desktop/game/game/desktop/game={elapsed:?}");
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA TrueHDR and patched PyroWave; run in release mode"]
+    fn actual_dmabuf_truehdr_submit_latency() {
+        use crate::session::Session;
+        use vibeshine_sdk::encoder::{EncoderFrame, EncoderSession, PyroWaveFraming, SubmitResult};
+        use vibeshine_sdk::lifecycle::ProviderScope;
+
+        let scope = ProviderScope::new(Logger::stderr("pyrowave-latency-test"));
+        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
+        for (width, height) in [(2560, 1440), (3840, 2160)] {
+            let (source, _allocation) =
+                fixture_dmabuf_size(FrameColor::Srgb, [130; 3], None, (width, height));
+            for enabled in [false, true] {
+                let mut config = dmabuf_config(
+                    &source,
+                    Some(RtxHdrSettings {
+                        enabled,
+                        ..Default::default()
+                    }),
+                );
+                config.frame_rate.numerator = 120;
+                config.bitrate_bps = 600_000_000;
+                let wire = config.pyrowave.as_mut().unwrap();
+                wire.framing = PyroWaveFraming::Records;
+                wire.wire_bitrate_bps = config.bitrate_bps;
+                wire.critical_fec_percentage = 20;
+                let mut session =
+                    Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap();
+                let mut samples = Vec::new();
+                const WARMUP: u64 = 20;
+                const SAMPLES: u64 = 200;
+                for sequence in 1..=WARMUP + SAMPLES {
+                    let frame = EncoderFrame::DmaBuf(repeated_frame(&source, sequence, 8_333_333));
+                    let mut decision = Decision::default();
+                    let start = Instant::now();
+                    let result = session.submit_reported(frame, &mut decision).unwrap();
+                    let unit = session.poll().unwrap().unwrap();
+                    let elapsed = start.elapsed();
+                    assert!(matches!(result, SubmitResult::Accepted));
+                    assert_eq!(decision, Decision::fulfilled());
+                    assert_eq!(unit.sequence, sequence);
+                    assert!(!unit.bytes.is_empty());
+                    if sequence > WARMUP {
+                        samples.push(elapsed);
+                    }
+                }
+                samples.sort_unstable();
+                assert_eq!(session.uses_packed_buffers_for_test(), enabled);
+                let percentile = |p: usize| samples[samples.len() * p / 100 - 1];
+                eprintln!(
+                    "{width}x{height} RTX HDR={enabled}: submit to coded output p50={:?} p95={:?} p99={:?} max={:?}",
+                    percentile(50),
+                    percentile(95),
+                    percentile(99),
+                    percentile(100)
+                );
+            }
+        }
+    }
+
+    fn red_tint() -> ColorMatrix {
+        ColorMatrix::new([[500, 0, 0, 500], [0, 500, 0, 0], [0, 0, 500, 0]]).unwrap()
+    }
+
+    #[test]
+    fn sdr_plan_fuses_once_and_leaves_hdr_and_untuned_sessions_unchanged() {
+        use vibeshine_sdk::encoder::{Codec, FrameKind, FrameRate};
+        for depth in [BitDepth::Eight, BitDepth::Ten] {
+            for range in [ColorRange::Limited, ColorRange::Full] {
+                let mut config = EncoderConfig::new(
+                    Codec::PyroWave,
+                    128,
+                    128,
+                    FrameRate {
+                        numerator: 60,
+                        denominator: 1,
+                    },
+                    40_000_000,
+                    FrameKind::DmaBuf,
+                );
+                config.bit_depth = depth;
+                config.color.range = range;
+                let rows = color_coefficients(&config.color, depth == BitDepth::Ten);
+                assert_eq!(scaler_transform(&config), rows);
+                red_tint().write_tuning(&mut config.tuning);
+                let transformed = scaler_transform(&config);
+                let apply = |coeff: [f32; 4], [r, g, b]: [f32; 3]| {
+                    coeff[0] * r + coeff[1] * g + coeff[2] * b + coeff[3]
+                };
+                for (actual, original) in transformed.into_iter().zip(rows) {
+                    let out = apply(actual, [0.2, 0.8, 0.7]);
+                    let expected = apply(original, [0.6, 0.4, 0.35]);
+                    assert!((out - expected).abs() < 1e-6);
+                }
+                RtxHdrSettings {
+                    enabled: true,
+                    ..Default::default()
+                }
+                .write_tuning(&mut config.tuning)
+                .unwrap();
+                assert_eq!(scaler_transform(&config), rows);
+                RtxHdrSettings::default()
+                    .write_tuning(&mut config.tuning)
+                    .unwrap();
+                config.color.space = ColorSpace::Bt2020Pq;
+                assert_eq!(
+                    scaler_transform(&config),
+                    color_coefficients(&config.color, depth == BitDepth::Ten)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dmabuf_downscale_preserves_the_full_frame() {
+        use crate::PyroWaveProvider;
+        let accepts = |size| PyroWaveProvider::supports_dmabuf_size(size, (2560, 1440));
+        assert!(accepts((3840, 2160)));
+        assert!(accepts((2560, 1440)));
+        for size in [
+            (1920, 1080),
+            (3840, 1600),
+            (0, 0),
+            (32768, 18431),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(!accepts(size));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan render node and installed PyroWave runtime, run in release mode"]
+    fn actual_dmabuf_downscale_157() {
+        use crate::session::Session;
+        use vibeshine_sdk::encoder::{Chroma, EncoderFrame, EncoderSession, SubmitResult};
+        use vibeshine_sdk::lifecycle::ProviderScope;
+        let scope = ProviderScope::new(Logger::stderr("downscale"));
+        let path = std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").unwrap();
+        const PERIOD: u64 = 1_000_000_000 / 157;
+        let samples: u64 = std::env::var("PYRO_SAMPLES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(314);
+        use std::io::{BufWriter, Write};
+        let paced = std::env::var_os("PYRO_PACED").is_some();
+        let plan = std::env::var_os("PYRO_FRAME_PLAN").map(|name| {
+            assert_eq!(name, "red_tint");
+            red_tint()
+        });
+        let mut raw = std::env::var_os("PYRO_TIMINGS_FILE").map(|path| {
+            let mut writer = BufWriter::new(std::fs::File::create_new(path).unwrap());
+            writeln!(writer, "leg,width,sequence,elapsed_ns,missed").unwrap();
+            writer
+        });
+        let pattern = |x: usize, y: usize| {
+            let base = 32 + 58 * (x / 1280 + 2 * (y / 720));
+            let detail = (((x / 8) ^ (y / 8)) & 1) * 12;
+            [(base + detail) as u8; 3]
+        };
+        for (leg, (width, height)) in [(2560, 1440), (3840, 2160), (3840, 2160), (2560, 1440)]
+            .into_iter()
+            .enumerate()
+        {
+            let (source, _buffer) =
+                fixture_pixels(FrameColor::Srgb, None, (width, height), |x, y| {
+                    pattern(x * 2560 / width as usize, y * 1440 / height as usize)
+                });
+            let mut config = dmabuf_config(&source, None);
+            config.width = 2560;
+            config.height = 1440;
+            config.frame_rate.numerator = 157;
+            config.chroma = Chroma::Yuv444;
+            config.bit_depth = BitDepth::Ten;
+            config.bitrate_bps = 600_000_000;
+            let wire = config.pyrowave.as_mut().unwrap();
+            wire.wire_bitrate_bps = config.bitrate_bps;
+            wire.critical_fec_percentage = 20;
+            if let Some(effect) = plan {
+                effect.write_tuning(&mut config.tuning);
+            }
+            let mut session =
+                Session::open(std::path::Path::new(&path), &config, &scope.context()).unwrap();
+            session.verify().unwrap();
+            let mut times = Vec::new();
+            let mut start = Instant::now();
+            let mut missed = 0;
+            let mut misses = Vec::with_capacity(samples as usize);
+            for seq in 1..=32 + samples {
+                if seq == 33 {
+                    session.gpu_stats_for_test(false);
+                    start = Instant::now();
+                }
+                if paced && seq > 33 {
+                    std::thread::sleep(
+                        Duration::from_nanos(PERIOD * (seq - 33)).saturating_sub(start.elapsed()),
+                    );
+                }
+                let frame = EncoderFrame::DmaBuf(repeated_frame(&source, seq, PERIOD));
+                let t = Instant::now();
+                let result = session
+                    .submit_reported(frame, &mut Decision::default())
+                    .unwrap();
+                let unit = session.poll().unwrap().unwrap();
+                let elapsed = t.elapsed();
+                assert!(matches!(result, SubmitResult::Accepted));
+                assert_eq!((unit.sequence, unit.timestamp_ns), (seq, seq * PERIOD));
+                if seq > 32 {
+                    times.push(elapsed.as_nanos());
+                    let late =
+                        paced && start.elapsed().as_nanos() > u128::from(PERIOD * (seq - 32));
+                    missed += usize::from(late);
+                    misses.push(u8::from(late));
+                }
+                if seq == 1 {
+                    let image = session.decode_picture_for_test(&unit);
+                    let [luma, cb, cr] = image.planes_for_test();
+                    assert_eq!(luma.len(), 2560 * 1440 * 2);
+                    let mut means = Vec::new();
+                    for (x, y) in [(64, 64), (2496, 64), (64, 1376), (2496, 1376)] {
+                        let mut sum = 0u64;
+                        for row in y..y + 32 {
+                            for col in x..x + 32 {
+                                let off = (row * 2560 + col) * 2;
+                                sum += u64::from(u16::from_le_bytes([luma[off], luma[off + 1]]));
+                            }
+                        }
+                        means.push(sum / 1024);
+                    }
+                    eprintln!("decoded {width} -> 2560 luma {means:?}");
+                    // BT.709 limited, 10-bit. Each corner averages two grays
+                    // (38 + 58*i). Red tint adds half red to half the source.
+                    let (expected_y, expected_uv) = if plan.is_some() {
+                        ([222, 322, 421, 521], [461_u64, 736])
+                    } else {
+                        ([194, 393, 592, 792], [512, 512])
+                    };
+                    for (actual, expected) in means.into_iter().zip(expected_y) {
+                        assert!(
+                            actual.abs_diff(expected) <= 8,
+                            "decoded Y {actual} vs {expected}"
+                        );
+                    }
+                    let uv = [cb, cr].map(|plane| {
+                        plane.as_chunks::<2>().0[..1024]
+                            .iter()
+                            .map(|&pixel| u64::from(u16::from_le_bytes(pixel)))
+                            .sum::<u64>()
+                            / 1024
+                    });
+                    eprintln!("decoded {width} -> 2560 chroma {uv:?}");
+                    for (actual, expected) in uv.into_iter().zip(expected_uv) {
+                        assert!(
+                            actual.abs_diff(expected) <= 8,
+                            "decoded chroma {actual} vs {expected}"
+                        );
+                    }
+                }
+            }
+            let total = start.elapsed().as_secs_f64();
+            if let Some(writer) = raw.as_mut() {
+                for (i, (ns, late)) in times.iter().zip(misses).enumerate() {
+                    writeln!(writer, "{},{width},{},{ns},{late}", leg + 1, i + 33).unwrap();
+                }
+                writer.flush().unwrap();
+            }
+            times.sort_unstable();
+            let us = |p: usize| times[(times.len() - 1) * p / 100] as f64 / 1000.;
+            eprintln!(
+                "BENCH width={width} samples={samples} paced={paced} fps={:.2} p50_us={:.1} p95_us={:.1} p99_us={:.1} max_us={:.1} missed={missed}",
+                samples as f64 / total,
+                us(50),
+                us(95),
+                us(99),
+                us(100)
+            );
+            session.gpu_stats_for_test(true);
+        }
+    }
+
     fn fixture_dmabuf(
         color: FrameColor,
         rgb: [u8; 3],
         gamma_lut: Option<GammaLut>,
+    ) -> (DmaBufFrame, GbmAllocation) {
+        fixture_dmabuf_size(color, rgb, gamma_lut, (128, 128))
+    }
+
+    fn fixture_dmabuf_size(
+        color: FrameColor,
+        rgb: [u8; 3],
+        gamma_lut: Option<GammaLut>,
+        (width, height): (u32, u32),
+    ) -> (DmaBufFrame, GbmAllocation) {
+        fixture_pixels(color, gamma_lut, (width, height), |_, _| rgb)
+    }
+
+    fn fixture_pixels(
+        color: FrameColor,
+        gamma_lut: Option<GammaLut>,
+        (width, height): (u32, u32),
+        pixel_at: impl Fn(usize, usize) -> [u8; 3],
     ) -> (DmaBufFrame, GbmAllocation) {
         use vibeshine_sdk::stream::dmabuf::DmaBufPlane;
 
@@ -2287,7 +2966,6 @@ mod tests {
             _library: gbm,
             _render_fd: render_fd,
         };
-        let (width, height) = (128, 128);
         let linear_scanout = (1 << 0) | (1 << 4);
         allocation.buffer = unsafe { create_buffer(device, width, height, fourcc, linear_scanout) };
         let buffer = allocation.buffer;
@@ -2304,7 +2982,8 @@ mod tests {
                     width as usize * 4,
                 )
             };
-            for pixel in row.as_chunks_mut::<4>().0 {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let rgb = pixel_at(x, y);
                 *pixel = [rgb[2], rgb[1], rgb[0], 255];
             }
         }

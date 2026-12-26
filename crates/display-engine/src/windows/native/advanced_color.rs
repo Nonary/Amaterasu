@@ -147,6 +147,31 @@ pub(in super::super) fn enable_hdr(
     }
 }
 
+/// Report eligibility separately from current HDR presentation. Wide color
+/// or a user's intent alone is insufficient evidence of an HDR source.
+pub(in super::super) fn remote_color(adapter: LUID, id: u32) -> Option<(bool, bool)> {
+    let mut current = AdvancedColorInfo2 {
+        header: Target { adapter, id }
+            .header(GET_ADVANCED_COLOR_INFO_2, size_of::<AdvancedColorInfo2>()),
+        ..Default::default()
+    };
+    // SAFETY: The tagged header starts a complete writable query packet.
+    if unsafe { DisplayConfigGetDeviceInfo(&raw mut current.header) } != 0 {
+        return None;
+    }
+    Some(classify_remote_color(&current))
+}
+
+fn classify_remote_color(current: &AdvancedColorInfo2) -> (bool, bool) {
+    let ready = current.flags & (HDR_SUPPORTED | HDR_USER_ENABLED | HDR_LIMITED_BY_POLICY)
+        == HDR_SUPPORTED | HDR_USER_ENABLED
+        && current.bits_per_color_channel >= 10;
+    (
+        ready,
+        ready && current.flags & ADVANCED_COLOR_ENABLED != 0 && current.active_color_mode == 2,
+    )
+}
+
 fn legacy_request(target: Target) -> Result<(DISPLAYCONFIG_DEVICE_INFO_TYPE, bool), HdrFailure> {
     let mut current = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
         header: target.header(
@@ -174,6 +199,26 @@ fn legacy_request(target: Target) -> Result<(DISPLAYCONFIG_DEVICE_INFO_TYPE, boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_hdr_needs_live_ten_bit_presentation() {
+        let mut info = AdvancedColorInfo2 {
+            flags: HDR_SUPPORTED | HDR_USER_ENABLED,
+            bits_per_color_channel: 10,
+            ..Default::default()
+        };
+        assert_eq!(classify_remote_color(&info), (true, false));
+        info.flags |= ADVANCED_COLOR_ENABLED;
+        info.active_color_mode = 1; // WCG
+        assert_eq!(classify_remote_color(&info), (true, false));
+        info.active_color_mode = 2;
+        assert_eq!(classify_remote_color(&info), (true, true));
+        info.bits_per_color_channel = 8;
+        assert_eq!(classify_remote_color(&info), (false, false));
+        info.bits_per_color_channel = 10;
+        info.flags |= HDR_LIMITED_BY_POLICY;
+        assert_eq!(classify_remote_color(&info), (false, false));
+    }
 
     #[test]
     fn hdr_setting_packet_matches_windows_layout() {

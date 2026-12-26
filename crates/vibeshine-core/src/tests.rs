@@ -396,6 +396,11 @@ fn request_tls(
     };
     let tls = ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
     let mut wire = StreamOwned::new(tls, socket(addr));
+    if request.starts_with(b"GET /seat-v1/isolated/launch?") {
+        wire.sock
+            .set_read_timeout(Some(Duration::from_secs(85)))
+            .unwrap();
+    }
     wire.write_all(request).unwrap();
     wire.flush().unwrap();
     let mut reply = Vec::new();
@@ -570,13 +575,23 @@ fn continue_transcript(
     first: String,
     client_pin: &str,
 ) -> (CertificateDer<'static>, Vec<u8>, bool) {
+    continue_with_secret(service, device, first, &SALT, client_pin.as_bytes())
+}
+
+fn continue_with_secret(
+    service: &Service,
+    device: &Device,
+    first: String,
+    salt: &[u8],
+    secret: &[u8],
+) -> (CertificateDer<'static>, Vec<u8>, bool) {
     let pin = CertificateDer::from_pem_slice(
         &HEXLOWER
             .decode(field(&first, "plaincert").as_bytes())
             .unwrap(),
     )
     .unwrap();
-    let client_key = crate::identity::hash(&[&SALT, client_pin.as_bytes()]);
+    let client_key = crate::identity::hash(&[salt, secret]);
     let aes = || UnboundCipherKey::new(&AES_128, &client_key[..16]).unwrap();
     let mut challenge = [0x56; 16];
     let original = challenge;
@@ -2369,6 +2384,7 @@ pub(crate) mod apollo;
 #[cfg(target_os = "linux")]
 mod calibration_integration;
 mod management;
+mod phone_pairing;
 #[cfg(target_os = "linux")]
 mod package_updates;
 mod steam_host;
@@ -2517,4 +2533,387 @@ fn encrypted_h264_play(xml: &str, key: &[u8; 16]) -> String {
     );
     rtsp("ANNOUNCE", "streamid=control/13/0", session, sdp);
     rtsp("PLAY", "/", session, "")
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn console_only_rejects_stale_isolated_routes() {
+    let db = Database::new();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let mut service = Service::configure(&db, |p| {
+        p.with_device_status(ClientFeature {
+            provider: "multiuser",
+            feature: "multiseat-local",
+            client: "core.multiseat",
+            version: 2,
+            capability: || None,
+            exclusive: None,
+        }, move |id| {
+            observed.lock().unwrap().push(id.to_owned());
+            "session-inactive"
+        }).unwrap()
+    });
+    service.enable_streaming();
+    let device = Device::new();
+    let (pin, proof, matched) = transcript(&service, &device, PIN);
+    assert!(matched);
+    pair_command(&service.server, "clientpairingsecret", &proof);
+    let call = |path: &str| https(&service.server, &pin, Some(&device), path);
+    assert_eq!(field(&call(CONFIRM), "paired"), "1");
+    assert!(!http(&service.server, "/serverinfo").contains("session-inactive"));
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(call("/serverinfo?uniqueid=spoof").contains("session-inactive"));
+    assert!(call("/serverinfo").contains("session-inactive"));
+    {
+        let ids = seen.lock().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0].len(), 36);
+        assert_eq!(ids[0], ids[1]);
+    }
+    let args = "appid=1&mode=1280x720x60&rikey=88888888888888888888888888888888&rikeyid=5";
+    for action in ["launch", "resume"] {
+        for route in [
+            format!("/seat-v2/isolated/{action}?{args}"),
+            format!("/{action}?{args}&pairedSeatV2=isolated"),
+        ] {
+            let denied = call(&route);
+            assert!(!denied.contains("<sessionUrl0>"));
+            assert!(!denied.contains("status_code=\"200\""));
+        }
+    }
+    assert_eq!(field(&call(&format!("/launch?{args}")), "gamesession"), "1");
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn one_pairing_two_exclusive_channels() {
+    let db = Database::new();
+    let feature = ClientFeature {
+        provider: "multiuser",
+        feature: "multiseat-local",
+        client: "core.multiseat",
+        version: 2,
+        capability: || Some("isolated"),
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "seat-v2",
+            selector: "pairedSeatV2",
+        }),
+    };
+    let mut service = Service::configure(&db, |p| p.with_parallel_target(feature).unwrap());
+    service.enable_streaming();
+    let device = Device::new();
+    let (pin, proof, matched) = transcript(&service, &device, PIN);
+    assert!(matched);
+    pair_command(&service.server, "clientpairingsecret", &proof);
+    assert_eq!(
+        field(
+            &https(&service.server, &pin, Some(&device), CONFIRM),
+            "paired"
+        ),
+        "1"
+    );
+    let path = "/seat-v2/isolated/launch?appid=1&mode=1280x720x60&rikey=88888888888888888888888888888888&rikeyid=5";
+    assert_eq!(
+        field(
+            &https(&service.server, &pin, Some(&device), path),
+            "gamesession"
+        ),
+        "0"
+    );
+    let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let host = NetworkHost::new(service.audit.clone(), Arc::new(StderrEmergencyLog));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_rtsp(bind, [bind.ip()]);
+    service
+        .server
+        .enable_parallel_streaming(&host.plugin_network("paired-test", grants), bind)
+        .unwrap();
+    let call = |query: &str| https(&service.server, &pin, Some(&device), query);
+    assert!(call("/serverinfo").contains("multiseat-local"));
+    assert!(call("/seat-v2/isolated/serverinfo").contains("multiseat-local"));
+    assert!(!http(&service.server, "/serverinfo").contains("multiseat-local"));
+    assert_eq!(
+        field(&call(&path.replace("/isolated/", "/other/")), "gamesession"),
+        "0"
+    );
+    let left = call(path);
+    assert_eq!(field(&left, "gamesession"), "1");
+    assert!(call(path).contains("status_code=\"409\""));
+    let right = call(&path.replace("/seat-v2/isolated", ""));
+    assert_eq!(field(&right, "gamesession"), "1");
+    assert_ne!(field(&left, "sessionUrl0"), field(&right, "sessionUrl0"));
+    call("/unpair");
+    assert!(!call("/serverinfo").contains("multiseat-local"));
+    let denied = call(path);
+    assert!(denied.contains("<audit_id>") && !denied.contains("<sessionUrl0>"));
+}
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn seat_suggestions_and_independent_paired_reservations() {
+    let console = ClientFeature {
+        provider: "multiuser",
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "seat-v1",
+            selector: "pairedSeatV1",
+        }),
+        feature: "multiseat",
+        version: 1,
+        client: "core.multiseat",
+        capability: || Some("console"),
+    };
+    let isolated = ClientFeature {
+        capability: || Some("isolated"),
+        ..console
+    };
+    let a = Database::new();
+    let b = Database::new();
+    let old = Database::new();
+    let setup = |db: &Database, feature| {
+        let mut service = Service::configure(db, |p| match feature {
+            Some(feature) => p.with_client_feature(feature).unwrap(),
+            None => p,
+        });
+        service.enable_streaming();
+        let device = Device::new();
+        let (pin, proof, matched) = transcript(&service, &device, PIN);
+        assert!(matched);
+        assert_eq!(
+            field(
+                &pair_command(&service.server, "clientpairingsecret", &proof),
+                "paired"
+            ),
+            "1"
+        );
+        assert_eq!(
+            field(
+                &https(&service.server, &pin, Some(&device), CONFIRM),
+                "paired"
+            ),
+            "1"
+        );
+        assert!(!http(&service.server, "/serverinfo").contains("VibeshinePlugins"));
+        move |query: &str| https(&service.server, &pin, Some(&device), query)
+    };
+    let other = Database::new();
+    let independent = setup(
+        &other,
+        Some(ClientFeature {
+            provider: "test.provider",
+            feature: "workspace",
+            client: "test.workspaces",
+            version: 3,
+            capability: || Some("studio"),
+            exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+                namespace: "work-v3",
+                selector: "pairedWorkspaceV3",
+            }),
+        }),
+    );
+    let first = setup(&a, Some(isolated));
+    let second = setup(&b, Some(console));
+    let legacy = setup(&old, None);
+    assert!(
+        first("/serverinfo")
+            .contains(r#"client="core.multiseat" version="1" capability="isolated""#)
+    );
+    assert!(second("/serverinfo").contains(r#"capability="console""#));
+    assert!(!legacy("/serverinfo").contains("VibeshinePlugins"));
+    let args = "?appid=1&mode=1280x720x60&rikey=88888888888888888888888888888888&rikeyid=5";
+    let child = format!("/seat-v1/isolated/launch{args}");
+    let local = format!("/seat-v1/console/launch{args}");
+    for denied in [
+        second(&child),
+        first(&local),
+        legacy(&child),
+        legacy(&format!("/launch{args}&pairedSeatV1=isolated")),
+        first(&format!("/launch{args}&pairedWorkspaceV3=studio")),
+        second(&format!("/launch{args}&pairedSeatV1=isolated")),
+        first(&format!("{child}&pairedSeatV1=console")),
+    ] {
+        assert_eq!(field(&denied, "gamesession"), "0");
+        assert!(denied.contains("<audit_id>"));
+    }
+    assert_eq!(field(&independent(&child), "gamesession"), "0");
+    let work = format!("/work-v3/studio/launch{args}");
+    assert_eq!(field(&first(&work), "gamesession"), "0");
+    assert_eq!(
+        field(
+            &independent(&format!("{work}&pairedWorkspaceV3=studio")),
+            "gamesession"
+        ),
+        "0"
+    );
+    assert_eq!(field(&independent(&work), "gamesession"), "1");
+    assert!(independent(&work).contains("status_code=\"409\""));
+    let left = first(&child);
+    let right = second(&local);
+    assert_eq!(field(&left, "gamesession"), "1");
+    assert_eq!(field(&right, "gamesession"), "1");
+    assert_ne!(field(&left, "sessionUrl0"), field(&right, "sessionUrl0"));
+    assert!(first(&child).contains("status_code=\"409\""));
+    assert!(second(&local).contains("status_code=\"409\""));
+    assert_eq!(
+        field(&legacy(&format!("/launch{args}")), "gamesession"),
+        "1"
+    );
+}
+
+#[cfg(target_os = "linux")]
+mod tsuki;
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn retired_fields_import_once_and_stay_out_of_core_edits() {
+    use vibeshine_sdk::settings::{Field, Schema};
+    let (db, first) = crate::tests::moonlight_pairing_fixture();
+    let field = "example_budget";
+    let schema =
+        || Schema::from_fields("Example", [Field::integer(field, "Budget", 60, 10..=100)]).unwrap();
+    vibeshine_sdk::state::config::ConfigRecord::<crate::config::Settings>::new(
+        first.host.records.clone(),
+        "config/v1",
+    )
+    .unwrap()
+    .update(None, |old| {
+        let mut saved = old.clone();
+        saved.options.insert(field.into(), 45.into());
+        Ok(saved)
+    })
+    .unwrap();
+    let current = first.config.snapshot().unwrap();
+    assert!(current.value.wire().get(field).is_none());
+    assert!(current.value.option(field).is_none());
+    assert!(
+        first
+            .config
+            .save(&serde_json::json!({(field):20}), false, None)
+            .is_err()
+    );
+    first
+        .config
+        .save(&serde_json::json!({}), true, None)
+        .unwrap();
+    let reader = first.register_plugin_settings("example", schema()).unwrap();
+    let imported = reader.snapshot().unwrap();
+    assert_eq!(imported.get::<u8>(field).unwrap(), 45);
+    first
+        .plugin_settings()
+        .save(
+            "example",
+            imported.revision,
+            [(field.to_owned(), 73.into())].into(),
+        )
+        .unwrap();
+    drop(first);
+    let next = crate::Pairing::open_with_protected(&db.0, &db.1, |_| unreachable!()).unwrap();
+    let reopened = next.register_plugin_settings("example", schema()).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().get::<u8>(field).unwrap(), 73);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_pin_routes_only_verified_desktop_requests_to_the_worker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let db = Database::new();
+    let started = Arc::new(AtomicUsize::new(0));
+    let probe = started.clone();
+    let feature = ClientFeature {
+        provider: "multiuser",
+        feature: "multiseat",
+        client: "core.multiseat",
+        version: 1,
+        capability: || Some("console"),
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "seat-v1",
+            selector: "pairedSeatV1",
+        }),
+    };
+    let mut svc = Service::configure(&db, |p| {
+        apollo::install(p)
+            .with_client_feature(feature)
+            .unwrap()
+            .with_desktop_broker(feature, "isolated", move |id, w, h| {
+                assert_eq!((w, h), (1280, 720));
+                assert_eq!(id.len(), 36);
+                probe.fetch_add(1, Ordering::SeqCst);
+                simulated_desktop(feature)
+            })
+            .unwrap()
+    });
+    svc.enable_streaming();
+    let device = Device::new();
+    svc.pairing.host.trust(&device.cert, None).unwrap();
+    let pin = &svc.pairing.host.cert;
+    let call = |path: &str| https(&svc.server, pin, Some(&device), path);
+    let path = "/seat-v1/isolated/launch?appid=1&mode=1280x720x60&rikey=88888888888888888888888888888888&rikeyid=5";
+    assert_eq!(
+        field(&call("/seat-v1/isolated/serverinfo"), "currentgame"),
+        "0"
+    );
+    assert!(!https(&svc.server, pin, Some(&Device::new()), path).contains("sessionUrl0"));
+    for bad in [
+        path.replace("/launch", "/resume"),
+        format!("{path}&pairedSeatV1=console"),
+        path.replace("appid=1", "appid=3"),
+        path.replace("1280", "0"),
+        format!("{path}&pairedOtherV1=console"),
+    ] {
+        assert!(!call(&bad).contains("sessionUrl0"));
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+    let worker = call(path);
+    assert!(worker.contains("<gamesession>1"), "{worker}");
+    assert!(call(path).contains("409"));
+    let console = call(&path.replace("/isolated/", "/console/"));
+    assert_ne!(
+        field(&worker, "sessionUrl0"),
+        field(&console, "sessionUrl0")
+    );
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    call("/unpair");
+    assert!(!call(path).contains("sessionUrl0"));
+    let addr: SocketAddr = field(&worker, "sessionUrl0")
+        .strip_prefix("rtspenc://")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    while TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn simulated_desktop(
+    feature: ClientFeature,
+) -> std::io::Result<crate::moonlight::worker::DesktopChannel> {
+    let (mut parent, child) = std::os::unix::net::UnixStream::pair()?;
+    thread::spawn(move || {
+        let host = NetworkHost::new(
+            Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(32).unwrap())),
+            Arc::new(StderrEmergencyLog),
+        );
+        crate::moonlight::worker::run_desktop_worker(child, host, |p| {
+            let p = apollo::install(p);
+            tsuki::disable_capture(&p)?;
+            p.with_client_feature(ClientFeature {
+                capability: || Some("isolated"),
+                ..feature
+            })
+        })
+        .unwrap();
+    });
+    Ok(Box::new(move |bytes, timeout| {
+        parent.set_read_timeout(Some(timeout))?;
+        parent.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        parent.write_all(bytes)?;
+        let mut n = [0; 4];
+        parent.read_exact(&mut n)?;
+        let mut reply = zeroize::Zeroizing::new(vec![0; u32::from_le_bytes(n) as usize]);
+        parent.read_exact(&mut reply)?;
+        Ok(reply)
+    }))
 }

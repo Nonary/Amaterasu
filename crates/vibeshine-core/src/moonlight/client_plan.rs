@@ -96,19 +96,18 @@ impl Preview {
 }
 
 fn valid_display(mode: DisplayMode) -> bool {
-    (320..=8192).contains(&mode.width)
-        && (240..=8192).contains(&mode.height)
-        && mode.width.is_multiple_of(2)
-        && mode.height.is_multiple_of(2)
-        && (1_000..=999_999).contains(&mode.refresh_millihz)
+    Mode {
+        width: mode.width,
+        height: mode.height,
+        fps: mode.fps(),
+    }
+    .representable()
 }
 
 fn valid(plan: &protocol::Plan) -> bool {
     let mut variables = BTreeSet::new();
     plan.display.is_none_or(valid_display)
-        && plan
-            .virtual_refresh_millihz
-            .is_none_or(|v| (1000..=1_999_998).contains(&v))
+        && plan.virtual_refresh_millihz.is_none_or(|v| v != 0)
         && plan
             .unnamed_device
             .as_ref()
@@ -118,15 +117,13 @@ fn valid(plan: &protocol::Plan) -> bool {
         && plan.rates.iter().all(|rate| {
             (1..=4).contains(&rate.budget_multiplier)
                 && (1..=rate.maximum_millihz).contains(&rate.minimum_millihz)
-                && rate.maximum_millihz <= 500_000
+                && rate.maximum_millihz.checked_add(500).is_some()
                 && match rate.encoding {
                     EncodingRate::Fixed(rate)
                     | EncodingRate::PreferAnnounced { otherwise: rate } => {
-                        (14_500..=120_499).contains(&rate)
+                        rate >= 500 && rate.checked_add(500).is_some()
                     }
-                    EncodingRate::Announced => {
-                        rate.minimum_millihz >= 15000 && rate.maximum_millihz <= 120000
-                    }
+                    EncodingRate::Announced => rate.minimum_millihz >= 500,
                 }
         })
         && plan.variables.len() <= 64
@@ -400,5 +397,25 @@ impl Sessions {
             #[cfg(windows)]
             unnamed_device: plan.unnamed_device.unwrap_or_else(|| "Display".into()),
         });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn high_refresh_plans_survive_host_validation() {
+    let display = vibeshine_apollo::parse_mode("5120x2160x239.76").unwrap();
+    for active in [false, true] {
+        let rates = vibeshine_apollo::Pacing {
+            launch_millihz: display.refresh_millihz,
+            active,
+            limit_framerate: false,
+        }
+        .rules();
+        assert!(!rates.is_empty());
+        assert!(valid(&protocol::Plan {
+            display: Some(display),
+            rates,
+            ..Default::default()
+        }));
     }
 }

@@ -94,6 +94,7 @@ struct MonitorSearch<'a> {
     name: Option<&'a str>,
     found: Option<Monitor>,
     unreadable: bool,
+    count: usize,
 }
 
 fn monitor_info(handle: HMONITOR) -> CaptureResult<MONITORINFOEXW> {
@@ -124,6 +125,7 @@ unsafe extern "system" fn search_monitor(
 ) -> BOOL {
     // SAFETY: EnumDisplayMonitors invokes this callback synchronously with our live search.
     let search = unsafe { &mut *(data.0 as *mut MonitorSearch<'_>) };
+    search.count += 1;
     match monitor_info(handle) {
         Ok(info) => {
             let name = wide_name(&info.szDevice);
@@ -145,10 +147,19 @@ unsafe extern "system" fn search_monitor(
 }
 
 pub(super) fn select(name: Option<&str>) -> CaptureResult<Monitor> {
+    select_checked(name, false)
+}
+
+pub(super) fn sole_monitor() -> CaptureResult<Monitor> {
+    select_checked(None, true)
+}
+
+fn select_checked(name: Option<&str>, require_single: bool) -> CaptureResult<Monitor> {
     let mut search = MonitorSearch {
         name,
         found: None,
         unreadable: false,
+        count: 0,
     };
     // SAFETY: the borrowed search lives through synchronous enumeration.
     if !unsafe {
@@ -164,6 +175,9 @@ pub(super) fn select(name: Option<&str>) -> CaptureResult<Monitor> {
         return Err(CaptureError::new(
             "Windows could not enumerate the interactive desktop monitors",
         ));
+    }
+    if require_single && (search.unreadable || search.count != 1) {
+        return Err(CaptureError::new("Remote desktop requires exactly one readable monitor"));
     }
     let Some(monitor) = search.found else {
         return Err(CaptureError::new(if search.unreadable {

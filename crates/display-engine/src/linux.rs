@@ -384,7 +384,7 @@ impl Backend for Native {
             .borrow_mut()
             .as_mut()
             .expect("connection was installed before claim")
-            .claim(request.connector)
+            .claim(request)
             .map_err(|_| Failure::Claim)
     }
 
@@ -659,7 +659,7 @@ fn start(
     });
     let claim = backend.claim(request)?;
     let fallback = match claim {
-        pool::Claim::Acquired => None,
+        pool::Claim::Acquired | pool::Claim::AdvertisedOnly => None,
         pool::Claim::External => Some("The selected connector already has an external lease"),
         pool::Claim::Unsupported => {
             Some("The control broker does not support connection-owned leases")
@@ -679,6 +679,14 @@ fn start(
     let result = (Route::Owned, applied);
     let mut reasons = Vec::new();
     let mut effects = Vec::new();
+    if claim == pool::Claim::AdvertisedOnly {
+        reasons.push(
+            "The broker could not publish the requested timing before connecting the output."
+                .into(),
+        );
+        effects
+            .push("The host selected a verified mode from the compositor’s existing list.".into());
+    }
     if applied.used_layout_fallback() {
         reasons.push("Another virtual output is active and may belong to another session.".into());
         effects.push("The selected virtual output is prepared for capture with the other outputs left active.".into());
@@ -1282,6 +1290,29 @@ mod tests {
             Diagnostic::Warning(warning) if warning.operation == PREPARE
                 && warning.action == FailureAction::UseFallback
         )));
+        drop(session);
+        assert_eq!(
+            calls.try_iter().collect::<Vec<_>>(),
+            ["claim", "apply", "release", "retired"]
+        );
+    }
+
+    #[test]
+    fn advertised_only_claim_stays_owned_and_reports_the_mode_fallback() {
+        let (backend, calls) = fake(Scenario::None, pool::Claim::AdvertisedOnly);
+        let completion = prepare_with(
+            request(),
+            true,
+            Logger::new(|_| Ok(())),
+            || false,
+            backend,
+            None,
+        );
+        let session = completion.result.unwrap();
+        assert_eq!(session.route(), Route::Owned);
+        let warning = completion.decision.explanation().unwrap();
+        assert!(warning.reason.contains("publish"));
+        assert!(warning.outcome.contains("verified mode"));
         drop(session);
         assert_eq!(
             calls.try_iter().collect::<Vec<_>>(),

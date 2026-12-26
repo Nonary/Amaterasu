@@ -264,3 +264,10 @@ fn configuration_failure_is_reported_and_recovery_is_independent() {
     assert!(result.result.active);
     assert_eq!(result.decision.disposition(), Disposition::Fulfilled);
 }
+
+#[test]
+fn fallback_allows_provider_specific_modes() {
+    assert!(valid_fallback("5120x2160x239.76"));
+    assert!(valid_fallback("256x145x10"));
+    assert!(!valid_fallback("4294967295x1440x60"));
+}
