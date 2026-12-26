@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vibeshine_sdk::client::SessionAction;
 use vibeshine_sdk::{frame_limiter::AutomaticPolicy, state::StateError};
 
+#[cfg(any(windows, test))]
+mod desktop_steam;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "windows")]
@@ -432,14 +434,12 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
             #[cfg(windows)]
             display: super::windows_display::AppDisplay::from_record(r, overrides),
             unsupported_options: overrides.is_some_and(|values| {
-                values
-                    .keys()
-                    .any(|key| {
-                        if super::hdr_request::application_option(key) {
-                            return false;
-                        }
-                        !frame_limiter::is_application_option(key)
-                    })
+                values.keys().any(|key| {
+                    if super::hdr_request::application_option(key) {
+                        return false;
+                    }
+                    !frame_limiter::is_application_option(key)
+                })
             }) || [
                 "gen1-framegen-fix",
                 "gen2-framegen-fix",
@@ -474,10 +474,37 @@ fn controls_catalog(records: &[Value], controls: &SessionControls) -> Vec<App> {
     apps.sort_by_key(|app| app.id);
     apps
 }
-pub(super) fn xml(apps: &[App], hdr_supported: bool) -> String {
+// The numeric catalog ID is a lossy projection. Compare the entire local
+// identifier, and reserve a separate tag for the built-in desktop.
+pub(super) fn stable_key(id: u32, uuid: &str) -> Option<String> {
+    if id == 1 {
+        return Some("00".into());
+    }
+    (!uuid.is_empty() && uuid.len() <= 255).then(|| {
+        format!(
+            "01{}",
+            data_encoding::HEXLOWER.encode(uuid.to_ascii_lowercase().as_bytes())
+        )
+    })
+}
+pub(super) fn key_xml(enabled: bool, id: u32, uuid: &str) -> String {
+    if !enabled {
+        return String::new();
+    }
+    stable_key(id, uuid)
+        .map(|key| format!("<VibeshineAppKey>{key}</VibeshineAppKey>"))
+        .unwrap_or_default()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+fn xml(apps: &[App], hdr_supported: bool) -> String {
+    catalog_xml(apps, hdr_supported, false)
+}
+pub(super) fn catalog_xml(apps: &[App], hdr_supported: bool, targets: bool) -> String {
     let hdr = u8::from(hdr_supported);
+    let desktop_key = key_xml(targets, 1, "");
     let mut output = format!(
-        "<App><AppTitle>Desktop</AppTitle><ID>1</ID><IsHdrSupported>{hdr}</IsHdrSupported></App>",
+        "<App><AppTitle>Desktop</AppTitle>{desktop_key}<ID>1</ID><IsHdrSupported>{hdr}</IsHdrSupported></App>",
     );
     for app in apps {
         let name: String = app
@@ -499,6 +526,7 @@ pub(super) fn xml(apps: &[App], hdr_supported: bool) -> String {
                 _ => None,
             })
             .collect();
+        let key = key_xml(targets, app.id, &app.uuid);
         let profile = if app.monitor_overrides.is_some() {
             // Marked profiles have already passed literal UUID validation.
             format!("<UUID>{}</UUID>", app.uuid)
@@ -506,7 +534,7 @@ pub(super) fn xml(apps: &[App], hdr_supported: bool) -> String {
             String::new()
         };
         output.push_str(&format!(
-            "<App><AppTitle>{name}</AppTitle>{profile}<ID>{}</ID><IsHdrSupported>{hdr}</IsHdrSupported></App>",
+            "<App><AppTitle>{name}</AppTitle>{profile}{key}<ID>{}</ID><IsHdrSupported>{hdr}</IsHdrSupported></App>",
             app.id
         ));
     }

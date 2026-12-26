@@ -2518,3 +2518,88 @@ fn encrypted_h264_play(xml: &str, key: &[u8; 16]) -> String {
     rtsp("ANNOUNCE", "streamid=control/13/0", session, sdp);
     rtsp("PLAY", "/", session, "")
 }
+
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+#[test]
+fn target_suggestions_and_independent_paired_reservations() {
+    use vibeshine_sdk::{launch::Contract, session::LaunchTarget};
+    let console = LaunchTarget {
+        contract: Contract {
+            namespace: "seat",
+            provider: "multiuser",
+            feature: "multiseat",
+            version: 1,
+            client: "core.multiseat",
+        },
+        resolve: || Some("console"),
+    };
+    let isolated = LaunchTarget {
+        resolve: || Some("isolated"),
+        ..console
+    };
+    let a = Database::new();
+    let b = Database::new();
+    let old = Database::new();
+    let setup = |db: &Database, feature| {
+        let mut service = Service::configure(db, |p| match feature {
+            Some(feature) => p.with_launch_target(feature).unwrap(),
+            None => p,
+        });
+        service.enable_streaming();
+        let device = Device::new();
+        let (pin, proof, matched) = transcript(&service, &device, PIN);
+        assert!(matched);
+        assert_eq!(
+            field(
+                &pair_command(&service.server, "clientpairingsecret", &proof),
+                "paired"
+            ),
+            "1"
+        );
+        assert_eq!(
+            field(
+                &https(&service.server, &pin, Some(&device), CONFIRM),
+                "paired"
+            ),
+            "1"
+        );
+        assert!(!http(&service.server, "/serverinfo").contains("VibeshinePlugins"));
+        move |query: &str| https(&service.server, &pin, Some(&device), query)
+    };
+    let first = setup(&a, Some(isolated));
+    let second = setup(&b, Some(console));
+    let legacy = setup(&old, None);
+    assert!(
+        first("/serverinfo")
+            .contains(r#"client="core.multiseat" version="1" capability="isolated""#)
+    );
+    assert!(second("/serverinfo").contains(r#"capability="console""#));
+    assert!(!legacy("/serverinfo").contains("VibeshinePlugins"));
+    let args = "?appid=1&mode=1280x720x60&rikey=88888888888888888888888888888888&rikeyid=5";
+    let child = format!("/seat-v1/isolated/launch{args}");
+    let local = format!("/seat-v1/console/launch{args}");
+    for denied in [
+        first(&format!("{child}&targetAppKey=01")),
+        first(&format!("{child}&targetAppKey=00&targetAppKey=00")),
+        first(&format!("/seat-v2/isolated/launch{args}")),
+        second(&child),
+        first(&local),
+        legacy(&child),
+        first(&format!("{child}&pairedSeatV1=console")),
+    ] {
+        assert_eq!(field(&denied, "gamesession"), "0");
+        assert!(denied.contains("<audit_id>"));
+    }
+    assert!(first("/applist").contains("<VibeshineAppKey>00</VibeshineAppKey>"));
+    let left = first(&format!("{child}&targetAppKey=00"));
+    let right = second(&local);
+    assert_eq!(field(&left, "gamesession"), "1");
+    assert_eq!(field(&right, "gamesession"), "1");
+    assert_ne!(field(&left, "sessionUrl0"), field(&right, "sessionUrl0"));
+    assert!(first(&child).contains("status_code=\"409\""));
+    assert!(second(&local).contains("status_code=\"409\""));
+    assert_eq!(
+        field(&legacy(&format!("/launch{args}")), "gamesession"),
+        "1"
+    );
+}

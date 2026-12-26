@@ -446,6 +446,28 @@ impl PairingService {
     }
 }
 
+// Versioned paths fail closed even if the host is downgraded after discovery.
+// Auth, hooks, policy and audit always see the canonical stream operation.
+pub(crate) fn target_route(path: &str) -> (&str, Option<&str>) {
+    let Some((route, operation)) = path.strip_prefix('/').and_then(|s| s.rsplit_once('/')) else {
+        return (path, None);
+    };
+    let Some((prefix, _)) = route.split_once('/') else {
+        return (path, None);
+    };
+    let Some((_, version)) = prefix.rsplit_once("-v") else {
+        return (path, None);
+    };
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) {
+        return (path, None);
+    }
+    match operation {
+        "launch" => ("/launch", Some(route)),
+        "resume" => ("/resume", Some(route)),
+        _ => (path, None),
+    }
+}
+
 impl PairingHandler {
     pub(crate) fn serve_http(
         &self,
@@ -517,7 +539,12 @@ impl PairingHandler {
             target: &target,
         };
         {
-            if let Some((_, route)) = self.pairing.protocol.route(&source) {
+            // A provider template cannot shadow a versioned target route.
+            if target_route(target.split('?').next().unwrap_or_default())
+                .1
+                .is_none()
+                && let Some((_, route)) = self.pairing.protocol.route(&source)
+            {
                 let result =
                     self.dispatch_extension(incoming, source, &route.operation, &body, metadata);
                 return self.reply_extension(wire, result, condition.as_deref(), logger);
@@ -875,10 +902,25 @@ impl PairingHandler {
         } = incoming;
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        let (path, selected_target) = target_route(path);
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
         let stream_request = matches!(path, "/launch" | "/resume");
         let mut fields = BTreeMap::new();
         let mut duplicate = false;
+        #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+        if let Some(role) = selected_target {
+            fields.insert("@launch-target".into(), role.into());
+        }
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+            #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+            if stream_request
+                && (k.eq_ignore_ascii_case("@launch-target")
+                    || k.eq_ignore_ascii_case("pairedSeatV1"))
+            {
+                return Err(Failure::InvalidLaunch(
+                    "Target selection requires a versioned path",
+                ));
+            }
             #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
             if stream_request && let Some(previous) = fields.get_mut(&k) {
                 match k.as_ref() {
@@ -891,7 +933,12 @@ impl PairingHandler {
                     }
                     name if matches!(
                         name,
-                        "appid" | "pairedSessionApp" | "mode" | "rikey" | "rikeyid"
+                        "appid"
+                            | "targetAppKey"
+                            | "pairedSessionApp"
+                            | "mode"
+                            | "rikey"
+                            | "rikeyid"
                     ) || cfg!(windows)
                         && self.pairing.protocol.display_identifier(name) =>
                     {
@@ -1228,6 +1275,20 @@ impl PairingHandler {
                 };
                 #[cfg(not(any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
                 let extension = String::new();
+                #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+                let extension = {
+                    let grants = profile.policy.grants();
+                    if paired == 1
+                        && streaming
+                        && grants.catalog()
+                        && grants.view()
+                        && grants.allows(crate::client::access::LAUNCH)
+                    {
+                        extension + &self.pairing.extensions.suggestions()
+                    } else {
+                        extension
+                    }
+                };
                 let session_control = if paired == 1 && streaming && profile.policy.grants().view()
                 {
                     "<VibeshinePairedSessionControl>1</VibeshinePairedSessionControl>"

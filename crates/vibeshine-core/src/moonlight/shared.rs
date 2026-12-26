@@ -70,6 +70,11 @@ impl Sessions {
 #[derive(Clone, Default)]
 pub(super) struct Game {
     pub(super) lifetime: Arc<()>,
+    // Odd while authenticated media is connected. A new epoch invalidates
+    // prior samples even if a pause and resume fit between two observations.
+    #[cfg(windows)]
+    pub(super) pacing_epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) launch_target: Option<String>,
     pub(super) desktop_uuid: String,
     pub(super) playback: crate::client::actions::Playback,
     pub(super) terminate_on_pause: bool,

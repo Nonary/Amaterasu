@@ -385,12 +385,10 @@ impl Session {
                         return Err("Connection action is no longer authorized".into());
                     }
                 }
-                owner.protocol.actions.launch(
-                    vec![cmd.to_owned()],
-                    env,
-                    None,
-                    &owner.protocol.logger,
-                )
+                owner
+                    .protocol
+                    .actions
+                    .launch(vec![cmd.to_owned()], env, None, &owner)
             },
             policy.connect.clone(),
             policy.disconnect.clone(),
@@ -409,12 +407,10 @@ impl Session {
             actions::ApplicationHooks::new(
                 move |commands: Vec<String>, env: &Environment| {
                     let owner = owner.upgrade().ok_or("Host retired")?;
-                    owner.protocol.actions.launch(
-                        commands,
-                        env,
-                        directory.clone(),
-                        &owner.protocol.logger,
-                    )
+                    owner
+                        .protocol
+                        .actions
+                        .launch(commands, env, directory.clone(), &owner)
                 },
                 self.state_commands.clone(),
                 self.environment.clone(),
@@ -441,12 +437,10 @@ impl Session {
         };
         let mut env = self.environment.clone();
         actions::set_status(&mut env, "RUNNING");
-        pairing.protocol.actions.launch(
-            vec![command.cmd.clone()],
-            &env,
-            None,
-            &pairing.protocol.logger,
-        )
+        pairing
+            .protocol
+            .actions
+            .launch(vec![command.cmd.clone()], &env, None, pairing)
     }
 
     pub(crate) fn negotiated(&self, kind: u16, size: usize) -> Option<&sdk::Source> {
@@ -782,7 +776,7 @@ impl Actions {
         commands: Vec<String>,
         env: &Environment,
         directory: Option<String>,
-        logger: &Logger,
+        pairing: &Pairing,
     ) -> ProviderResult<()> {
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
@@ -796,12 +790,25 @@ impl Actions {
             }
         }
         let slot = Slot(self.running.clone());
-        let logger = logger.clone();
+        let logger = pairing.protocol.logger.clone();
+        #[cfg(windows)]
+        let desktop = pairing.desktop_actions();
         let env = env.clone();
         thread::Builder::new()
             .name("client-command".into())
             .spawn(move || {
                 let _slot = slot;
+                #[cfg(windows)]
+                if let Some(run_desktop) = desktop {
+                    if run_desktop(&commands, &env, directory.as_deref()).is_err() {
+                        let _ = logger.log_warning(
+                            "Client desktop action failed",
+                            "The interactive profile could not be verified or its command failed",
+                            "The remaining steps are skipped. The action is not retried as the host and the stream continues",
+                        );
+                    }
+                    return;
+                }
                 for command in commands {
                     if !run(&command, &env, directory.as_deref()).is_ok_and(|status| status.success()) {
                         let _ = logger.log_warning(

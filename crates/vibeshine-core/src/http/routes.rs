@@ -36,7 +36,7 @@ impl PairingHandler {
             ..
         } = incoming;
         let path = target.split('?').next().unwrap_or_default();
-        let (op, stages) = match path {
+        let (op, stages) = match target_route(path).0 {
             "/pair" => (
                 operations::PAIR,
                 Some((Stage::BeforePair, Stage::AfterPair)),

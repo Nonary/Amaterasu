@@ -11,6 +11,27 @@ use vibeshine_sdk::network::{
 
 impl TcpServiceNetwork for PluginNetwork {
     fn listen_tcp(&self, bind: SocketAddr, purpose: &Purpose) -> NetworkResult<Box<dyn TcpServer>> {
+        self.listener(bind, purpose, false)
+    }
+}
+
+impl PluginNetwork {
+    /// A long-lived device connection needs a bounded wait per read, without
+    /// the one-request server's absolute deadline. Same bind and peer checks.
+    pub fn listen_persistent_tcp(
+        &self,
+        bind: SocketAddr,
+        purpose: &Purpose,
+    ) -> NetworkResult<Box<dyn TcpServer>> {
+        self.listener(bind, purpose, true)
+    }
+
+    fn listener(
+        &self,
+        bind: SocketAddr,
+        purpose: &Purpose,
+        persistent: bool,
+    ) -> NetworkResult<Box<dyn TcpServer>> {
         let scope = self.scope(PluginNetworkOperation::ListenTcp { bind }, purpose);
         let peers = self.grants.tcp_listeners.get(&bind);
         let mut request = scope.authorize(&self.host, peers.is_some(), None)?;
@@ -20,6 +41,7 @@ impl TcpServiceNetwork for PluginNetwork {
             .local_addr()
             .map_err(|e| scope.transport_error(&mut request, e))?;
         Ok(Box::new(Server {
+            persistent,
             listener,
             local,
             peers: peers.cloned().unwrap_or_default(),
@@ -30,6 +52,7 @@ impl TcpServiceNetwork for PluginNetwork {
 }
 
 struct Server {
+    persistent: bool,
     listener: TcpListener,
     local: SocketAddr,
     peers: BTreeSet<IpAddr>,
@@ -96,6 +119,23 @@ impl Server {
             self.peers.contains(&peer.ip().to_canonical()),
             Some(stream.clone()),
         )?;
+        if self.persistent {
+            let timeout = Some(std::time::Duration::from_millis(50));
+            stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_nodelay(true))
+                .and_then(|()| stream.set_read_timeout(timeout))
+                .and_then(|()| stream.set_write_timeout(timeout))
+                .map_err(|e| scope.transport_error(&mut request, e))?;
+            return Ok((
+                peer,
+                Box::new(
+                    stream
+                        .try_clone()
+                        .map_err(|e| scope.transport_error(&mut request, e))?,
+                ),
+            ));
+        }
         stream
             .set_nonblocking(false)
             .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))

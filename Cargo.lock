@@ -1507,6 +1507,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibeshine-gamepad-reports"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-sdk",
+]
+
+[[package]]
 name = "vibeshine-host"
 version = "0.1.0"
 dependencies = [
@@ -1519,6 +1526,7 @@ dependencies = [
  "vibeshine-apollo",
  "vibeshine-core",
  "vibeshine-module-state",
+ "vibeshine-multiuser",
  "vibeshine-network-reporting",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
@@ -1552,6 +1560,16 @@ dependencies = [
  "sha2",
  "vibeshine",
  "vibeshine-sdk",
+]
+
+[[package]]
+name = "vibeshine-multiuser"
+version = "0.1.0"
+dependencies = [
+ "vibeshine",
+ "vibeshine-gamepad-reports",
+ "vibeshine-sdk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

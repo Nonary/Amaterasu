@@ -14,6 +14,42 @@ use zeroize::Zeroizing;
 /// The distribution chooses installed SDK modules and resource grants.
 /// The core library does not depend on either implementation.
 fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, Error> {
+    let multiuser = std::env::var_os("VIBESHINE_MULTIUSER");
+    let pairing = match multiuser.as_deref() {
+        None => pairing,
+        Some(value) if value == "0" => pairing,
+        #[cfg(all(windows, feature = "multiuser"))]
+        Some(value) if value == "1" || value == "sdl" || value == "vhf" => {
+            use vibeshine_multiuser::{Mode, Multiuser};
+            let (plugin, mode) = if value == "vhf" {
+                (Multiuser::vhf(), Mode::Vhf)
+            } else {
+                let mode = if value == "sdl" {
+                    Mode::Sdl
+                } else {
+                    Mode::Exclusive
+                };
+                let bind = SocketAddr::from(([127, 0, 0, 1], 0));
+                let mut grants = PluginNetworkGrants::default();
+                grants.allow_tcp_listen(bind, [bind.ip()]);
+                let network = _host.plugin_network(vibeshine_multiuser::MODULE_ID, grants);
+                let plugin = Multiuser::new(mode, move |purpose| {
+                    network.listen_persistent_tcp(bind, purpose)
+                });
+                (plugin, mode)
+            };
+            pairing
+                .with_stream_provider(plugin, vibeshine_multiuser::RESOURCES, mode.game_environment())?
+                .with_windows_workload_observer(vibeshine_multiuser::start_pacing)
+                .with_windows_desktop_launch(vibeshine_multiuser::launch_steam)
+                .with_launch_target(vibeshine_multiuser::TARGET)?
+        }
+        #[cfg(not(all(windows, feature = "multiuser")))]
+        Some(value) if value == "1" || value == "sdl" || value == "vhf" => {
+            return Err("multiuser requires a Windows host with the multiuser plugin".into());
+        }
+        Some(_) => return Err("VIBESHINE_MULTIUSER must be 0, 1, sdl or vhf".into()),
+    };
     let menu = std::env::var_os("VIBESHINE_SESSION_MENU");
     let protocol = std::env::var_os("VIBESHINE_CLIENT_PROTOCOL");
     let dialects = std::env::var_os("VIBESHINE_CLIENT_DIALECTS");
@@ -79,7 +115,10 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
         pairing
     };
 
-    let grants = desktop_grants(desktop.as_deref(), protocol.is_none())?;
+    let grants = desktop_grants(
+        desktop.as_deref(),
+        protocol.is_none() && multiuser.as_deref().is_none_or(|v| v == "0"),
+    )?;
     if !grants.is_empty() {
         #[cfg(feature = "desktop-text")]
         {
@@ -426,6 +465,19 @@ fn start_installed_bundle(config: &Path) -> Result<(), Error> {
     }
 }
 
+#[cfg(any(test, all(windows, feature = "multiuser")))]
+fn monitor_supervisor(
+    mut input: impl io::Read,
+    stopping: &std::sync::atomic::AtomicBool,
+    wake: &std::sync::mpsc::SyncSender<()>,
+) {
+    // EOF or loss of the launcher pipe requests normal shutdown. The queue
+    // can already contain a restart, so never block trying to wake the owner.
+    let _ = io::copy(&mut input, &mut io::sink());
+    stopping.store(true, std::sync::atomic::Ordering::Release);
+    let _ = wake.try_send(());
+}
+
 fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -536,6 +588,18 @@ fn serve(database: &Path, devices: &[String]) -> Result<(), Error> {
             &error.to_string(),
             "The console could not install its graceful interrupt handler",
         );
+    }
+    #[cfg(all(windows, feature = "multiuser"))]
+    if std::env::var_os("VIBESHINE_MULTIUSER_SUPERVISED").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        // Only the launcher's anonymous stdin pipe keeps this instance alive.
+        // Losing the supervisor follows the same shutdown route as Ctrl+C.
+        let stopping = stopping.clone();
+        let wake = restart.clone();
+        std::thread::Builder::new()
+            .name("seat-lifetime".into())
+            .spawn(move || monitor_supervisor(io::stdin().lock(), &stopping, &wake))?;
     }
     while !stopping.load(Ordering::Acquire) {
         let preferred = pairing.configured_port()?;
@@ -809,6 +873,37 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 200"));
         println!("{}", reply.split_once("\r\n\r\n").unwrap().1);
         Ok(())
+    }
+
+    #[test]
+    fn losing_one_launcher_pipe_only_stops_its_own_host() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+        let spawn = |pending_restart: bool| {
+            let (reader, writer) = io::pipe().unwrap();
+            let (wake, wait) = mpsc::sync_channel(1);
+            if pending_restart {
+                wake.try_send(()).unwrap();
+            }
+            let stopping = Arc::new(AtomicBool::new(false));
+            let seen = stopping.clone();
+            let thread = std::thread::spawn(move || monitor_supervisor(reader, &seen, &wake));
+            (writer, stopping, wait, thread)
+        };
+        let (a, first, one, t1) = spawn(false);
+        let (b, second, two, t2) = spawn(true);
+        drop(a);
+        one.recv_timeout(Duration::from_secs(2)).unwrap();
+        t1.join().unwrap();
+        assert!(first.load(Ordering::Acquire));
+        assert!(!second.load(Ordering::Acquire));
+        drop(b);
+        t2.join().unwrap();
+        assert!(second.load(Ordering::Acquire));
+        assert_eq!(two.try_iter().count(), 1);
     }
 
     #[test]

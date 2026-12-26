@@ -1,0 +1,11 @@
+[package]
+name = "vibeshine-gamepad-reports"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vibeshine-sdk = { workspace = true }
+
+[lints]
+workspace = true

@@ -82,6 +82,20 @@ impl Sessions {
         };
         let (target, same_app, current, owns_paused) = {
             let paused = self.paused();
+            let previous = paused
+                .as_ref()
+                .map(|p| &p.game)
+                .or_else(|| slot.as_ref().map(|l| &l.game));
+            // An ordinary resume or join may not bypass a withdrawn target.
+            if previous.is_some_and(|game| {
+                (game.launch_target.is_some() || wire_resume)
+                    && game.launch_target.as_deref()
+                        != fields.get("@launch-target").map(|s| s.as_ref())
+            }) {
+                return Err(Failure::StreamTargetUnavailable(
+                    "The application belongs to another launch target",
+                ));
+            }
             let retained = paused
                 .as_ref()
                 .map(|p| p.app.as_ref())
@@ -179,6 +193,36 @@ impl Sessions {
             return Err(Failure::StreamTargetUnavailable(
                 "The operator removed this system application from the library",
             ));
+        }
+        // Checked under the slot lock, both before hooks and at commit.
+        // No joins, control tiles, replacements or other owners' paused games.
+        if fields.contains_key("@launch-target") {
+            if !grants.catalog() || !grants.view() || !grants.allows(access::LAUNCH) {
+                return Err(Failure::Forbidden("The device lacks target launch access"));
+            }
+            if monitor
+                || control.is_some()
+                || profile.view_only()
+                || target
+                    .as_ref()
+                    .is_none_or(|t| t.special.is_some() || t.id == 0)
+            {
+                return Err(Failure::StreamTargetUnavailable(
+                    "This host cannot serve the selected target or application",
+                ));
+            }
+            if slot.is_some()
+                || state.any()
+                || if wire_resume {
+                    !owns_paused || !same_app
+                } else {
+                    current.is_some()
+                }
+            {
+                return Err(Failure::StreamCapacity(
+                    "The selected target is occupied or no longer resumable by this device",
+                ));
+            }
         }
         let disconnect = matches!(
             control,
@@ -384,7 +428,24 @@ impl Sessions {
                 "The requested application is no longer available for this connection",
             ));
         }
-        let mut game = shared::Game::default();
+        if let Some(key) = fields.get("targetAppKey") {
+            let retained = self.paused();
+            let app = managed
+                .as_ref()
+                .or_else(|| retained.as_ref().and_then(|p| p.app.as_ref()));
+            let actual = target
+                .as_ref()
+                .and_then(|t| library::stable_key(t.id, app.map_or("", |a| a.uuid.as_str())));
+            if !fields.contains_key("@launch-target") || actual.as_deref() != Some(key.as_ref()) {
+                return Err(Failure::StreamTargetUnavailable(
+                    "The selected library identity changed",
+                ));
+            }
+        }
+        let mut game = shared::Game {
+            launch_target: fields.get("@launch-target").map(|s| s.to_string()),
+            ..Default::default()
+        };
         let mut source = None;
         let mut shared_display = None;
         let mut selected_monitor = None;
@@ -441,6 +502,20 @@ impl Sessions {
             )
         } else if resume {
             let paused = self.paused();
+            let previous = paused
+                .as_ref()
+                .map(|p| &p.game)
+                .or_else(|| slot.as_ref().map(|l| &l.game));
+            // An ordinary resume or join may not bypass a withdrawn target.
+            if previous.is_some_and(|game| {
+                (game.launch_target.is_some() || wire_resume)
+                    && game.launch_target.as_deref()
+                        != fields.get("@launch-target").map(|s| s.as_ref())
+            }) {
+                return Err(Failure::StreamTargetUnavailable(
+                    "The application belongs to another launch target",
+                ));
+            }
             let retained = paused.as_ref().ok_or(Failure::StreamTargetUnavailable(
                 "No retained stream supports resume",
             ))?;

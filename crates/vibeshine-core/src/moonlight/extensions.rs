@@ -8,6 +8,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::Instant;
+use vibeshine_sdk::session::LaunchTarget;
+#[cfg(any(windows, test))]
+use vibeshine_sdk::session::Resources;
 use vibeshine_sdk::{
     audio::AudioHooks,
     encoder::{Codec, EncoderHooks},
@@ -26,22 +29,158 @@ pub(super) use events::Watch;
 #[cfg(target_os = "linux")]
 pub use graph::SessionPlugins;
 
+/// The trusted launcher gets the pinned desktop shell PID, never a token or
+/// a client-supplied user. Keep its cross-host reservation through creation.
+#[cfg(windows)]
+pub(super) type DesktopLaunch = fn(
+    &vibeshine_sdk::logging::Logger,
+    u32,
+    Box<dyn FnOnce(&str, bool) -> std::io::Result<()> + '_>,
+) -> std::io::Result<()>;
+
+/// A linked policy gets a revocable view only after managed launch.
+/// The Windows adapter retains the job, worker and connection state.
+#[cfg(windows)]
+pub(super) type WorkloadObserver = fn(
+    &ProviderContext,
+    vibeshine_sdk::session::Workload,
+    vibeshine_sdk::frame_limiter::FrameRate,
+    u8,
+    bool,
+) -> std::io::Result<()>;
+
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    features: Vec<LaunchTarget>,
+    #[cfg(windows)]
+    pub(super) workload_observer: Option<WorkloadObserver>,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
+    gamepads: Option<Arc<dyn StreamHooks>>,
+    #[cfg(any(windows, test))]
+    gamepad_environment: &'static [(&'static str, &'static str)],
+    #[cfg(windows)]
+    pub(super) desktop_launch: Option<DesktopLaunch>,
+    session_audio: bool,
     listeners: Listeners,
 }
 
+impl Extensions {
+    pub(super) fn has_targets(&self) -> bool {
+        !self.features.is_empty()
+    }
+    pub(crate) fn suggestions(&self) -> String {
+        let mut xml = String::new();
+        for f in &self.features {
+            if let Some(cap) = f.current() {
+                let f = f.contract;
+                xml.push_str(&format!(
+                    r#"<Feature provider="{}" id="{}" client="{}" version="{}" capability="{cap}"/>"#,
+                    f.provider, f.feature, f.client, f.version,
+                ));
+            }
+        }
+        if xml.is_empty() {
+            xml
+        } else {
+            format!(r#"<VibeshinePlugins version="1">{xml}</VibeshinePlugins>"#)
+        }
+    }
+
+    pub(super) fn resolves(&self, route: &str) -> bool {
+        let Some((prefix, key)) = route.split_once('/') else {
+            return false;
+        };
+        self.features
+            .iter()
+            .any(|f| f.contract.prefix() == prefix && f.current() == Some(key))
+    }
+}
+
 impl Pairing {
+    /// The distribution grants the route. Discovery alone grants nothing.
+    pub fn with_launch_target(mut self, target: LaunchTarget) -> Result<Self, crate::Error> {
+        let c = target.contract;
+        let features = &mut self.extensions.features;
+        if features.len() >= 16
+            || !c.valid()
+            || features.iter().any(|f| {
+                f.contract.feature == c.feature
+                    || f.contract.client == c.client
+                    || f.contract.prefix() == c.prefix()
+            })
+        {
+            return Err("Invalid or duplicate launch target".into());
+        }
+        features.push(target);
+        Ok(self)
+    }
+
+    /// Supply the optional per-job limiter for interactive desktop launches.
+    #[cfg(windows)]
+    pub fn with_windows_workload_observer(mut self, limiter: WorkloadObserver) -> Self {
+        self.extensions.workload_observer = Some(limiter);
+        self
+    }
+
+    /// Run catalog commands in this Windows desktop's interactive profile.
+    /// Steam starts go through the supplied policy independent of pad grants.
+    #[cfg(windows)]
+    pub fn with_windows_desktop_launch(mut self, launch: DesktopLaunch) -> Self {
+        self.extensions.desktop_launch = Some(launch);
+        self
+    }
+
     /// Install a trusted factory for all new Moonlight providers. Earlier
     /// registrations wrap later ones. Reopens build fresh, local hook stacks.
     pub fn with_stream_hooks(mut self, hooks: impl StreamHooks) -> Self {
         Arc::make_mut(&mut self.extensions.native).push(Arc::new(hooks));
         self
     }
+
+    /// The distribution explicitly approves these claims. Reject conflicts
+    /// before any factory runs. Only trusted platform glue supplies environment.
+    #[cfg(any(windows, test))]
+    pub fn with_stream_provider(
+        mut self,
+        hooks: impl StreamHooks,
+        resources: Resources,
+        environment: &'static [(&'static str, &'static str)],
+    ) -> Result<Self, crate::Error> {
+        if resources.exclusive_controller && self.extensions.gamepads.is_some()
+            || resources.verified_audio_capture && self.extensions.session_audio
+            || !resources.exclusive_controller && !environment.is_empty()
+        {
+            return Err("Conflicting or invalid stream provider claims".into());
+        }
+        self.extensions.session_audio |= resources.verified_audio_capture;
+        if resources.exclusive_controller {
+            self.extensions.gamepads = Some(Arc::new(hooks));
+            self.extensions.gamepad_environment = environment;
+        } else {
+            self = self.with_stream_hooks(hooks);
+        }
+        Ok(self)
+    }
 }
 
 impl Extensions {
+    #[cfg(any(windows, test))]
+    pub(super) fn replaces_gamepads(&self) -> bool {
+        self.gamepads.is_some()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn gamepad_environment(
+        &self,
+        session: Option<&crate::client::stream::Session>,
+    ) -> &'static [(&'static str, &'static str)] {
+        if session.is_some_and(|s| s.controller_allowed()) {
+            self.gamepad_environment
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn for_connection(
         &self,
         pairing: &Arc<Pairing>,
@@ -79,7 +218,11 @@ impl Extensions {
         retained: Option<u64>,
         deadline: Instant,
     ) -> (Bindings, Watch) {
-        if self.native.is_empty() && !self.listeners.needs_watch() {
+        if !self.session_audio
+            && self.native.is_empty()
+            && self.gamepads.is_none()
+            && !self.listeners.needs_watch()
+        {
             return Default::default();
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -114,11 +257,14 @@ impl Extensions {
         let bound = Bound {
             info,
             native: self.native.clone(),
+            gamepads: self.gamepads.clone(),
             listeners: self.listeners.clone(),
             plan,
         };
         (
             Bindings {
+                #[cfg(any(windows, test))]
+                session_audio: self.session_audio,
                 bound: Some(Arc::new(bound)),
                 ..Default::default()
             },
@@ -132,6 +278,8 @@ pub(crate) struct Bindings {
     bound: Option<Arc<Bound>>,
     #[cfg(windows)]
     pub(super) desktop_input: super::input::DesktopInput,
+    #[cfg(any(windows, test))]
+    pub(super) session_audio: bool,
     pub(super) client: Option<Arc<crate::client::stream::Session>>,
 }
 
@@ -139,6 +287,7 @@ struct Bound {
     listeners: Listeners,
     info: StreamInfo,
     native: Arc<Vec<Arc<dyn StreamHooks>>>,
+    gamepads: Option<Arc<dyn StreamHooks>>,
     plan: StreamPlan,
 }
 
@@ -175,11 +324,13 @@ impl Bindings {
     fn install<H: Default>(
         &self,
         context: &ProviderContext,
+        include_owner: bool,
         configure: impl Fn(&dyn StreamHooks, &StreamInfo, &ProviderContext, &mut H),
         mut append: impl FnMut(H),
     ) {
         let Some(bound) = &self.bound else { return };
-        for factory in bound.native.iter() {
+        let owner = bound.gamepads.iter().filter(|_| include_owner);
+        for factory in bound.native.iter().chain(owner) {
             // Do not publish a partially constructed group. The provider
             // scope still owns all registered cleanup steps.
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -206,6 +357,7 @@ impl Bindings {
     ) -> impl FnMut(ApplicationPhase) + '_ {
         self.install(
             context,
+            true,
             |factory, info, context, _: &mut ()| factory.application(info, context),
             |()| {},
         );
@@ -227,6 +379,7 @@ impl Bindings {
         let mut hooks = CaptureHooks::default();
         self.install(
             context,
+            true,
             |f, s, c, h| f.capture(s, c, h),
             |group| hooks.append(group),
         );
@@ -241,6 +394,7 @@ impl Bindings {
         let mut hooks = EncoderHooks::default();
         self.install(
             context,
+            true,
             |f, s, c, h| f.encoder(s, c, h),
             |group| hooks.append(group),
         );
@@ -251,6 +405,7 @@ impl Bindings {
         let mut hooks = AudioHooks::default();
         self.install(
             context,
+            true,
             |f, s, c, h| f.audio(s, c, h),
             |group| hooks.append(group),
         );
@@ -291,6 +446,7 @@ impl Bindings {
         }
         self.install(
             context,
+            false,
             |f, s, c, (i, r)| f.input(s, c, i, r),
             |(apply, poll)| {
                 input.append(apply);
@@ -301,10 +457,9 @@ impl Bindings {
             if client.supports_pointer(crate::client::access::MOUSE) {
                 client.pointers.attach(&client, context);
             }
+            let enabled = client.controller_enabled;
             #[cfg(windows)]
-            // Plain Moonlight clients use this provider too. The inner
-            // permission hook checks current grants before any device I/O.
-            let gamepad = client.controller_enabled.then_some(client.windows_gamepad);
+            let mode = client.windows_gamepad;
             crate::client::input::protect_input(
                 &mut input,
                 &mut feedback,
@@ -317,9 +472,67 @@ impl Bindings {
                 },
                 context.logger().clone(),
             );
-            #[cfg(windows)]
-            if let Some(mode) = gamepad {
-                super::input::vhf::install(context, mode, player_one, &mut input, &mut feedback);
+            // Both backends run inside the translated-event permission
+            // check. Keep a failed replacement closed to the default route.
+            if enabled {
+                if let Some(bound) = &self.bound
+                    && let Some(factory) = &bound.gamepads
+                {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        let mut apply = InputHooks::default();
+                        let mut poll = FeedbackHooks::default();
+                        factory.input(&bound.info, context, &mut apply, &mut poll);
+                        (apply, poll)
+                    }));
+                    match result {
+                        Ok((apply, poll)) => {
+                            input.append(apply);
+                            feedback.append(poll);
+                        }
+                        Err(_) => {
+                            let _ = context.logger().log_warning(
+                                "Controller provider could not start",
+                                "The selected controller factory panicked",
+                                "Controller input is unavailable on this worker. Desktop input continues",
+                            );
+                        }
+                    }
+                    // An empty, failed or forwarding replacement must never
+                    // reach another controller backend. Desktop events pass.
+                    let logger = context.logger().clone();
+                    let mut suppressed = None;
+                    input.push(move |event, next, decision| {
+                        if event.controller_slot().is_some() {
+                            // Record once per attachment. Retain the cause on every
+                            // affected decision even if the log sink has failed.
+                            *decision = suppressed
+                                .get_or_insert_with(|| {
+                                    vibeshine_sdk::outcome::Decision::explained(
+                                        &logger,
+                                        vibeshine_sdk::logging::Warning::new(
+                                            "Controller input suppressed",
+                                            "The exclusive provider left the event unhandled",
+                                            "The event was dropped. No default device received it",
+                                        ),
+                                    )
+                                })
+                                .clone();
+                            Ok(())
+                        } else {
+                            next.call(event)
+                        }
+                    });
+                    feedback.push(|(), _, decision| decision.fulfill(Ok(Vec::new())));
+                } else {
+                    #[cfg(windows)]
+                    super::input::vhf::install(
+                        context,
+                        mode,
+                        player_one,
+                        &mut input,
+                        &mut feedback,
+                    );
+                }
             }
         }
         (input, feedback)

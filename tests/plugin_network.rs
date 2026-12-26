@@ -772,3 +772,41 @@ fn polling_tcp_idle_is_silent_and_peer_denial_keeps_its_audit_receipt() {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     assert!(server.try_accept().unwrap().is_none());
 }
+
+#[test]
+fn persistent_tcp_rechecks_peer_grant_and_bounds_each_idle_read() {
+    let (host, audit) = harness();
+    let bind = SocketAddr::from((LOOPBACK, 0));
+    let purpose = Purpose::new("Import local USB device").unwrap();
+    let mut grants = PluginNetworkGrants::default();
+    denied(
+        host.plugin_network("device", PluginNetworkGrants::default())
+            .listen_persistent_tcp(bind, &purpose),
+        ReasonCode::AuthorizationDenied,
+    );
+    grants.allow_tcp_listen(bind, []);
+    let listener = host
+        .plugin_network("device", grants)
+        .listen_persistent_tcp(bind, &purpose)
+        .unwrap();
+    let _client = TcpStream::connect(listener.local_addr()).unwrap();
+    let id = denied(listener.accept(), ReasonCode::AuthorizationDenied);
+    assert_eq!(event(&audit, id).decision, Decision::Reject);
+
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [LOOPBACK.into()]);
+    let listener = host
+        .plugin_network("device", grants)
+        .listen_persistent_tcp(bind, &purpose)
+        .unwrap();
+    let mut client = TcpStream::connect(listener.local_addr()).unwrap();
+    let (_, mut server) = listener.accept().unwrap();
+    let mut data = [0];
+    assert!(matches!(
+        server.read(&mut data).unwrap_err().kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock
+    ));
+    client.write_all(&[42]).unwrap();
+    server.read_exact(&mut data).unwrap();
+    assert_eq!(data, [42]);
+}

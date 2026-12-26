@@ -8,6 +8,8 @@ publish = false
 
 [workspace]
 members = [
+    "crates/gamepad-reports",
+    "crates/multiuser",
     "crates/network-reporting",
     "crates/vibeshine-core",
     "crates/vibeshine-host",

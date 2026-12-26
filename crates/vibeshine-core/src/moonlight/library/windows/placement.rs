@@ -359,7 +359,7 @@ fn eligible(hwnd: HWND) -> bool {
     }
 }
 
-fn owns_live_process(job: HANDLE, process: &OwnedHandle) -> bool {
+pub(super) fn owns_live_process(job: HANDLE, process: &OwnedHandle) -> bool {
     let mut member = 0;
     // SAFETY: the caller retains live handles to the process and the exact Job
     // Object, and member is writable for the membership query.

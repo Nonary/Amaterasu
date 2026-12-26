@@ -487,6 +487,16 @@
     "kind": "boolean",
     "default": true
   },
+  "multiuser_gpu_borrow": {
+    "kind": "boolean",
+    "default": false
+  },
+  "multiuser_gpu_budget": {
+    "kind": "number",
+    "default": 60,
+    "min": 10,
+    "max": 100
+  },
   "native_pen_touch": {
     "kind": "boolean",
     "default": true

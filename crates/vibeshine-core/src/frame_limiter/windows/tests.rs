@@ -301,3 +301,35 @@ fn configured_rtss_installation_failure_is_soft_at_the_native_entry() {
     assert_eq!(warnings[1].action, FailureAction::FailOperation);
     assert_eq!(warnings[1].outcome, CONTINUE);
 }
+
+#[test]
+fn seat_settings_are_host_owned_and_follow_the_existing_rate_policy() {
+    let mut settings = Settings::default();
+    let context = AutomaticPolicy {
+        stream_rate: rate(119.88),
+        ..Default::default()
+    };
+    let read = |settings: &Settings| {
+        WindowsPolicy::read(settings, None)
+            .unwrap()
+            .workload_limit(context)
+    };
+    assert_eq!(read(&settings), Some((rate(119.88).unwrap(), 60, false)));
+    settings
+        .options
+        .insert("multiuser_gpu_budget".into(), 45.into());
+    settings
+        .options
+        .insert("multiuser_gpu_borrow".into(), true.into());
+    let overrides = serde_json::json!({"multiuser_gpu_budget":90, "multiuser_gpu_borrow":false, "frame_limiter_fps_limit":59.94});
+    assert_eq!(
+        WindowsPolicy::read(&settings, overrides.as_object())
+            .unwrap()
+            .workload_limit(context),
+        Some((rate(59.94).unwrap(), 45, true))
+    );
+    settings
+        .options
+        .insert("frame_limiter_provider".into(), "none".into());
+    assert!(WindowsPolicy::read(&settings, None).is_none());
+}

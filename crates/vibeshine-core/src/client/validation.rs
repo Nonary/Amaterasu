@@ -70,6 +70,7 @@ pub(crate) fn public_tag(name: &str) -> bool {
 
 fn valid_endpoint(path: &str) -> bool {
     Source::valid_template(path)
+        && crate::http::target_route(path).1.is_none()
         && !matches!(
             path.to_ascii_lowercase().as_str(),
             "/pair"

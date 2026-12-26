@@ -257,6 +257,7 @@ pub(super) fn page_xml(
     page: &sdk::Page,
     rows: Vec<sdk::Row>,
     applications: Option<(usize, &str)>,
+    targets: bool,
 ) -> Option<String> {
     let mut seen = BTreeSet::new();
     let mut xml = String::new();
@@ -285,10 +286,16 @@ pub(super) fn page_xml(
         {
             return None;
         }
+        let key = page
+            .entries
+            .iter()
+            .find(|e| e.id == row.id)
+            .map(|e| library::key_xml(targets, e.id, &e.uuid))
+            .unwrap_or_default();
         let hdr = u8::from(row.hdr && page.hdr && !page.restricted);
         write!(
             xml,
-            "<App><IsHdrSupported>{hdr}</IsHdrSupported><AppTitle>{}</AppTitle>{}<ID>{}</ID></App>",
+            "<App><IsHdrSupported>{hdr}</IsHdrSupported><AppTitle>{}</AppTitle>{}{key}<ID>{}</ID></App>",
             escape(&row.title),
             fields(&row.fields)?,
             row.id
@@ -309,6 +316,7 @@ pub(super) fn list(
     apps: &[library::App],
     current: Option<u32>,
     hdr: bool,
+    targets: bool,
     logger: &Logger,
 ) -> String {
     let restricted = !profile.policy.grants().catalog();
@@ -352,7 +360,7 @@ pub(super) fn list(
             .as_ref()
             .filter(|_| profile.active)
             .and_then(|p| p.call(sdk::PAGE, &page))
-            .and_then(|rows| page_xml(&page, rows, None))
+            .and_then(|rows| page_xml(&page, rows, None, targets))
         {
             result.push_str(&xml);
         } else if !restricted {
@@ -362,7 +370,8 @@ pub(super) fn list(
                 "The host lists the same permitted entries with standard titles",
             );
             for entry in &page.entries {
-                write!(result,"<App><AppTitle>{}</AppTitle><ID>{}</ID><IsHdrSupported>{}</IsHdrSupported></App>",
+                let key = library::key_xml(targets, entry.id, &entry.uuid);
+                write!(result,"<App><AppTitle>{}</AppTitle>{key}<ID>{}</ID><IsHdrSupported>{}</IsHdrSupported></App>",
                     escape(&entry.name),entry.id,u8::from(hdr)).unwrap();
             }
         }

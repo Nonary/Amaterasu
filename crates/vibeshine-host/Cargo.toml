@@ -8,7 +8,11 @@ publish = false
 name = "vibeshine-core"
 path = "src/main.rs"
 
+[target.'cfg(windows)'.dependencies]
+vibeshine-multiuser = { path = "../multiuser", optional = true }
+
 [features]
+multiuser = ["dep:vibeshine-multiuser"]
 default = ["bundled", "desktop-text", "session-menu"]
 session-menu = ["dep:vibeshine-remote-sessions"]
 desktop-text = ["dep:streaming-redirection"]

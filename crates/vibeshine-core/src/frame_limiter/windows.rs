@@ -54,6 +54,8 @@ impl Backend {
 #[derive(Clone)]
 pub(crate) struct WindowsPolicy {
     enabled: bool,
+    workload_budget: u8,
+    workload_borrow: bool,
     automatic: bool,
     selection: String,
     fps: f64,
@@ -81,6 +83,16 @@ impl WindowsPolicy {
         let selection = text("frame_limiter_provider");
         (selection != "none").then(|| Self {
             enabled: enabled("frame_limiter_enable"),
+            workload_budget: settings
+                .option("multiuser_gpu_budget")
+                .and_then(Value::as_f64)
+                .filter(|n| (10.0..=100.0).contains(n))
+                .unwrap_or(60.)
+                .round() as u8,
+            workload_borrow: settings
+                .option("multiuser_gpu_borrow")
+                .and_then(Value::as_bool)
+                == Some(true),
             automatic: matches!(
                 text("frame_limiter_auto_virtual_framegen"),
                 "enabled" | "vrr" | "legacy"
@@ -100,6 +112,19 @@ impl WindowsPolicy {
 
     pub(crate) fn requested(&self, context: AutomaticPolicy) -> bool {
         self.context(context).requested(self.enabled)
+    }
+
+    pub(crate) fn workload_limit(&self, context: AutomaticPolicy) -> Option<(FrameRate, u8, bool)> {
+        let limit = self.resolve_rate(context)?;
+        (limit.millihertz() >= 10_000).then_some((limit, self.workload_budget, self.workload_borrow))
+    }
+
+    fn resolve_rate(&self, context: AutomaticPolicy) -> Option<FrameRate> {
+        if self.fps == 0.0 {
+            self.context(context).resolve_rate(None)
+        } else {
+            rate(self.fps)
+        }
     }
 
     fn context(&self, context: AutomaticPolicy) -> AutomaticPolicy {
@@ -264,12 +289,7 @@ fn prepare_with<P: NativeLimiter>(
     if !policy.requested(context) {
         return None;
     }
-    let rate = if policy.fps == 0.0 {
-        policy.context(context).resolve_rate(None)
-    } else {
-        rate(policy.fps)
-    };
-    let Some(rate) = rate else {
+    let Some(rate) = policy.resolve_rate(context) else {
         warn(
             logger,
             "The configured or negotiated frame rate is out of range",

@@ -1006,3 +1006,233 @@ fn apollo_actions_are_scoped_to_connected_generations() {
     expect("state", "PAUSING\nRESUMING\nready\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn replacement_owns_controller_lifetime_inside_live_grants() {
+    use crate::client::access::{CONTROLLER, Grants, VIEW};
+    use crate::moonlight::tests::reserve_desktop_with;
+
+    struct Replacement(mpsc::Sender<u8>);
+    impl StreamHooks for Replacement {
+        fn input(
+            &self,
+            _: &StreamInfo,
+            _: &ProviderContext,
+            input: &mut InputHooks,
+            feedback: &mut FeedbackHooks,
+        ) {
+            let writes = self.0.clone();
+            input.push(move |event, _, decision| {
+                writes.send(event.controller_slot().unwrap()).unwrap();
+                decision.fulfill(Ok(()))
+            });
+            feedback.push(|(), _, decision| {
+                decision.fulfill(Ok(vec![GamepadFeedback {
+                    pad: 0,
+                    effect: GamepadEffect::Lightbar([1, 2, 3]),
+                }]))
+            });
+        }
+    }
+
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (tx, rx) = mpsc::channel();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_stream_provider(
+            Replacement(tx),
+            Resources {
+                exclusive_controller: true,
+                ..Default::default()
+            },
+            &[("TEST_CONTROLLER", "1")],
+        )
+        .unwrap();
+    assert!(pairing.extensions.gamepad_environment(None).is_empty());
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop_with(&sessions, &pairing, &[("gcpersist", "1")])
+        .unwrap_or_else(|_| panic!("desktop launch refused"))
+        .sent();
+    let session = {
+        let guard = sessions.lock();
+        let launch = guard.as_ref().unwrap();
+        assert!(launch.player_one(true, None).is_none());
+        launch.extension.clone().unwrap()
+    };
+    session.connected.store(true, Ordering::Release);
+    let (mut bindings, _watch) = bind(&pairing.extensions, None);
+    bindings.client = Some(session.clone());
+    let scope = ProviderScope::new(Logger::stderr("test"));
+    let (input, feedback) = bindings.input(
+        &scope.context(),
+        #[cfg(windows)]
+        None,
+    );
+    scope.started();
+    let mut provider = feedback.wrap(input.wrap(Device(None)));
+    for (grants, allowed) in [
+        (VIEW | CONTROLLER, true),
+        (VIEW, false),
+        (VIEW | CONTROLLER, true),
+    ] {
+        session.update(Grants(grants));
+        let settings = pairing.extensions.gamepad_environment(Some(&session));
+        assert_eq!(
+            settings.first().copied(),
+            allowed.then_some(("TEST_CONTROLLER", "1"))
+        );
+        let mut decision = Decision::default();
+        provider
+            .apply(InputEvent::GamepadArrival { pad: 0 }, &mut decision)
+            .unwrap();
+        assert_eq!(rx.try_recv().ok(), allowed.then_some(0));
+        let messages = provider.poll_feedback(&mut Decision::default()).unwrap();
+        assert_eq!(messages.len(), usize::from(allowed));
+    }
+}
+
+#[test]
+fn audio_only_claim_survives_reopen_and_conflicts_fail_before_attachment() {
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let claim = Resources {
+        verified_audio_capture: true,
+        ..Default::default()
+    };
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_stream_provider(Native(calls.clone(), "capture"), claim, &[])
+        .unwrap();
+    assert!(!pairing.extensions.replaces_gamepads());
+    for retained in [None, Some(3)] {
+        let (hooks, _watch) = bind(&pairing.extensions, retained);
+        assert!(hooks.session_audio);
+        let scope = ProviderScope::new(Logger::stderr("capture-test"));
+        assert_eq!(hooks.audio(&scope.context()).len(), 1);
+    }
+    assert!(pairing.with_stream_provider(Broken, claim, &[]).is_err());
+}
+
+#[test]
+fn exclusive_provider_failure_never_falls_through_to_a_default_device() {
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let claim = Resources {
+        exclusive_controller: true,
+        ..Default::default()
+    };
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_stream_provider(Broken, claim, &[])
+        .unwrap();
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop(&sessions, &pairing)
+        .unwrap_or_else(|_| panic!("desktop refused"))
+        .sent();
+    let session = sessions.lock().as_ref().unwrap().extension.clone().unwrap();
+    session.connected.store(true, Ordering::Release);
+    for retained in [None, Some(9)] {
+        let (mut hooks, _watch) = bind(&pairing.extensions, retained);
+        hooks.client = Some(session.clone());
+        let scope = ProviderScope::new(Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into())));
+        let (apply, poll) = hooks.input(
+            &scope.context(),
+            #[cfg(windows)]
+            None,
+        );
+        let mut device = poll.wrap(apply.wrap(Device::default()));
+        for _ in 0..2 {
+            let mut decision = Decision::default();
+            device
+                .apply(InputEvent::GamepadArrival { pad: 0 }, &mut decision)
+                .unwrap();
+            decision.check_result(true).unwrap();
+            assert!(
+                decision
+                    .explanation()
+                    .unwrap()
+                    .reason
+                    .contains("exclusive provider")
+            );
+        }
+        assert!(
+            device
+                .poll_feedback(&mut Decision::default())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(pairing.with_stream_provider(Broken, claim, &[]).is_err());
+}
+
+#[test]
+fn target_withdrawn_during_preflight_never_publishes_a_slot() {
+    use std::sync::atomic::AtomicBool;
+    use vibeshine_sdk::launch::Contract;
+    static FIRST: AtomicBool = AtomicBool::new(true);
+    let target = LaunchTarget {
+        contract: Contract {
+            provider: "lab",
+            feature: "render",
+            client: "core.render",
+            namespace: "render",
+            version: 2,
+        },
+        resolve: || FIRST.swap(false, Ordering::AcqRel).then_some("batch"),
+    };
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_launch_target(target)
+        .unwrap();
+    let (sessions, _) = sessions_fixture();
+    assert!(
+        crate::moonlight::tests::reserve_desktop_with(
+            &sessions,
+            &pairing,
+            &[("@launch-target", "render-v2/batch")]
+        )
+        .is_err()
+    );
+    assert!(!FIRST.load(Ordering::Acquire));
+    assert!(sessions.lock().is_none());
+    assert!(pairing.with_launch_target(target).is_err());
+}
+
+#[test]
+fn independent_sdk_provider_composes_discovery_admission_and_capture() {
+    mod review {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../sdk/examples/render/host.rs"
+        ));
+    }
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_launch_target(review::TARGET)
+        .unwrap()
+        .with_stream_provider(review::Review, review::CLAIMS, &[])
+        .unwrap();
+    assert!(pairing.extensions.suggestions().contains("core.review"));
+    let (sessions, _) = sessions_fixture();
+    let launch = crate::moonlight::tests::reserve_desktop_with(
+        &sessions,
+        &pairing,
+        &[("@launch-target", "review-v2/mix")],
+    )
+    .unwrap_or_else(|_| panic!("review refused"));
+    let scope = ProviderScope::new(Logger::stderr("review"));
+    let (hooks, _watch) = bind(&pairing.extensions, None);
+    assert!(hooks.session_audio);
+    let mut audio = hooks.audio(&scope.context()).wrap(Device::default());
+    assert_eq!(
+        audio
+            .next_packet(Duration::ZERO, &mut Decision::default())
+            .unwrap()
+            .unwrap()
+            .sequence,
+        51
+    );
+    drop(launch);
+    assert!(sessions.lock().is_none());
+}

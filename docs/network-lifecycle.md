@@ -426,3 +426,7 @@ The authority waits for the primary recording attempt. If it returns an error or
 Run `cargo test --workspace --offline --locked` from the host checkout. For SDK changes also run `cargo test --offline --locked` from the separate SDK checkout. [Architecture tests](../tests/architecture.rs) · [Host verification workflow](../.github/workflows/network-decision.yml)
 
 For the packaged Linux host, `missing_desktop_never_claims_and_next_preparation_can_own_the_same_output` checks that a prelogin compositor failure does not dispatch a connector claim, and that preparation after handoff can own the same output. `prelogin_and_two_handoffs_do_not_retarget_an_old_operation` checks that retiring operations cannot select a later session's published endpoint.
+
+### Linked launch targets
+
+The [SDK provider example](../sdk/launch-targets.md) uses the existing authenticated launch and resume lifecycle. A target grants no network access. The distribution binds the optional long-lived controller listener to a plugin identity, a loopback-only bind and a peer allowlist. The persistent service retains per-operation timeouts and the same grant, denial and audit path. The provider owns cancellation through teardown. Check the TCP cases in `tests/plugin_network.rs` alongside the reservation and withdrawal tests in the core library.

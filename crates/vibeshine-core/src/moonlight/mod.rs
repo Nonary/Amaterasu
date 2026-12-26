@@ -14,9 +14,9 @@ mod crypto;
 mod enet;
 pub(crate) mod extensions;
 mod hdr;
-mod hdr_request;
 #[cfg(target_os = "linux")]
 mod hdr_edid;
+mod hdr_request;
 mod input;
 pub(crate) use input::direct::Route as PointerRoute;
 #[cfg(windows)]
@@ -24,10 +24,10 @@ pub(crate) use input::vhf::{Preference as WindowsGamepad, inspect_driver};
 mod client_library;
 mod library;
 mod media;
-#[cfg(target_os = "linux")]
-mod rtx_hdr;
 mod negotiation;
 pub(crate) mod routed_link;
+#[cfg(target_os = "linux")]
+mod rtx_hdr;
 mod selection;
 mod settings;
 mod shared;
@@ -517,6 +517,7 @@ impl Sessions {
                 &[],
                 None,
                 false,
+                false,
                 &self.logger,
             ));
         }
@@ -583,6 +584,7 @@ impl Sessions {
             copy,
         ) = self.session_controls(pairing, &catalog, lifetime, profile, &apps, permits);
         apps.retain(|app| app.visible_in_catalog(buttons));
+        let targets = pairing.extensions.has_targets() && catalog.launch && catalog.view;
         let (mut result, offset) = if profile.active {
             if profile.catalog.saved_order {
                 apps.sort_by_key(|a| a.order);
@@ -606,13 +608,17 @@ impl Sessions {
                     &apps,
                     self.visible_game(certificate),
                     hdr_supported,
+                    targets,
                     &self.logger,
                 ),
                 entries.len(),
             )
         } else {
             apps.retain(|app| !app.preset);
-            (library::xml(&apps, hdr_supported), apps.len() + 1)
+            (
+                library::catalog_xml(&apps, hdr_supported, targets),
+                apps.len() + 1,
+            )
         };
         if !controls.is_empty() {
             let page = protocol::Page {
@@ -626,7 +632,7 @@ impl Sessions {
                 .protocol
                 .session_menu()
                 .and_then(|provider| provider.call(protocol::PAGE, &page))
-                .and_then(|rows| projection::page_xml(&page, rows, Some((leading, &result))))
+                .and_then(|rows| projection::page_xml(&page, rows, Some((leading, &result)), false))
             {
                 result = xml;
                 if let Some(tile) = copy {
@@ -701,6 +707,19 @@ impl Sessions {
         use protocol::hooks::{Outcome, Stage};
         use selection::Role;
         pairing.authorize_launch(certificate, || Ok(()))?;
+        // Resolve the trusted local role outside the policy and slot locks.
+        let check_target = || {
+            if fields
+                .get("@launch-target")
+                .is_some_and(|route| !pairing.extensions.resolves(route))
+            {
+                return Err(Failure::StreamTargetUnavailable(
+                    "This host does not provide the requested launch target",
+                ));
+            }
+            Ok(())
+        };
+        check_target()?;
         self.reap_paused_application();
         let path = if wire_resume { "/resume" } else { "/launch" };
         let client = launch_requirement(
@@ -791,6 +810,7 @@ impl Sessions {
             }
             // No plugin runs under either the stream registration or the
             // channel mutex. Re-read the pin, policy, target and lifetime.
+            check_target()?;
             pairing.authorize_launch(certificate, || {
                 let Intent::Stream(selected) = select(&client)? else {
                     return Err(Failure::StreamTargetUnavailable(
@@ -1029,7 +1049,7 @@ impl Sessions {
                     "The host uses Windows SendInput for keyboard and relative pointer events",
                 );
             }
-            if session.controller_enabled {
+            if session.controller_enabled && !pairing.extensions.replaces_gamepads() {
                 session.windows_gamepad = WindowsGamepad::for_launch(
                     session.gamepad,
                     &settings.value,
@@ -1059,9 +1079,9 @@ impl Sessions {
         }
         negotiation.set_hdr_requested(hdr_requested);
         if hdr_requested && !input_only && remote_role.is_none() {
-            negotiation.rtx_hdr = app.as_ref().and_then(|app| {
-                hdr_request::request(app, &settings.value, &self.logger)
-            });
+            negotiation.rtx_hdr = app
+                .as_ref()
+                .and_then(|app| hdr_request::request(app, &settings.value, &self.logger));
         }
         negotiation.set_audio_enabled(stream_settings.audio);
         negotiation.set_host_link_bps(routed_link::routed_link_bps(local, peer));
@@ -1135,6 +1155,25 @@ impl Sessions {
             shared_display
         };
         game.terminate_on_pause |= session.terminate_on_pause;
+        let force_player_one = preference(
+            "gcpersist",
+            "The host keeps the existing player-one retention policy",
+        );
+        // The retained route opens a built-in device before input hooks run.
+        // A replacement owns its whole lifetime, including resume.
+        #[cfg(any(windows, test))]
+        let force_player_one = if pairing.extensions.replaces_gamepads() {
+            if force_player_one == Some(true) {
+                let _ = self.logger.log_warning(
+                    "Persistent player one is unavailable",
+                    "The selected controller provider manages device lifetime",
+                    "The stream uses only the selected provider's controllers",
+                );
+            }
+            Some(false)
+        } else {
+            force_player_one
+        };
         let launch = Launch {
             game,
             display: shared_display,
@@ -1151,10 +1190,7 @@ impl Sessions {
             sockets: Some(channel.sockets.clone()),
             active: false,
             resume: role == Role::Resume,
-            force_player_one: preference(
-                "gcpersist",
-                "The host keeps the existing player-one retention policy",
-            ),
+            force_player_one,
             app,
             global_prep,
             stream_settings,
@@ -1289,8 +1325,9 @@ impl Sessions {
         admission: ManagedTarget,
     ) -> Result<RtspExchangeReply, RtspRefusal> {
         #[cfg(windows)]
-        let display_policy;
+        let (display_policy, pacing_epoch);
         let player_one;
+        let launch_target;
         let primary = Arc::ptr_eq(&channel, &self.primary);
         let (
             response,
@@ -1359,10 +1396,12 @@ impl Sessions {
             let resume_display = game
                 .and_then(|game| game.display.clone())
                 .or_else(|| launch.display.clone());
+            launch_target = launch.game.launch_target.clone();
             player_one = launch.player_one(primary, game.and_then(|game| game.player_one.as_ref()));
             #[cfg(windows)]
             {
                 display_policy = launch.display_policy.clone();
+                pacing_epoch = launch.game.pacing_epoch.clone();
             }
             (
                 reply.response,
@@ -1385,6 +1424,20 @@ impl Sessions {
                 PlayClaim::take(self, &channel, launch),
             )
         };
+        // PLAY can follow the HTTP reservation much later. Recheck outside
+        // the slot lock before any provider or early device is attached.
+        if let Some(route) = launch_target.as_deref()
+            && (generation.load(Ordering::Acquire)
+                || !pairing.extensions.resolves(route)
+                || extension.as_ref().is_none_or(|s| {
+                    let grants = s.grants();
+                    !grants.catalog() || !grants.view() || !grants.allows(access::LAUNCH)
+                }))
+        {
+            return Ok(claim.refusal(RtspRefusal::Unauthorized(
+                "Launch target authorization expired",
+            )));
+        }
         let started = Instant::now();
         let deadline = expires.min(started + PLAY_PREPARATION);
         if config.encoding_millihz.is_some()
@@ -1619,7 +1672,10 @@ impl Sessions {
                 #[cfg(target_os = "linux")]
                 let provider = provider.with_launch_color(prepared.launch_color());
                 #[cfg(windows)]
-                let provider = provider.with_virtual_display(prepared.virtual_display_active());
+                let provider = provider
+                    .with_pacing_epoch(pacing_epoch.clone())
+                    .with_virtual_display(prepared.virtual_display_active())
+                    .with_gamepad_environment(scoped.gamepad_environment(extension.as_deref()));
                 provider
             };
             match application::launch_for_play_with_hooks(
@@ -1818,6 +1874,10 @@ impl PlayClaim {
         } else {
             None
         };
+        #[cfg(windows)]
+        if Arc::ptr_eq(&self.channel, &self.runtime.primary) {
+            launch.game.pacing_epoch.fetch_or(1, Ordering::Release);
+        }
         self.runtime.remote.connected(launch);
         launch.display = display.cloned();
         if let Some(session) = &launch.extension {
@@ -1867,6 +1927,14 @@ impl PlayClaim {
             let mut paused = self.runtime.paused();
             if paused.is_some() {
                 return;
+            }
+            #[cfg(windows)]
+            {
+                // Round up to an even value. A failed media setup may
+                // already have an inactive epoch.
+                let epoch = &launch.game.pacing_epoch;
+                let current = epoch.load(Ordering::Relaxed);
+                epoch.store(current.wrapping_add(current & 1), Ordering::Release);
             }
             let mut watch = self.watch.take();
             watch.pause();
@@ -2150,6 +2218,70 @@ mod tests {
     }
 
     #[test]
+    fn target_resume_requires_the_original_owner_and_paused_app() {
+        let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+        let pairing = Arc::try_unwrap(pairing)
+            .ok()
+            .unwrap()
+            .with_launch_target(vibeshine_sdk::session::LaunchTarget {
+                contract: vibeshine_sdk::launch::Contract {
+                    provider: "lab",
+                    feature: "render",
+                    namespace: "render",
+                    version: 1,
+                    client: "core.render",
+                },
+                resolve: || Some("gpu"),
+            })
+            .unwrap();
+        let (sessions, _) = sessions_fixture();
+        let owner = b"paired fixture certificate";
+        let other = b"other paired device";
+        pairing.host.trust(other, None).unwrap();
+        reserve_desktop_with(&sessions, &pairing, &[("@launch-target", "render-v1/gpu")])
+            .unwrap_or_else(|_| panic!("initial target refused"))
+            .sent();
+        let claim = claim_play(&sessions);
+        assert!(claim.activate());
+        let resume = |device: &[u8], app: &str| {
+            let fields = BTreeMap::from([
+                ("appid".into(), app.into()),
+                ("pairedSessionApp".into(), app.into()),
+                ("@launch-target".into(), "render-v1/gpu".into()),
+                ("mode".into(), "1280x720x60".into()),
+                ("rikey".into(), "11111111111111111111111111111111".into()),
+                ("rikeyid".into(), "2".into()),
+            ]);
+            sessions.reserve(
+                &pairing,
+                sessions.bind.ip(),
+                device,
+                &fields,
+                true,
+                &crate::client::hooks::RequestContext::new(),
+            )
+        };
+        assert!(resume(owner, "1").is_err());
+        let display = media::DisplayHold::fixture(
+            Mode::parse("1280x720x60").unwrap(),
+            sessions.logger.clone(),
+        );
+        claim.retain_game(&mut None, display, None);
+        drop(claim);
+        assert!(reserve_desktop_with(&sessions, &pairing, &[]).is_err());
+        assert!(resume(other, "1").is_err());
+        assert!(resume(owner, "2").is_err());
+        assert!(
+            reserve_desktop_with(&sessions, &pairing, &[("@launch-target", "render-v1/gpu")])
+                .is_err()
+        );
+        let admitted = resume(owner, "1").unwrap_or_else(|_| panic!("owner resume refused"));
+        assert!(admitted.xml.contains("<resume>1</resume>"));
+        drop(admitted);
+        assert!(resume(owner, "1").is_ok());
+    }
+
+    #[test]
     fn paired_clients_share_a_paused_session_across_interrupted_resume_and_quit() {
         let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
         let (sessions, _) = sessions_fixture();
@@ -2161,7 +2293,17 @@ mod tests {
         assert!(claim.activate());
         let mode = Mode::parse("1280x720x60").unwrap();
         let display = media::DisplayHold::fixture(mode, sessions.logger.clone());
+        #[cfg(windows)]
+        let epoch = {
+            let epoch = sessions.lock().as_ref().unwrap().game.pacing_epoch.clone();
+            assert_eq!(epoch.load(Ordering::Acquire), 0);
+            assert!(claim.resume_application(Some(&display)).is_none());
+            assert_eq!(epoch.load(Ordering::Acquire), 1);
+            epoch
+        };
         claim.retain_game(&mut None, display, None);
+        #[cfg(windows)]
+        assert_eq!(epoch.load(Ordering::Acquire), 2);
         drop(claim);
         assert_eq!(sessions.current_app(), Some(1));
         assert!(matches!(
@@ -2270,6 +2412,19 @@ mod tests {
             )
             .unwrap_or_else(|_| panic!("paired resume was refused"));
         assert!(resumed.xml.contains("<resume>1</resume>"));
+        #[cfg(windows)]
+        {
+            assert_eq!(epoch.load(Ordering::Acquire), 2);
+            resumed.sent();
+            let claim = claim_play(&sessions);
+            assert!(claim.activate());
+            let display = media::DisplayHold::fixture(mode, sessions.logger.clone());
+            assert!(claim.resume_application(Some(&display)).is_none());
+            assert_eq!(epoch.load(Ordering::Acquire), 3);
+            claim.retain_game(&mut None, display, None);
+            assert_eq!(epoch.load(Ordering::Acquire), 4);
+        }
+        #[cfg(not(windows))]
         drop(resumed);
         assert!(sessions.cancel_paired(Some(1)).is_ok());
         assert_eq!(sessions.current_app(), None);
