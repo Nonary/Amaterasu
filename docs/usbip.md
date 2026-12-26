@@ -31,22 +31,23 @@ and USB/IP.
 
 ## DualSense audio haptics on macOS
 
-Controller emulation works independently of forwarding a physical device.
-A capable client negotiates waveform feedback with the host. The default
-provider exposes a four-channel playback interface on the virtual DualSense.
-MacUSBIP 0.1.58 enumerated that interface but Core Audio could not start it
-in testing. The host does not install a HAL driver or change system audio.
+Install the [SDK CoreAudio output driver](../sdk/modules/host/input-devices/macos/hal/README.md)
+once on the Mac alongside the signed MacUSBIP receiver. The host creates
+a **DualSense Wireless Controller** playback output for each connected pad
+that negotiates waveform haptics. Games can target this four-channel output
+directly. The SDK discards the front pair and sends the rear pair through
+a session-local USB/IP audio device to the client's feedback channel.
 
-When embedding Amaterasu, register `Pairing::with_controller_pcm` before
-starting the service to provide the game's four-channel audio directly.
-The callback receives an [SDK session handle](../sdk/modules/host/input-devices/README.md#using-the-games-own-audio)
-for each negotiated provider. Return promptly and open a writer after the
-pad arrives. The SDK uses the rear two channels for actuator feedback.
-This path uses HID for input and bypasses native USB audio playback.
+The host leaves the Mac's normal speakers selected and requires no physical
+USB forwarding for this path. Leave `AMATERASU_USBIP_DEVICE` unset unless
+also sharing a physical device. Missing CoreAudio support leaves HID available.
 
-For a hardware-free check, use the SDK's gamepad fixture on the client with
-`AMATERASU_USBIP_DEVICE=1209:0001` on the host. In Tsuki, enable
-`TSUKI_HAPTICS_PROBE=1` and select the fixture with `TSUKI_USBIP_DEVICE`.
-Verify alternating X axis input on the Mac. Supply known nonzero rear-channel
-PCM through the host callback and compare the client frame count with the
-source. Each complete 5 ms block carries 240 frames.
+To check without a physical pad, set `TSUKI_HAPTICS_PROBE=1` for the client,
+start a desktop stream, then run the driver's `dualsense-check --play` on
+the Mac. Verify separate left and right counts at the client. The test probe
+replaces local controller capture for that stream.
+
+Embedders that already own their game audio may still register
+`Pairing::with_controller_pcm` before starting the service. This selects the
+[application-supplied path](../sdk/modules/host/input-devices/README.md#using-the-games-own-audio)
+instead of the native output driver for those sessions.
