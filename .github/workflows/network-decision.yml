@@ -148,7 +148,8 @@ jobs:
       - name: Verify signed console selection and rollback over HTTPS
         run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap
-          python3 -B sdk/modules/web-console/test-host.py target/debug/vibeshine-module-state target/debug/vibeshine-core --dist web/dist
+          # As in protected-linux.sh, create the private loopback network as runner root.
+          sudo /usr/bin/python3 -I -B sdk/modules/web-console/test-host.py target/debug/vibeshine-module-state target/debug/vibeshine-core --dist web/dist
           python3 -B sdk/modules/test-updater.py target/debug/vibeshine-core
           python3 -B sdk/modules/test-feed.py target/debug/vibeshine-core
       - working-directory: web
