@@ -67,6 +67,42 @@ from a presenting Windows desktop. The result names `captureBackend` and
 `backend` and reports the coded dimensions. Decode the output independently
 with FFmpeg. Use `--synthetic` to check the encoder without opening a display.
 
+#### Windows capture recovery
+
+Automatic selection and `capture=wgc` prefer Windows Graphics Capture.
+`capture=ddx` prefers DXGI Desktop Duplication. During playback, replacements
+keep the pinned output, CPU or GPU input and HDR mode. The current provider
+continues during a preference check until its replacement delivers a matching
+picture. The host retries the preferred route after five seconds on a fallback.
+
+Desktop switches temporarily select DXGI. Windows must grant the host access
+to the input desktop. If access is denied, video pauses and the host retries
+without changing the account, monitor or desktop permissions. After the desktop
+returns, DXGI has a three-second grace period. A confirmed screen saver triggers
+one temporary DXGI attempt and dismissal refreshes capture even if the previous
+provider kept delivering frames.
+
+A blocked request or two seconds without even an idle refresh retires the
+worker. A static desktop normally repeats the last picture once a second.
+When only repeats arrive, the host checks for two advancing pictures from
+the alternate provider before switching. A fresh update from the current
+provider cancels this check.
+
+To exercise both directions, build the [Moonlight receiver](../crates/vibeshine-core/tests/windows_moonlight_codec_oracle.c)
+with `VIBESHINE_TEST_RECOVERY` defined and link Moonlight Common C, ENet,
+libavcodec and libavutil. Set `VIBESHINE_TEST_RECOVERY_ORACLE` to that executable.
+Run the following test alone in a presenting Windows session with a moving
+window on the primary monitor. The test receiver decodes H.264 in memory.
+
+```powershell
+cargo test --locked -p vibeshine-core --lib windows_capture_stall_recovers_while_moonlight_keeps_decoding -- --ignored --nocapture --test-threads=1
+```
+
+Check the session log for each starting provider, the temporary provider and
+restoration. The receiver checks decode progress across both changes. The
+separate `live_recovery_uses_real_providers_for_injected_desktop_changes_and_stalls`
+test supplies desktop observations without locking the workstation.
+
 ### Windows adapter selection
 
 A capture-supplied adapter identity takes precedence. Otherwise, Core resolves

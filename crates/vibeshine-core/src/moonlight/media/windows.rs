@@ -1,8 +1,10 @@
 //! Windows desktop preparation. Every capture alternative stays bound to the
 //! same selected output and only a route delivering a coded picture can PLAY.
+mod recovery;
 use super::super::windows_display::Policy;
 use super::*;
 use crate::capture::{CaptureOutput, CaptureRoute, WindowsCapture};
+pub(super) use recovery::{Recovery, Source, Update};
 use std::sync::Mutex;
 use vibeshine_display_engine::windows as display;
 use vibeshine_display_engine::windows::virtual_display::{self, Ownership};
@@ -261,6 +263,7 @@ impl Prepared {
 
 pub(super) struct SessionFrame {
     frame: EncoderFrame,
+    replay: bool,
     pub(super) sequence: u64,
     pub(super) timestamp_ns: u64,
     adapter: Option<Arc<str>>,
@@ -276,6 +279,7 @@ pub(super) fn from_encoder_frame(frame: EncoderFrame) -> Option<SessionFrame> {
 
 fn wrap_frame(frame: EncoderFrame, adapter: Option<Arc<str>>) -> SessionFrame {
     SessionFrame {
+        replay: false,
         sequence: frame.sequence(),
         timestamp_ns: frame.timestamp_ns(),
         frame,
@@ -329,7 +333,7 @@ impl VideoProvider<SessionFrame> for KeepFrame {
     }
 }
 
-pub(super) type CaptureRetention = VideoLayer<SessionFrame, SessionFrame>;
+pub(super) type CaptureRetention = Arc<VideoLayer<SessionFrame, SessionFrame>>;
 
 // Only the adapter's measurement establishes this incompatibility. An
 // arbitrary Unsupported from a provider cannot attest to frame dimensions.
@@ -344,8 +348,8 @@ impl std::fmt::Display for FrameSizeMismatch {
 
 impl std::error::Error for FrameSizeMismatch {}
 
-#[derive(Clone, Copy)]
-pub(super) struct WindowsRoute(CaptureRoute);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WindowsRoute(CaptureRoute);
 
 impl WindowsRoute {
     fn cpu(self) -> bool {
@@ -355,35 +359,6 @@ impl WindowsRoute {
                 | CaptureRoute::DesktopDuplicationCpu
                 | CaptureRoute::Gdi
         )
-    }
-
-    pub(super) fn reopen(
-        &mut self,
-        logger: &Logger,
-        display: &DisplayHold,
-        retained: &CaptureRetention,
-        hooks: &crate::moonlight::extensions::Bindings,
-    ) -> Result<CaptureLayer<SessionFrame>, LayerError> {
-        let timeout = Duration::from_millis(250);
-        let first = match self.open(logger, display, retained, hooks, timeout) {
-            Ok(capture) => return Ok(capture),
-            Err(error) => error,
-        };
-        for route in capture_routes(display.prefer_ddx, self.0.hdr()) {
-            if route.0 == self.0 || route.0.hdr() != self.0.hdr() || route.cpu() != self.cpu() {
-                continue;
-            }
-            if let Ok(capture) = route.open(logger, display, retained, hooks, timeout) {
-                let _ = logger.log_warning(
-                    "The original Windows capture route could not reopen",
-                    "An alternate provider opened the same monitor with a compatible input layout",
-                    "The stream retries capture on the alternate provider",
-                );
-                *self = route;
-                return Ok(capture);
-            }
-        }
-        Err(first)
     }
 
     fn open(
@@ -410,17 +385,20 @@ impl WindowsRoute {
         // any of that provider's textures to the encoder registry.
         let adapter = Arc::new(std::sync::OnceLock::new());
         let capture_adapter = Arc::clone(&adapter);
+        let replay = Arc::new(AtomicBool::new(false));
+        let capture_replay = replay.clone();
         let hooks = hooks.clone();
         let mode = display.mode;
         CaptureLayer::start_with_context_mapped_bounded(
             logger.clone(),
             Some(timeout),
             move |context| {
-                let source = if self.0 == CaptureRoute::Gdi {
+                let mut source = if self.0 == CaptureRoute::Gdi {
                     WindowsCapture::open_pinned_scaled(&output, mode.width, mode.height, &context)?
                 } else {
                     WindowsCapture::open_pinned(self.0, &output, &context)?
                 };
+                source.track_replays(capture_replay);
                 let format = source.format();
                 if self.cpu() && (format.width, format.height) != (mode.width, mode.height) {
                     let _ = context.logger().log_warning(
@@ -434,7 +412,11 @@ impl WindowsRoute {
                 Ok(hooks.capture(&context).wrap(source))
             },
             retained,
-            move |frame| wrap_frame(frame, adapter.get().cloned().flatten()),
+            move |frame| {
+                let mut mapped = wrap_frame(frame, adapter.get().cloned().flatten());
+                mapped.replay = replay.swap(false, Ordering::Relaxed);
+                mapped
+            },
         )
     }
 }
@@ -774,10 +756,21 @@ pub(in crate::moonlight) fn prepare(
     request.advance_exchange_preparation(
         "The selected desktop did not produce a compatible coded picture",
     );
-    let retained = VideoLayer::start(|| Ok(KeepFrame))?;
+    let retained = Arc::new(VideoLayer::start(|| Ok(KeepFrame))?);
     let mut registry = EncoderRegistry::default();
     register_builtin(&mut registry);
-    let routes: Vec<_> = capture_routes(display.prefer_ddx, hdr_available).collect();
+    let desktop_state = crate::capture::desktop::observe();
+    let secure = desktop_state.secure == Some(true);
+    let temporary = secure || desktop_state.saver == Some(true);
+    if temporary && !display.prefer_ddx {
+        ctx.warn(
+            "A secure desktop or screen saver is active",
+            "The host tries Desktop Duplication on the pinned monitor until the desktop returns",
+        );
+    }
+    let routes: Vec<_> = capture_routes(display.prefer_ddx || temporary, hdr_available)
+        .filter(|route| !secure || route.duplication())
+        .collect();
     let mut inventory: Vec<_> = routes
         .iter()
         .map(|route| FallbackCandidate {
@@ -937,7 +930,12 @@ pub(in crate::moonlight) fn prepare(
                     capture: Some(capture),
                     desktop: Some(Desktop {
                         retained,
-                        windows_route: route,
+                        recovery: Recovery::new(
+                            route,
+                            display.prefer_ddx,
+                            desktop_state,
+                            Instant::now(),
+                        ),
                         display,
                     }),
                     input,

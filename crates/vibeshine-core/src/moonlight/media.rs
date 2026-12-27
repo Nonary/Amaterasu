@@ -58,7 +58,7 @@ use crate::{
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::{CaptureRetention, SessionFrame, WindowsRoute};
+use windows::{CaptureRetention, SessionFrame};
 #[cfg(windows)]
 pub(super) use windows::{DisplayHold, prepare};
 #[cfg(target_os = "linux")]
@@ -321,7 +321,7 @@ struct Desktop {
     #[cfg(target_os = "linux")]
     observers: Option<PathBuf>,
     #[cfg(windows)]
-    windows_route: WindowsRoute,
+    recovery: windows::Recovery,
     display: DisplayHold,
     #[cfg(target_os = "linux")]
     launch_color: crate::frame_limiter::proton::LaunchColor,
@@ -1286,9 +1286,14 @@ fn stream(
         );
     }
     let media_thread = thread::current();
+    #[cfg(target_os = "linux")]
     let mut capture_retry = Instant::now();
     #[cfg(windows)]
     let mut next_capture = Instant::now();
+    #[cfg(windows)]
+    let mut switches = desktop
+        .as_ref()
+        .and_then(|_| crate::capture::desktop::SwitchMonitor::start(ctx.logger));
     #[cfg(target_os = "linux")]
     let mut next_sdr_repair = Instant::now();
     let mut capture_mismatch = None;
@@ -1656,7 +1661,69 @@ fn stream(
                 );
                 continue;
             };
-            if let Some(result) = ready(&mut capture_pending) {
+            #[cfg(windows)]
+            let completed = {
+                let result = ready(&mut capture_pending);
+                // A fresh result in the same iteration wins over a speculative
+                // stall probe. Desktop transition events still retire this worker.
+                match &result {
+                    Some(Ok(Some(frame))) if matching_frame(frame, config) => {
+                        desktop.recovery.delivered(frame, now)
+                    }
+                    Some(Ok(None)) => desktop.recovery.empty(now),
+                    _ => {}
+                }
+                result
+            };
+            #[cfg(windows)]
+            let captured = match desktop.recovery.poll(
+                windows::Source {
+                    logger: ctx.logger,
+                    display: &desktop.display,
+                    retained: &desktop.retained,
+                    hooks: &ctx.hooks,
+                    config,
+                },
+                capture.is_some(),
+                capture_pending.is_some(),
+                switches
+                    .as_mut()
+                    .is_some_and(|monitor| monitor.changed(now)),
+                now,
+            ) {
+                Ok(windows::Update::Keep) => completed,
+                Ok(update) => {
+                    capture_pending = None;
+                    capture_mismatch = None;
+                    staged.retire();
+                    if let Some(old) = capture.take() {
+                        old.retire_async();
+                    }
+                    if let windows::Update::Switch(replacement) = update {
+                        let (layer, frame) = *replacement;
+                        capture = Some(layer);
+                        reported_capture_retry = false;
+                        next_capture = now + cadence;
+                        Some(Ok(Some(frame)))
+                    } else {
+                        None
+                    }
+                }
+                Err(error) => {
+                    assess_reopen(
+                        ctx,
+                        &encoder,
+                        CAPTURE_ROUTE,
+                        ReasonCode::CaptureNoViableBackend,
+                        &error,
+                        &mut reported_capture_retry,
+                    )?;
+                    completed
+                }
+            };
+            #[cfg(target_os = "linux")]
+            let captured = ready(&mut capture_pending);
+            if let Some(result) = captured {
                 match result {
                     Ok(Some(frame)) => {
                         let flow = video_output.traces.captured(frame.timestamp_ns);
@@ -1693,7 +1760,10 @@ fn stream(
                                 );
                                 staged.retire();
                                 capture.take();
-                                capture_retry = now + ROUTE_RETRY;
+                                #[cfg(target_os = "linux")]
+                                {
+                                    capture_retry = now + ROUTE_RETRY;
+                                }
                                 *since = now;
                             }
                             flow.finish(Outcome::Discarded);
@@ -1770,6 +1840,8 @@ fn stream(
                 && capture_due
                 && staged.can_capture(&config, encode_pending.is_some())
             {
+                #[cfg(target_os = "linux")]
+                let needs_reopen = capture.is_none() && now >= capture_retry;
                 if let Some(layer) = &capture {
                     match layer.request_frame_and_wake(&media_thread) {
                         Ok(receipt) => {
@@ -1786,20 +1858,14 @@ fn stream(
                             capture.take();
                         }
                     }
-                } else if now >= capture_retry {
-                    #[cfg(target_os = "linux")]
+                }
+                #[cfg(target_os = "linux")]
+                if needs_reopen {
                     let reopened = ctx.pairing.virtual_screen().start_pinned(
                         desktop.source,
                         &desktop.retained,
                         desktop.observers.as_deref(),
                         ctx.hooks.clone(),
-                    );
-                    #[cfg(windows)]
-                    let reopened = desktop.windows_route.reopen(
-                        ctx.logger,
-                        &desktop.display,
-                        &desktop.retained,
-                        &ctx.hooks,
                     );
                     match reopened {
                         Ok(layer) => {

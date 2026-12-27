@@ -416,6 +416,7 @@ impl GdiCapture {
             pixel[3] = 255;
         }
         Ok(Picture {
+            replay: false,
             frame: EncoderFrame::Cpu(CpuFrame {
                 width: width as u32,
                 height: height as u32,

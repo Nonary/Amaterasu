@@ -449,3 +449,56 @@ fn paired_desktop_worker_plays_alongside_console() {
     call("/unpair");
     thread::sleep(Duration::from_secs(3));
 }
+
+#[test]
+#[ignore = "run alone on a moving Windows desktop with the recovery Moonlight receiver"]
+fn windows_capture_stall_recovers_while_moonlight_keeps_decoding() {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+        sync::atomic::Ordering,
+    };
+    let oracle = std::env::var_os("VIBESHINE_TEST_RECOVERY_ORACLE").unwrap();
+    for preference in ["ddx", "wgc"] {
+        let mut settings = h264_settings();
+        settings["capture"] = preference.into();
+        with_desktop_stream(settings, |tls, audit| {
+            let launch = tls(&format!(
+                "/launch?appid=1&mode=640x480x60&virtualDisplay=0&rikey={}&rikeyid=7",
+                HEXLOWER.encode(&[0x51; 16]),
+            ));
+            assert_eq!(field(&launch, "gamesession"), "1");
+            let mut receiver = Command::new(&oracle)
+                .args([
+                    field(&launch, "sessionUrl0"),
+                    "640x480x60",
+                    "51",
+                    "vibeshine-monitor",
+                    "sdr",
+                    "1",
+                    "2",
+                    "NUL",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut signal = [0; 1];
+            receiver
+                .stdout
+                .take()
+                .unwrap()
+                .read_exact(&mut signal)
+                .unwrap();
+            assert_eq!(signal, [b'R']);
+            crate::capture::STALL_NEXT.store(true, Ordering::SeqCst);
+            let result = receiver.wait().unwrap();
+            assert!(!crate::capture::STALL_NEXT.swap(false, Ordering::SeqCst));
+            assert!(
+                result.success(),
+                "receiver failed with {preference} preferred"
+            );
+            assert_eq!(field(&tls("/cancel"), "cancel"), "1");
+            assert_no_media_rejection(audit, None);
+        });
+    }
+}

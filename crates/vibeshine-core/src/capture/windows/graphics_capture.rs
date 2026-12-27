@@ -353,6 +353,7 @@ impl Session {
         // A queued copy can complete after the selected monitor closes.
         self.capture.check_open()?;
         Ok(Some(Picture {
+            replay: false,
             frame,
             degraded: copy.degraded,
         }))

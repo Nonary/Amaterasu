@@ -40,7 +40,52 @@ static int setup(int format, int width, int height, int fps, void *context, int 
             height == config.height && fps == config.fps) ? 0 : -1;
 }
 
+#ifdef VIBESHINE_TEST_RECOVERY
+/* Build the opt-in H.264 recovery receiver with libavcodec and libavutil.
+ * Only counts leave the decoder. The output file is the Windows NUL device. */
+#include <libavcodec/avcodec.h>
+static AVCodecContext *ctx;
+static bool decode_recovery(PDECODE_UNIT du) {
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!ctx) {
+        ctx = avcodec_alloc_context3(codec);
+        if (!ctx || avcodec_open2(ctx, codec, NULL) < 0)
+            return false;
+    }
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    bool ok = false;
+    if (!pkt || !frame || av_new_packet(pkt, du->fullLength) < 0)
+        goto done;
+    int offset = 0;
+    for (PLENTRY item = du->bufferList; item; item = item->next) {
+        if (item->length > pkt->size - offset)
+            goto done;
+        memcpy(pkt->data + offset, item->data, item->length);
+        offset += item->length;
+    }
+    if (avcodec_send_packet(ctx, pkt) < 0)
+        goto done;
+
+    if (avcodec_receive_frame(ctx, frame) < 0)
+        goto done;
+    ok = frame->width == config.width && frame->height == config.height;
+done:
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    return ok;
+}
+#endif
+
 static int submit_frame(PDECODE_UNIT frame) {
+#ifdef VIBESHINE_TEST_RECOVERY
+    if (!decode_recovery(frame)) {
+        atomic_store(&failed, true);
+        return DR_NEED_IDR;
+    }
+    if (!atomic_load(&pictures) && (putchar('R') == EOF || fflush(stdout)))
+        atomic_store(&failed, true);
+#endif
 #ifdef VIBESHINE_TEST_SESSION_PADS
     if (!decode(frame)) atomic_store(&failed, true);
 #endif
@@ -218,9 +263,28 @@ int main(int argc, char **argv) {
             }
             if (!atomic_load(&graceful_stop)) atomic_store(&failed, true);
         } else if (remote_input || vibeshine_input || monitor) {
+#ifdef VIBESHINE_TEST_RECOVERY
+            /* The host starves its first worker after the IDR. Check fresh
+             * decode progress during fallback and again after restoration. */
+            unsigned previous = atomic_load(&pictures);
+            for (unsigned second = 1; second <= 11; ++second) {
+                PltSleepMs(1000);
+                unsigned total = atomic_load(&pictures);
+                fprintf(stderr, "decoded after %us: %u\n", second, total);
+                if (second == 5 || second == 8 || second == 11) {
+                    if (total <= previous)
+                        atomic_store(&failed, true);
+                    previous = total;
+                }
+            }
+#else
             PltSleepMs(1000);
+#endif
         }
         LiStopConnection();
+#ifdef VIBESHINE_TEST_RECOVERY
+        avcodec_free_context(&ctx);
+#endif
     }
 #ifdef VIBESHINE_TEST_SESSION_PADS
     avcodec_free_context(&ctx);

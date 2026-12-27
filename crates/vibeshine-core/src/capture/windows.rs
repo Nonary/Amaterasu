@@ -1,6 +1,8 @@
 //! Windows desktop capture through the SDK capture provider contract.
 #![allow(unsafe_code)]
 
+#[path = "windows/desktop.rs"]
+pub(crate) mod desktop;
 #[path = "windows/desktop_duplication.rs"]
 mod desktop_duplication;
 #[path = "windows/gdi.rs"]
@@ -10,6 +12,8 @@ mod graphics_capture;
 #[cfg(test)]
 #[path = "windows/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::STALL_NEXT;
 
 #[path = "windows/remote_check.rs"]
 mod remote_check;
@@ -343,6 +347,7 @@ const SDR_COLOR: ColorInfo = ColorInfo {
 };
 
 struct Picture {
+    replay: bool,
     frame: EncoderFrame,
     degraded: Option<(&'static str, &'static str)>,
 }
@@ -365,6 +370,8 @@ pub struct WindowsCapture {
     logger: Logger,
     last_degradation: Option<(&'static str, &'static str)>,
     _dpi: DpiScope,
+    replay: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    _desktop: Option<desktop::Binding>,
 }
 
 impl WindowsCapture {
@@ -436,6 +443,18 @@ impl WindowsCapture {
         size: Option<(u32, u32)>,
         logger: &Logger,
     ) -> CaptureResult<Self> {
+        // Only the duplication worker may need to follow a different input
+        // desktop. Bind before creating any graphics or WinRT objects.
+        let desktop = if matches!(
+            route,
+            CaptureRoute::DesktopDuplication
+                | CaptureRoute::DesktopDuplicationCpu
+                | CaptureRoute::DesktopDuplicationHdr
+        ) {
+            desktop::Binding::follow_input(logger)?
+        } else {
+            None
+        };
         let dpi = DpiScope::enter(logger)?;
         let clock = PresentationClock::open()?;
         let monitor = gdi::select(output_name)?;
@@ -486,7 +505,15 @@ impl WindowsCapture {
             logger: logger.clone(),
             last_degradation: None,
             _dpi: dpi,
+            replay: None,
+            _desktop: desktop,
         })
+    }
+
+    /// The hook contract carries EncoderFrame, including idle refreshes with
+    /// new timestamps. Preserve the provider's replay bit for the worker map.
+    pub(crate) fn track_replays(&mut self, replay: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.replay = Some(replay);
     }
 
     pub fn format(&self) -> CaptureFormat {
@@ -500,6 +527,9 @@ impl WindowsCapture {
     ) -> ProviderResult<Option<EncoderFrame>> {
         match result {
             Ok(Some(picture)) => {
+                if let Some(replay) = &self.replay {
+                    replay.store(picture.replay, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.sequence = self.sequence.wrapping_add(1);
                 if let Some((reason, effect)) = picture.degraded {
                     let warning =
@@ -537,6 +567,10 @@ impl CaptureProvider for WindowsCapture {
     type Frame = EncoderFrame;
 
     fn capture(&mut self, decision: &mut Decision) -> ProviderResult<Option<EncoderFrame>> {
+        #[cfg(test)]
+        if tests::simulate_stall(&self.backend) {
+            return Ok(decision.fulfill(None));
+        }
         let result = match &mut self.backend {
             Backend::DesktopDuplication(capture) => capture.capture(&self.clock, self.sequence),
             Backend::GraphicsCapture(capture) => capture.capture(&self.clock, self.sequence),

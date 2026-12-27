@@ -353,6 +353,7 @@ impl Session {
         };
         self.had_picture = true;
         Ok(Some(Picture {
+            replay: false,
             frame,
             degraded: copy.degradation,
         }))
@@ -860,6 +861,7 @@ impl IdleDesktop {
         };
         *sent = Instant::now();
         Ok(Some(Picture {
+            replay: true,
             frame,
             degraded: None,
         }))

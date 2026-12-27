@@ -863,6 +863,13 @@ impl<Output: Send + 'static> CaptureLayer<Output> {
         Ok(Self(capture))
     }
 
+    /// Stop accepting frames and supervise the old worker independently.
+    /// A stuck graphics call must not hold up the replacement's media loop.
+    pub fn retire_async(mut self) {
+        self.0.expired.store(true, Ordering::Release);
+        self.0.async_retirement = true;
+    }
+
     /// Returns Busy if another capture request is already queued. None at
     /// completion means capture or encode had no output for this tick.
     pub fn request_frame(&self) -> Result<Pending<Option<Output>>, LayerError> {
