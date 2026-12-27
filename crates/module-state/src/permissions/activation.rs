@@ -3,17 +3,18 @@ use crate::{
     Database, Error, VerifiedModule,
     interfaces::{Grant, WorkerAccount, WorkerMedia, display},
 };
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use std::{
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use vibeshine_sdk::privileges::{
-    EffectiveGrants, Level, NativeApproval, Operation, WORKER_INTERFACE, WORKER_MAJOR,
-};
+use vibeshine_sdk::privileges::{Level, NativeApproval, Operation, WORKER_INTERFACE, WORKER_MAJOR};
+use vibeshine_sdk_sandbox::Supervision;
+pub(crate) use vibeshine_sdk_security::Lease as ActivationGate;
+use vibeshine_sdk_security::{Binding, Mediator};
 
 /// Selection comes from the trusted caller, never the worker's environment.
 /// Keep operation grants separate from the concrete account and endpoints.
@@ -70,6 +71,7 @@ impl<'a> Deployment<'a> {
             !media.udp_peers.is_empty() || !media.tcp_peers.is_empty(),
         )
         .channel("encoder", media.encoder.is_some())
+        .channel("gpu", media.gpu.is_some())
     }
 
     pub fn display(mut self, target: Option<&'a display::Target>) -> Self {
@@ -137,22 +139,25 @@ impl<'a> Deployment<'a> {
             major: WORKER_MAJOR,
             operation: (*name).into(),
         }));
+        offered.extend_from_slice(module.files.operations());
+        if let Some(media) = self.media {
+            offered.extend(media.peer_operations()?);
+        }
         offered.sort_unstable();
         offered.dedup();
         #[cfg(windows)]
         let mut scope = {
             let _ = self.account;
-            if self.media.is_some_and(|m| {
-                !m.udp_peers.is_empty() || !m.tcp_peers.is_empty() || m.encoder.is_some()
-            }) {
-                return Err(
-                    "Windows isolated workers do not support media device or peer grants".into(),
-                );
+            if self
+                .media
+                .is_some_and(|m| m.encoder.is_some() || m.gpu.is_some())
+            {
+                return Err("Windows isolated workers do not support media device grants".into());
             }
             format!(
                 "{} · AppContainer · account {}",
                 self.role,
-                vibeshine_worker_windows::account()?
+                vibeshine_sdk_sandbox::windows::account()?
             )
         };
         #[cfg(target_os = "linux")]
@@ -182,18 +187,66 @@ impl<'a> Deployment<'a> {
             ));
         }
         if let Some(binding) = &module.graph {
-            scope.push_str(&format!(" · graph {binding}"));
+            scope.push_str(&format!(" · graph {}", binding.digest));
+        }
+        if let Some(selector) = &module.session_scope {
+            if !self.channels.iter().any(|name| name.ends_with("_plan")) {
+                return Err("a session scope requires a registered session plan".into());
+            }
+            scope.push_str(&format!(
+                " · session scope {}",
+                serde_json::to_string(selector)?
+            ));
         }
         if let Some(target) = self.display
             && offered.iter().any(|op| display::reserved(&op.interface))
         {
             scope.push_str(&format!(" · display {}", serde_json::to_string(target)?));
         }
+        if !module.files.operations().is_empty() {
+            scope.push_str(&format!(" · files {}", module.files.scope()));
+        }
         if let Some(media) = self.media {
+            let split = media.gpu.is_some()
+                || module.privilege_request().is_some_and(|r| {
+                    r.required
+                        .iter()
+                        .chain(&r.optional)
+                        .any(|op| op.interface == WORKER_INTERFACE && op.operation == "gpu")
+                });
+            if split
+                && media
+                    .encoder
+                    .as_ref()
+                    .is_some_and(|d| !d.render_node.as_os_str().is_empty())
+            {
+                return Err(
+                    "use media.gpu instead of encoder.render_node for a separate GPU permission"
+                        .into(),
+                );
+            }
+            if let Some(node) = &media.gpu {
+                let minor = node
+                    .to_str()
+                    .and_then(|s| s.strip_prefix("/dev/dri/renderD"))
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&minor| minor >= 128)
+                    .ok_or("expected a DRM render node")?;
+                if node.as_os_str() != std::ffi::OsStr::new(&format!("/dev/dri/renderD{minor}")) {
+                    return Err("expected a canonical DRM render node".into());
+                }
+                scope.push_str(&format!(" · GPU {}", node.display()));
+            }
             if !media.udp_peers.is_empty() || !media.tcp_peers.is_empty() {
                 scope.push_str(&format!(
                     " · UDP {:?} TCP {:?}",
                     media.udp_peers, media.tcp_peers
+                ));
+            }
+            if !media.peers.is_empty() {
+                scope.push_str(&format!(
+                    " · peers {}",
+                    serde_json::to_string(&media.peers)?
                 ));
             }
             if let Some(device) = &media.encoder {
@@ -203,7 +256,12 @@ impl<'a> Deployment<'a> {
         // A change in configured services or channel scope requires review,
         // even if the currently selected subset did not change.
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(serde_json::to_vec(&offered)?);
+        let digest = if module.combinations.is_empty() {
+            Sha256::digest(serde_json::to_vec(&offered)?)
+        } else {
+            // Standalone encoder configurations have no interface graph hash.
+            Sha256::digest(serde_json::to_vec(&(&offered, &module.combinations))?)
+        };
         scope.push_str(&format!(
             " · grants {}",
             data_encoding::HEXLOWER.encode(&digest)
@@ -252,16 +310,28 @@ impl<'a> Deployment<'a> {
         db: Option<&Database>,
     ) -> Result<Option<Record>, Error> {
         let governed = module.privilege_request().is_some();
+        if !governed && !module.combinations.is_empty() {
+            return Err(
+                "permission combination rules require a signed v2 or v3 declaration".into(),
+            );
+        }
+        if self.media.is_some_and(|m| !m.peers.is_empty())
+            && module
+                .privilege_request()
+                .is_none_or(|r| r.level == Level::Root)
+        {
+            return Err("named peers require a signed, isolated v2 or v3 worker".into());
+        }
         if !governed && self.required.is_some_and(|channel| channel.user_only) {
-            return Err("this worker role requires a signed User v2 declaration".into());
+            return Err("this worker role requires a signed User v2 or v3 declaration".into());
         }
         #[cfg(windows)]
         if !governed {
-            return Err("Windows isolated workers require a signed v2 declaration".into());
+            return Err("Windows isolated workers require a signed v2 or v3 declaration".into());
         }
         let Some(db) = db else {
             if governed {
-                return Err("v2 worker requires an operator permission database".into());
+                return Err("reviewed worker requires an operator permission database".into());
             }
             return Ok(None);
         };
@@ -274,34 +344,58 @@ impl<'a> Deployment<'a> {
             });
         }
         let (scope, offered) = self.describe(module)?;
+        let deployment = super::DeploymentPolicy {
+            offered,
+            elevated: module.admin_operations.clone(),
+            combinations: module.combinations.clone(),
+            scoped_user: module.session_scope.is_some(),
+            files: module.files.paths().clone(),
+        };
         write(db, |tx| {
             if !governed && !legacy_allowed(tx, module.owner())? {
                 return Err("refusing downgrade to an ungoverned worker".into());
             }
+            let scope = super::renewal::deployment_scope(tx, module, scope)?;
             if module.tracks_updates() {
-                tx.execute(
+                let inserted = tx.execute(
                     "INSERT OR IGNORE INTO worker_deployments(owner,platform,scope,available,required_channel)
                   VALUES(?1,?2,?3,?4,?5)",
                     params![
                         module.owner(),
                         platform(),
                         scope,
-                        serde_json::to_string(&(&offered,&module.admin_operations))?,
+                        serde_json::to_string(&deployment)?,
                         self.required.map(RequiredChannel::encode)
                     ],
                 )?;
+                // Older deployments pinned these paths in the scope without
+                // saving labels for future update reviews. Preserve their
+                // exact offered operations, policy and required channel.
+                if inserted == 0 && !deployment.files.is_empty() {
+                    let saved: String = tx.query_row(
+                        "SELECT available FROM worker_deployments
+                         WHERE owner=?1 AND platform=?2 AND scope=?3",
+                        params![module.owner(), platform(), scope],
+                        |r| r.get(0),
+                    )?;
+                    let mut prior: super::DeploymentPolicy = serde_json::from_str(&saved)?;
+                    if prior.files.is_empty() {
+                        prior.files.clone_from(&deployment.files);
+                        tx.execute(
+                            "UPDATE worker_deployments SET available=?4
+                             WHERE owner=?1 AND platform=?2 AND scope=?3",
+                            params![
+                                module.owner(),
+                                platform(),
+                                scope,
+                                serde_json::to_string(&prior)?
+                            ],
+                        )?;
+                    }
+                }
             }
             governed
-                .then(|| {
-                    register(
-                        tx,
-                        module,
-                        &scope,
-                        &offered,
-                        &module.admin_operations,
-                        self.required,
-                    )
-                })
+                .then(|| register(tx, module, &scope, &deployment, self.required))
                 .transpose()
         })
     }
@@ -316,12 +410,12 @@ impl<'a> Deployment<'a> {
         let activation = Activation::new(
             db.ok_or("worker permission database unavailable")?,
             record,
-            module.native_trust.as_ref(),
+            module,
         )?;
         if self.required.is_some_and(|channel| {
             !activation.allows_worker(channel.operation)
                 || (channel.user_only
-                    && activation.0.grants.level() != vibeshine_sdk::privileges::Level::User)
+                    && activation.level() != vibeshine_sdk::privileges::Level::User)
         }) {
             return Err("worker lacks the mandatory operation for its configured role".into());
         }
@@ -332,55 +426,45 @@ impl<'a> Deployment<'a> {
 // Index only live generations. A worker keeps its exact original decision,
 // never a mutable view that might inherit a later approval.
 static LIVE: Mutex<Vec<Weak<Live>>> = Mutex::new(Vec::new());
-// Retain a separate wire type for native startup. A native approval
-// cannot be decoded or supplied as an isolated worker's grant snapshot.
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum Grants {
-    Sandbox(EffectiveGrants),
-    Native(NativeApproval),
-}
-
-impl Grants {
-    fn level(&self) -> Level {
-        match self {
-            Self::Sandbox(g) => g.level(),
-            Self::Native(_) => Level::Root,
-        }
-    }
-
-    fn allows(&self, interface: &str, major: u16, operation: &str) -> bool {
-        match self {
-            Self::Sandbox(g) => g.allows(interface, major, operation),
-            Self::Native(g) => g.allows(interface, major, operation),
-        }
-    }
-}
-
 struct Live {
-    owner: String,
     artifact: String,
     generation: String,
-    valid: Arc<AtomicBool>,
+    mediator: Mediator,
     confirmed: AtomicBool,
     reader: Mutex<Connection>,
-    grants: Grants,
-    json: String,
+    logger: vibeshine_sdk::logging::Logger,
 }
 
-// Plans keep only the validity bit. They must neither retain workers and
-// database connections nor observe a subsequent approval of the same package.
-pub(crate) struct ActivationGate(Arc<AtomicBool>);
-
-impl ActivationGate {
-    pub fn active(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for Live {
-    fn drop(&mut self) {
-        self.valid.store(false, Ordering::Release);
+// A missing generation is an ordinary withdrawal. Keep storage failures
+// distinguishable without logging paths, SQLite text or approval tokens.
+fn generation_present(reader: &Mutex<Connection>, generation: &str) -> Result<bool, &'static str> {
+    use rusqlite::ErrorCode;
+    // SQLite's busy handler does not cover SQLITE_LOCKED. Bound the whole
+    // retry sequence, including readers on a rollback-journal database.
+    // A retry must verify this exact generation, never a replacement approval.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let db = reader
+        .lock()
+        .map_err(|_| "The approval reader is unavailable")?;
+    loop {
+        let error = match db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_permissions WHERE generation=?1)",
+            [generation],
+            |row| row.get(0),
+        ) {
+            Ok(present) => return Ok(present),
+            Err(error) => error,
+        };
+        if !matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+        ) {
+            return Err("The approval database could not be read");
+        }
+        if Instant::now() >= deadline {
+            return Err("The approval database remained locked during the permission check");
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -392,7 +476,7 @@ pub(super) fn invalidate(generation: &str) {
                 return false;
             };
             if live.generation == generation {
-                live.valid.store(false, Ordering::Release);
+                live.mediator.revoke();
                 return false;
             }
             true
@@ -406,7 +490,7 @@ impl Activation {
     fn new(
         db: &Database,
         (review, generation): Record,
-        trust: Option<&super::RootTrust>,
+        module: &VerifiedModule,
     ) -> Result<Self, Error> {
         let Some(generation) = generation else {
             return Err(match review.status {
@@ -416,56 +500,51 @@ impl Activation {
             }
             .into());
         };
-        let request = &review.request;
-        if !request
-            .required
-            .iter()
-            .all(|op| review.approved.contains(op))
-            || !review
-                .approved
-                .iter()
-                .all(|op| review.available.contains(op))
-        {
-            return Err("inconsistent worker approval".into());
+        if review.status != Status::Approved {
+            return Err("worker has no current operator decision".into());
         }
-        let grants = match (request.level, trust) {
+        let request = &review.request;
+        let mut policy = super::policy(&review.available, &module.admin_operations)?;
+        policy.restrict_combinations(&review.combinations)?;
+        let mediator = match (request.level, &module.native_trust) {
             (Level::Root, Some(pins)) => {
                 pins.check(&review, &generation)?;
-                Grants::Native(NativeApproval::new(
-                    review.owner.clone(),
+                let native = NativeApproval::new(
+                    review.owner,
                     review.artifact.clone(),
                     review.revision,
                     review.approved,
-                )?)
+                )?;
+                policy.activate_native_confirmed(
+                    review.scope,
+                    request,
+                    native,
+                    &review.confirmed_combinations,
+                )?
             }
             (Level::Root, None) | (_, Some(_)) => {
                 return Err("worker execution path does not match the approved level".into());
             }
-            (level, None) => Grants::Sandbox(EffectiveGrants::new(
-                level,
-                review.revision,
+            (_, None) => policy.activate_confirmed(
+                Binding {
+                    owner: review.owner,
+                    scope: review.scope,
+                    revision: review.revision,
+                },
+                request,
                 review.approved,
-            )?),
+                &review.confirmed_combinations,
+            )?,
         };
-        let json = serde_json::to_string(&grants)?;
         // An independent, bounded read-only connection keeps supervision
         // outside the streaming path and the main state connection's mutex.
-        let reader = db.read_builtin(|tx| {
-            let path = tx.path().ok_or("no deployment database path")?;
-            Ok(Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?)
-        })?;
-        reader.busy_timeout(Duration::from_millis(80))?;
+        let reader = db.approval_reader()?;
         let this = Self(Arc::new(Live {
-            owner: review.owner,
             artifact: review.artifact,
             generation,
-            grants,
-            json,
+            mediator,
             reader: Mutex::new(reader),
-            valid: Arc::new(AtomicBool::new(true)),
+            logger: crate::diagnostic_logger(module.owner()),
             confirmed: AtomicBool::new(false),
         }));
         {
@@ -479,57 +558,101 @@ impl Activation {
         Ok(this)
     }
 
+    pub fn mediator(&self) -> &Mediator {
+        &self.0.mediator
+    }
     pub fn confirm(&self) {
         self.0.confirmed.store(true, Ordering::Release);
     }
     pub fn stop(&self) {
-        self.0.valid.store(false, Ordering::Release);
+        self.0.mediator.revoke();
     }
     pub fn active(&self) -> bool {
-        self.0.valid.load(Ordering::Acquire)
+        self.0.mediator.active()
     }
     // Execution kind is immutable even after revocation. Never switch a
     // retiring process to the other launcher.
     pub fn is_native(&self) -> bool {
-        matches!(self.0.grants, Grants::Native(_))
+        self.level() == Level::Root
     }
     pub fn is_admin(&self) -> bool {
-        self.active() && matches!(self.0.grants.level(), Level::Admin | Level::Root)
+        self.active() && matches!(self.level(), Level::Admin | Level::Root)
     }
     pub fn user_gate(&self, channel: &str) -> Option<ActivationGate> {
-        (self.0.grants.level() == vibeshine_sdk::privileges::Level::User
-            && self.allows_worker(channel))
-        .then(|| ActivationGate(self.0.valid.clone()))
+        let mediator = &self.0.mediator;
+        if self.level() != Level::User {
+            return None;
+        }
+        mediator.lease(
+            &mediator.binding().scope,
+            WORKER_INTERFACE,
+            WORKER_MAJOR,
+            channel,
+        )
     }
-    pub fn grants_json(&self) -> &str {
-        &self.0.json
+    pub fn has_files(&self) -> bool {
+        self.mediator().grants().operations().iter().any(|op| {
+            op.interface == WORKER_INTERFACE
+                && vibeshine_sdk::privileges::FileAction::parse(&op.operation).is_some()
+        })
+    }
+    pub fn has_peers(&self) -> bool {
+        self.mediator().grants().operations().iter().any(|op| {
+            op.interface == WORKER_INTERFACE
+                && vibeshine_sdk::privileges::NetworkTransport::parse(&op.operation).is_some()
+        })
     }
     pub fn allows_worker(&self, operation: &str) -> bool {
-        self.active()
-            && self
-                .0
-                .grants
-                .allows(WORKER_INTERFACE, WORKER_MAJOR, operation)
+        self.0.mediator.allows_worker(operation)
     }
     pub fn allows_service(&self, g: &Grant) -> bool {
         g.interface != WORKER_INTERFACE
-            && self.active()
-            && self.0.grants.allows(&g.interface, g.major, &g.operation)
+            && self.0.mediator.allows(&g.interface, g.major, &g.operation)
     }
     pub fn refresh(&self) -> bool {
-        if self.active()
-            && !self.0.reader.lock().is_ok_and(|db| {
-                db.query_row(
-                    "SELECT 1 FROM worker_permissions WHERE generation=?1",
-                    [&self.0.generation],
-                    |_| Ok(()),
-                )
-                .is_ok()
-            })
-        {
-            self.0.valid.store(false, Ordering::Release);
+        if !self.active() {
+            return false;
+        }
+        let checked = generation_present(&self.0.reader, &self.0.generation);
+        if checked != Ok(true) {
+            self.0.mediator.revoke();
+            if let Err(reason) = checked {
+                vibeshine_sdk::lifecycle::warn_within(
+                    &self.0.logger,
+                    reason,
+                    "Worker approval could not be verified",
+                    "This worker can no longer use its grants. Start it again after storage recovers.",
+                    Duration::ZERO,
+                );
+            }
         }
         self.active()
+    }
+}
+
+/// Supervision refreshes the durable decision off the streaming thread.
+/// Dispatch always consults the original, immutable SDK activation.
+impl Supervision for Activation {
+    fn owner(&self) -> Option<&str> {
+        Some(&self.0.mediator.binding().owner)
+    }
+    fn snapshot(&self) -> vibeshine_sdk_sandbox::Snapshot<'_> {
+        self.0.mediator.snapshot()
+    }
+    fn active(&self) -> bool {
+        self.active()
+    }
+    fn refresh(&self) -> bool {
+        self.refresh()
+    }
+    fn stop(&self) {
+        self.stop();
+    }
+    fn confirm(&self) {
+        self.confirm();
+    }
+    fn allows(&self, interface: &str, major: u16, operation: &str) -> bool {
+        self.0.mediator.allows(interface, major, operation)
     }
 }
 
@@ -541,8 +664,8 @@ pub(crate) fn check_launch(
         (None, None) if !module.native_registration() => Ok(()),
         (Some(request), Some(a))
             if a.is_native() == module.native_registration()
-                && a.0.grants.level() == request.level
-                && a.0.owner == module.owner()
+                && a.level() == request.level
+                && a.0.mediator.binding().owner == module.owner()
                 && a.0.artifact == module.artifact_digest()
                 && a.refresh() =>
         {
@@ -576,7 +699,7 @@ pub(super) fn observed(
             .filter(|v| {
                 v.generation == generation
                     && v.confirmed.load(Ordering::Acquire)
-                    && v.valid.load(Ordering::Acquire)
+                    && v.mediator.active()
             })
             .count()
     });
@@ -591,4 +714,99 @@ pub(super) fn observed(
         .into(),
         active,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::OpenFlags;
+    use vibeshine_sdk::{logging::Logger, privileges::NetworkTransport};
+    use vibeshine_sdk_security::Request;
+
+    #[test]
+    fn locked_approval_store_retires_the_original_sender_even_after_recovery() -> Result<(), Error>
+    {
+        let path = std::env::temp_dir().join(format!("approval-{}.sqlite", getrandom::u64()?));
+        let db = Database::open(&path)?;
+        write(&db, |tx| {
+            tx.execute(
+                "INSERT INTO worker_permissions(owner,platform,scope,artifact,review,generation)
+                VALUES('sender','test','play','package','{}','original')",
+                [],
+            )?;
+            Ok(())
+        })?;
+        let request = Request {
+            required: vec![NetworkTransport::Udp.operation("video")?],
+            ..Default::default()
+        };
+        let mediator = super::super::policy(&request.required, &[])?.activate(
+            Binding {
+                owner: "sender".into(),
+                scope: "play".into(),
+                revision: 1,
+            },
+            &request,
+            request.required.clone(),
+        )?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(Duration::from_millis(5))?;
+        let activation = Activation(Arc::new(Live {
+            artifact: "package".into(),
+            generation: "original".into(),
+            mediator,
+            confirmed: AtomicBool::new(true),
+            reader: Mutex::new(reader),
+            logger: Logger::new(move |failure| {
+                let _ = send.send(failure.reason.clone());
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }),
+        }));
+        assert!(activation.refresh());
+        let lease = activation.user_gate("network.udp.video").unwrap();
+        let writer = Connection::open(&path)?;
+        // Exercise the rollback-journal fallback. A transient lock is
+        // neither a withdrawal nor permission to return a cached success.
+        writer.execute_batch("BEGIN EXCLUSIVE")?;
+        std::thread::scope(|scope| -> Result<(), Error> {
+            let checked = scope.spawn(|| activation.refresh());
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!checked.is_finished());
+            writer.execute_batch("ROLLBACK")?;
+            assert!(checked.join().unwrap());
+            Ok(())
+        })?;
+        assert!(lease.active());
+        writer.execute_batch("BEGIN EXCLUSIVE")?;
+        assert!(!activation.refresh());
+        assert!(!lease.active());
+        writer.execute_batch("ROLLBACK")?;
+        assert!(
+            receive
+                .recv_timeout(Duration::from_secs(2))?
+                .contains("locked")
+        );
+        assert_eq!(
+            generation_present(&activation.0.reader, "original"),
+            Ok(true)
+        );
+        assert_eq!(
+            generation_present(&activation.0.reader, "removed"),
+            Ok(false)
+        );
+        assert!(!activation.refresh());
+        assert!(!lease.active());
+        writer.execute_batch("BEGIN EXCLUSIVE; UPDATE worker_permissions SET generation='new'")?;
+        std::thread::scope(|scope| -> Result<(), Error> {
+            let checked = scope.spawn(|| generation_present(&activation.0.reader, "original"));
+            std::thread::sleep(Duration::from_millis(100));
+            writer.execute_batch("COMMIT")?;
+            assert_eq!(checked.join().unwrap(), Ok(false));
+            Ok(())
+        })?;
+        drop((writer, activation, db));
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
 }

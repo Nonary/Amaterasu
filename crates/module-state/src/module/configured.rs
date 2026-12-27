@@ -1,4 +1,4 @@
-use super::VerifiedModule;
+use super::{UpdateMode, VerifiedModule};
 use crate::Error;
 use std::path::{Path, PathBuf};
 use vibeshine_sdk::drivers::DriverDependency;
@@ -46,7 +46,7 @@ impl ConfiguredPackage {
             package.installed_worker()
         });
         match selected {
-            Ok(Some(module)) => return Ok(module.track_updates()),
+            Ok(Some(module)) => return Ok(module.track_updates(UpdateMode::RequireExact)),
             Ok(None) => (),
             Err(_) => {
                 let _ = crate::diagnostic_logger("package-updates").log_warning(
@@ -71,7 +71,11 @@ impl ConfiguredPackage {
             return Err(crate::updates::PermissionRequired.into());
         }
         Ok(if self.updates.is_some() {
-            module.track_updates()
+            module.track_updates(if guarded || selected.is_err() {
+                UpdateMode::RequireExact
+            } else {
+                UpdateMode::ConfiguredOriginal
+            })
         } else {
             module
         })

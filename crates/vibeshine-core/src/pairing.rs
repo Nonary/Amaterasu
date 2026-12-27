@@ -293,6 +293,21 @@ impl Pairing {
         id: &str,
         schema: vibeshine_sdk::settings::Schema,
     ) -> Result<vibeshine_sdk::settings::Reader, crate::Error> {
+        self.register_plugin_settings_with_peer_edits(
+            id,
+            schema,
+            vibeshine_sdk::settings::PeerEdits::default(),
+        )
+    }
+
+    /// Select the plugin's sharing policy while retaining the same one-time
+    /// migration and the independent operator editor.
+    pub fn register_plugin_settings_with_peer_edits(
+        &self,
+        id: &str,
+        schema: vibeshine_sdk::settings::Schema,
+        peer_edits: vibeshine_sdk::settings::PeerEdits,
+    ) -> Result<vibeshine_sdk::settings::Reader, crate::Error> {
         let current = self.config.snapshot()?;
         let edits: vibeshine_sdk::settings::Values = schema
             .fields
@@ -304,7 +319,9 @@ impl Pairing {
                 .then(|| (field.key.clone(), value.clone()))
             })
             .collect();
-        let reader = self.plugin_settings.register_builtin(id, schema)?;
+        let reader = self
+            .plugin_settings
+            .register_builtin_with_peer_edits(id, schema, peer_edits)?;
         if !edits.is_empty() && reader.snapshot()?.revision == 1 {
             match self.plugin_settings.save(id, 1, edits) {
                 Ok(_) | Err(vibeshine_sdk::settings::Error::Conflict) => (),

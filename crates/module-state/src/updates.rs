@@ -368,14 +368,34 @@ impl Package {
     pub fn review_download(&self, release: &Release, db: &Database) -> Result<(), Error> {
         if self.drivers.is_some() {
             let _lock = self.lock()?;
-            self.check_selection(release, Some(db))?;
+            self.check_selection(release, Some(db), false)?;
         }
         Ok(())
     }
 
+    fn configured_original(&self) -> Result<Option<VerifiedModule>, Error> {
+        let Some((image, signature)) = &self.original_worker else {
+            return Ok(None);
+        };
+        if !image.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(VerifiedModule::verify(
+            &self.id,
+            &self.key,
+            VerifiedModule::read_artifact(image)?,
+            &read_regular_file(signature, Signature::BYTE_SIZE)?,
+        )?))
+    }
+
     // The pointer, digest and signature are all rechecked under the deployment
     // lock. Never authorize a release based on an earlier download or review.
-    fn check_selection(&self, release: &Release, db: Option<&Database>) -> Result<bool, Error> {
+    fn check_selection(
+        &self,
+        release: &Release,
+        db: Option<&Database>,
+        install: bool,
+    ) -> Result<bool, Error> {
         if self.read("downloaded.json")?.as_ref() != Some(release) || !self.newer(release)? {
             return Err("download changed before install".into());
         }
@@ -387,29 +407,45 @@ impl Package {
             return Ok(false); // separately authenticated host bundle
         };
         let reviewed = module.privilege_request().is_some();
+        let selected = self.selected()?;
+        // Only an authenticated predecessor can supply consent. A staged
+        // release, a different installation or a historical grant cannot.
+        let original = if !reviewed {
+            // A legacy candidate may not skip the downgrade check.
+            self.configured_original()?
+        } else if selected.is_none() {
+            self.configured_original().unwrap_or_else(|_| {
+                let _ = crate::diagnostic_logger("package-updates").log_warning(
+                    "Could not verify the original worker",
+                    "The configured package or its signature is invalid or unreadable",
+                    "The staged update needs its own approval before installation.",
+                );
+                None
+            })
+        } else {
+            None
+        };
         if !reviewed {
             if self.has_reviewed_selection()? {
                 return Err(PermissionRequired.into());
             }
             // A configured v2 may not yet have launched or produced a DB record.
             // Update-only deployments need not have a local original.
-            if let Some((image, signature)) = &self.original_worker
-                && image.try_exists()?
-                && VerifiedModule::verify(
-                    &self.id,
-                    &self.key,
-                    VerifiedModule::read_artifact(image)?,
-                    &read_regular_file(signature, Signature::BYTE_SIZE)?,
-                )?
-                .privilege_request()
-                .is_some()
+            if original
+                .as_ref()
+                .is_some_and(|m| m.privilege_request().is_some())
             {
                 return Err(PermissionRequired.into());
             }
         }
         match db {
             Some(db) => {
-                crate::permissions::approve_update(db, &module).map_err(|_| PermissionRequired)?
+                let previous = selected
+                    .as_ref()
+                    .map(|r| r.sha256.as_str())
+                    .or_else(|| original.as_ref().map(VerifiedModule::artifact_digest));
+                crate::permissions::check_selection(db, &module, previous, install)
+                    .map_err(|_| PermissionRequired)?
             }
             None if reviewed => return Err(PermissionRequired.into()),
             None => (),
@@ -423,7 +459,7 @@ impl Package {
     }
 
     /// Automatic and manual installs share this gate. The selected artifact
-    /// still needs a fresh launch decision for each concrete resource scope.
+    /// still needs a verified activation for each concrete resource scope.
     pub fn install_with_policy(&self, release: &Release, db: &Database) -> Result<(), Error> {
         self.install_checked(release, Some(db))
     }
@@ -431,7 +467,7 @@ impl Package {
     fn install_checked(&self, release: &Release, db: Option<&Database>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let old = self.read("installed.json")?;
-        let reviewed = self.check_selection(release, db)?;
+        let reviewed = self.check_selection(release, db, true)?;
         let retiring = if reviewed {
             let previous = self.read("previous.json")?;
             atomic_write(

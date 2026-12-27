@@ -26,13 +26,16 @@ def exercise(directory, broker, worker):
     def put(name, data):
         (directory / name).write_text(json.dumps(data))
 
-    def sign(label, request, key="key"):
-        put("manifest", dict(version=2, drivers=[], privileges=request))
-        cli("package-worker", worker, "manifest", "./" + label)
-        (directory / "signing").write_bytes(cli("signing-input", "test.policy", label))
+    def sign(label, request=None, key="key", module="test.policy", version=2):
+        if request is None:
+            cli("package-worker", worker, "./" + label)
+        else:
+            put("manifest", dict(version=version, drivers=[], privileges=request))
+            cli("package-worker", worker, "manifest", "./" + label)
+        (directory / "signing").write_bytes(cli("signing-input", module, label))
         run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
             "-in", "signing", "-out", label + ".sig")
-        return ["test.policy", key + ".pub", label + ".sig", label]
+        return [module, key + ".pub", label + ".sig", label]
 
     def decide(record, action="approve", optional=(), ok=True):
         decision = {k: record[k] for k in ("owner", "artifact", "scope", "revision")}
@@ -98,7 +101,48 @@ def exercise(directory, broker, worker):
         cli("run-interfaces", "db", "graph", ok=level == "admin")
         assert count() == ([2] if level == "user" else [3])
     assert len(json.loads(cli("list-permissions", "db"))) == 6
-    print("Standalone and graph approvals, privilege floors, revocation and persisted state passed.")
+    # A compatible release runs with its own exact grant. A previously
+    # unchecked option becoming required must leave that release usable.
+    reduced = sign("reduced", dict(level="admin", required=[state]))
+    renewed = json.loads(cli("review-worker", "db", *reduced))
+    assert renewed["artifact"] != approved["artifact"]
+    assert renewed["status"] == "approved" and renewed["approved"] == [state]
+    cli("run", "db", *reduced)
+    expanded = sign("expanded", dict(level="admin", required=[state, operation("settings")]))
+    pending = json.loads(cli("review-worker", "db", *expanded))
+    assert pending["status"] == "pending" and pending["previous_grants"] == [state]
+    cli("run", "db", *expanded, ok=False)
+    cli("run", "db", *reduced)
+    assert count() == [5]
+    decide(renewed, "revoke")
+    cli("run", "db", *args, ok=False)
+    decide(pending, ok=False)
+    assert count() == [5]
+    standard = sign("standard", module="test.standard")
+    info = json.loads(cli("inspect-worker", *standard))
+    assert not info["requires_approval"]
+    current = json.loads(cli("review-worker", "db", *standard))
+    assert current["private_defaults"] and current["status"] == "approved"
+    assert current["approved"] == [operation("settings"), state]
+    cli("run", "db", *standard)
+    cli("run", "db", *standard)
+    assert sorted(count()) == [2, 5]
+    read = operation("file.read.profile")
+    reader = sign("reader", dict(level="user", required=[read]), module="test.reader", version=3)
+    assert json.loads(cli("inspect-worker", *reader))["requires_approval"]
+    profile = directory / "profile.txt"
+    profile.write_bytes(b"test")
+    put("graph", dict(files=[dict(name="profile", path=str(profile), access="read")],
+        providers=[], consumers=[dict(
+            package=dict(zip(("id", "pinned_key", "signature", "executable"), reader)),
+            grants=[])]))
+    review, = json.loads(cli("review-interfaces", "db", "graph"))
+    assert review["status"] == "pending" and review["files"] == {"profile": str(profile)}
+    cli("run-interfaces", "db", "graph", ok=False)
+    assert read in decide(review)["approved"]
+    cli("run-interfaces", "db", "graph")
+    assert sorted(count()) == [1, 2, 5]
+    print("Standard storage, named read review, graph approvals, updates and revocation passed.")
 
 
 if __name__ == "__main__":

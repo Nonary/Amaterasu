@@ -132,7 +132,33 @@ type DisplayLayer = ServiceLayer<(), Completion<Result<(), InterfaceError>>>;
 /// This belongs to the outbound broker channel, not the routes or endpoint.
 /// Losing the worker retires its lease even if the host retains a stale graph.
 #[derive(Default)]
-pub(super) struct Connection(Mutex<Option<(Lease, DisplayLayer)>>);
+pub(super) struct Connection(Mutex<Option<(Lease, vibeshine_sdk_security::Binding, DisplayLayer)>>);
+
+impl Connection {
+    /// Freeze the original lease selector before accepting a deferred release.
+    /// The actual release repeats the ownership check under the slot lock.
+    pub(super) fn validate_job(
+        &self,
+        origin: &vibeshine_sdk_security::Binding,
+        operation: &str,
+        payload: &str,
+    ) -> Result<(), InterfaceError> {
+        if operation == PREPARE.operation {
+            return serde_json::from_str::<()>(payload).map_err(|_| InterfaceError::InvalidPayload);
+        }
+        let lease: Lease =
+            serde_json::from_str(payload).map_err(|_| InterfaceError::InvalidPayload)?;
+        let slot = self.0.try_lock().map_err(|_| InterfaceError::Busy)?;
+        if slot
+            .as_ref()
+            .is_some_and(|(id, owner, _)| *id == lease && owner == origin)
+        {
+            Ok(())
+        } else {
+            Err(InterfaceError::Denied)
+        }
+    }
+}
 
 fn acquire(
     logger: &Logger,
@@ -230,6 +256,7 @@ impl Access<'_> {
             return Err(InterfaceError::Denied);
         }
         let activation = self.activation.ok_or(InterfaceError::Denied)?;
+        let context = &self.chain;
         let broker = self
             .routes
             .display
@@ -244,7 +271,13 @@ impl Access<'_> {
         if operation == RELEASE.operation {
             let lease: Lease =
                 serde_json::from_str(payload).map_err(|_| InterfaceError::InvalidPayload)?;
-            if slot.as_ref().is_none_or(|(id, _)| *id != lease) {
+            if slot
+                .as_ref()
+                .is_none_or(|(id, origin, _)| *id != lease || origin != context.origin().binding())
+            {
+                return Err(InterfaceError::Denied);
+            }
+            if !context.active() || (context.is_deferred() && !context.refresh()) {
                 return Err(InterfaceError::Denied);
             }
             drop(slot.take());
@@ -260,19 +293,22 @@ impl Access<'_> {
         }
         let logger = crate::diagnostic_logger(self.caller);
         let live = activation.clone();
+        let pending = context.clone();
         let (layer, reply) = acquire(
             &logger,
             deadline,
-            move || live.is_admin(),
+            move || {
+                live.is_admin() && pending.active() && (!pending.is_deferred() || pending.refresh())
+            },
             broker.prepare.clone(),
         )?;
-        if !activation.active() || Instant::now() >= deadline {
+        if !context.active() || !activation.active() || Instant::now() >= deadline {
             return Err(InterfaceError::Denied);
         }
         let result = reply.result.and_then(|()| {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let lease = Lease(NEXT.fetch_add(1, Ordering::Relaxed));
-            *slot = Some((lease, layer));
+            *slot = Some((lease, context.origin().binding().clone(), layer));
             encode(&lease)
         });
         Ok(Completion {

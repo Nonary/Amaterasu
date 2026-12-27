@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use vibeshine_sdk::{
-    settings::{Error, MAX_SAFE_INTEGER, Reader, Schema, Snapshot, Values},
+    settings::{Error, MAX_SAFE_INTEGER, PeerEdits, Reader, Schema, Snapshot, Values},
     state::{
         StateError,
         config::{ConfigRecord, ConfigSnapshot},
@@ -29,13 +29,15 @@ pub struct PluginSettings {
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Stored {
     schema: Option<Schema>,
+    #[serde(default, skip_serializing_if = "PeerEdits::is_default")]
+    peer_edits: PeerEdits,
     values: Values,
 }
 
 #[derive(Clone)]
 struct Registration {
     id: String,
-    builtin: Option<Arc<Schema>>,
+    builtin: Option<Arc<(Schema, PeerEdits)>>,
     record: Arc<ConfigRecord<Stored>>,
 }
 
@@ -66,6 +68,15 @@ impl PluginSettings {
     /// Enable a declaration from a trusted built-in plugin. The plugin receives
     /// a reader for its own scope. A storage failure is reported on read or save.
     pub fn register_builtin(&self, id: &str, schema: Schema) -> Result<Reader, Error> {
+        self.register_builtin_with_peer_edits(id, schema, PeerEdits::default())
+    }
+
+    pub fn register_builtin_with_peer_edits(
+        &self,
+        id: &str,
+        schema: Schema,
+        peer_edits: PeerEdits,
+    ) -> Result<Reader, Error> {
         if validate_id(id).is_err() || id.starts_with(PUBLISHER_PREFIX) {
             return Err(Error::InvalidSchema);
         }
@@ -82,7 +93,7 @@ impl PluginSettings {
             &self.db,
             id.into(),
             format!("settings:builtin:{id}"),
-            Some(Arc::new(schema)),
+            Some(Arc::new((schema, peer_edits))),
         )?;
         slot.insert(registration.clone());
         Ok(Reader::new(move || registration.snapshot()))
@@ -94,15 +105,24 @@ impl PluginSettings {
         module: &VerifiedModule,
         schema: Schema,
     ) -> Result<Reader, Error> {
+        self.register_verified_with_peer_edits(module, schema, PeerEdits::default())
+    }
+
+    pub fn register_verified_with_peer_edits(
+        &self,
+        module: &VerifiedModule,
+        schema: Schema,
+        edits: PeerEdits,
+    ) -> Result<Reader, Error> {
         let registration = Self::for_worker(&self.db, module)?;
-        registration.publish(schema)?;
+        registration.publish_with_peer_edits(schema, edits)?;
         Ok(Reader::new(move || registration.snapshot()))
     }
 
     pub(crate) fn for_worker(
         db: &Database,
         module: &VerifiedModule,
-    ) -> Result<impl WorkerRegistration + use<>, Error> {
+    ) -> Result<WorkerSettings, Error> {
         // No worker input selects this namespace or the administrative ID.
         let owner = format!("settings:{}", module.owner());
         let (publisher, id) = split_owner(&owner).ok_or(Error::InvalidSchema)?;
@@ -113,10 +133,7 @@ impl PluginSettings {
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn grant(
-        &self,
-        module: &VerifiedModule,
-    ) -> Result<Arc<dyn WorkerRegistration>, Error> {
+    pub(crate) fn grant(&self, module: &VerifiedModule) -> Result<Arc<WorkerSettings>, Error> {
         Ok(Arc::new(Self::for_worker(&self.db, module)?))
     }
 
@@ -212,7 +229,7 @@ impl Registration {
         db: &Database,
         id: String,
         owner: String,
-        builtin: Option<Arc<Schema>>,
+        builtin: Option<Arc<(Schema, PeerEdits)>>,
     ) -> Result<Self, Error> {
         let record =
             ConfigRecord::new(Arc::new(db.scoped(owner)), SETTINGS_KEY).map_err(state_error)?;
@@ -223,12 +240,18 @@ impl Registration {
         })
     }
 
-    fn declare(&self, schema: &Schema) -> Result<ConfigSnapshot<Stored>, Error> {
+    fn declare(
+        &self,
+        schema: &Schema,
+        peer_edits: PeerEdits,
+    ) -> Result<ConfigSnapshot<Stored>, Error> {
         // Independent workers can register at the same time, including from
         // separate host processes. Retry against the latest operator edits.
         for _ in 0..8 {
             let current = self.record.snapshot().map_err(state_error)?;
-            if current.value.schema.as_ref() == Some(schema) {
+            if current.value.schema.as_ref() == Some(schema)
+                && current.value.peer_edits == peer_edits
+            {
                 return Ok(current);
             }
             if current.revision >= MAX_SAFE_INTEGER as u64 {
@@ -237,6 +260,7 @@ impl Registration {
             match self.record.update(Some(current.revision), |old| {
                 Ok(Stored {
                     schema: Some(schema.clone()),
+                    peer_edits,
                     values: old.values.clone(),
                 })
             }) {
@@ -249,7 +273,7 @@ impl Registration {
 
     fn current(&self) -> Result<ConfigSnapshot<Stored>, Error> {
         let current = if let Some(schema) = &self.builtin {
-            self.declare(schema)?
+            self.declare(&schema.0, schema.1)?
         } else {
             self.record.snapshot().map_err(state_error)?
         };
@@ -300,7 +324,19 @@ impl Registration {
     }
 
     fn save(&self, revision: u64, edits: Values) -> Result<CatalogEntry, Error> {
-        let current = self.current()?;
+        self.save_checked(self.current()?, revision, edits, |_| true)
+    }
+
+    fn save_checked(
+        &self,
+        current: ConfigSnapshot<Stored>,
+        revision: u64,
+        edits: Values,
+        allowed: impl Fn(&Stored) -> bool,
+    ) -> Result<CatalogEntry, Error> {
+        if !allowed(&current.value) {
+            return Err(Error::Unavailable);
+        }
         if current.revision != revision {
             return Err(Error::Conflict);
         }
@@ -331,6 +367,9 @@ impl Registration {
                 if latest.schema.as_ref() != Some(schema) {
                     return Err(StateError::Conflict);
                 }
+                if !allowed(latest) {
+                    return Err(StateError::Unavailable);
+                }
                 let mut stored = latest.clone();
                 stored.values.extend(edits);
                 Ok(stored)
@@ -352,17 +391,23 @@ impl Registration {
 pub(crate) use vibeshine_sdk::state::worker::SettingsRegistration as WorkerRegistration;
 
 /// Each launched worker interprets live operator values using its own declaration.
-struct WorkerSettings {
+pub(crate) struct WorkerSettings {
     registration: Registration,
-    schema: Mutex<Option<Schema>>,
+    // A cached schema supports private reads after restart. Only an
+    // explicit declaration by this instance enables peer edits.
+    schema: Mutex<Option<(Schema, Option<PeerEdits>)>>,
 }
 
 impl WorkerRegistration for WorkerSettings {
     fn publish(&self, schema: Schema) -> Result<(), Error> {
+        self.publish_with_peer_edits(schema, PeerEdits::default())
+    }
+
+    fn publish_with_peer_edits(&self, schema: Schema, edits: PeerEdits) -> Result<(), Error> {
         schema.validate()?;
         let mut pinned = self.schema.lock().map_err(|_| Error::Unavailable)?;
-        self.registration.declare(&schema)?;
-        *pinned = Some(schema);
+        self.registration.declare(&schema, edits)?;
+        *pinned = Some((schema, Some(edits)));
         Ok(())
     }
 
@@ -373,15 +418,21 @@ impl WorkerRegistration for WorkerSettings {
         let declared = current.value.schema.ok_or(Error::UnknownPlugin)?;
         let values = pinned
             .as_ref()
+            .map(|(schema, _)| schema)
             .unwrap_or(&declared)
             .effective_values(&current.value.values)?;
-        pinned.get_or_insert(declared);
+        pinned.get_or_insert((declared, None));
         Ok(Snapshot {
             revision: current.revision,
             values,
         })
     }
 }
+
+#[cfg(any(target_os = "linux", windows))]
+mod peers;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use peers::PeerSettings;
 
 #[cfg(test)]
 mod tests;

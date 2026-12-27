@@ -77,7 +77,7 @@ pub(super) fn scope(role: &str) -> Result<String, Error> {
     #[cfg(windows)]
     let identity = format!(
         "elevated Windows account {}",
-        vibeshine_worker_windows::account()?
+        vibeshine_sdk_sandbox::windows::account()?
     );
     Ok(format!("{PREFIX}{identity} · {role}"))
 }
@@ -90,7 +90,7 @@ fn require_elevated() -> Result<(), Error> {
         );
     }
     #[cfg(windows)]
-    vibeshine_worker_windows::native_account()?;
+    vibeshine_sdk_sandbox::windows::native_account()?;
     Ok(())
 }
 
@@ -141,6 +141,9 @@ mod tests {
     #[test]
     fn pin_follows_the_exact_decision_and_ignores_runtime_observations() {
         let mut review = Review {
+            private_defaults: false,
+            files: Default::default(),
+            previous_grants: None,
             owner: "example".into(),
             platform: "linux-x86_64".into(),
             artifact: "a".repeat(64),
@@ -156,6 +159,8 @@ mod tests {
             },
             status: Status::Approved,
             available: vec![],
+            combinations: vec![],
+            confirmed_combinations: vec![],
             approved: vec![],
             revision: 2,
             isolation: None,

@@ -5,7 +5,7 @@
 mod child;
 #[cfg(any(target_os = "linux", windows))]
 mod qualification {
-    use super::child::{CLOSE, EXIT_IDLE, OPEN, worker};
+    use super::child::{CLOSE, EXIT_IDLE, OPEN, deferred, worker};
     use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
     use std::{
         env,
@@ -19,7 +19,10 @@ mod qualification {
     };
     use vibeshine_module_state::{
         Database, Error, PluginSettings, VerifiedModule,
-        interfaces::{Grant, SessionInterfaces, WorkerAccess, WorkerMedia},
+        interfaces::{
+            CallStage, DeferredDelegation, Delegation, Grant, SessionInterfaces, WorkerAccess,
+            WorkerMedia,
+        },
         package_worker,
         permissions::{self, Action, Decision, Review, Status},
         signing_message,
@@ -47,6 +50,10 @@ mod qualification {
                 operation: operation.into(),
             })
             .collect();
+        package("fixture.virtual", level, &request)
+    }
+
+    fn package(id: &str, level: Level, request: &[Operation]) -> Result<VerifiedModule, Error> {
         let manifest = serde_json::json!({
             "version":2, "drivers":[],
             "privileges":{"level":level, "required":request}
@@ -60,7 +67,6 @@ mod qualification {
             )?,
             &serde_json::to_vec(&manifest)?,
         )?;
-        let id = "fixture.virtual";
         let key = SigningKey::from_bytes(&[53; 32]);
         let signature = key.sign(&signing_message(id, &package)?);
         VerifiedModule::verify(
@@ -78,6 +84,7 @@ mod qualification {
             scope: r.scope.clone(),
             revision: r.revision,
             action,
+            confirm_combinations: vec![],
             optional: vec![],
         }
     }
@@ -166,6 +173,18 @@ mod qualification {
                     private_state: false,
                 },
             )?;
+            let owner = graph.provider_owner(OPEN.interface, 1).unwrap().to_owned();
+            for (entry, effect) in [
+                (Grant::method(OPEN), Grant::method(PREPARE)),
+                (Grant::method(CLOSE), Grant::method(RELEASE)),
+            ] {
+                graph.delegate_service(Delegation {
+                    origin: "builtin:fixture.host".into(),
+                    provider: owner.clone(),
+                    entry,
+                    effect,
+                })?;
+            }
             Ok(graph)
         };
         let ordinary = signed(Level::User, true)?;
@@ -190,16 +209,117 @@ mod qualification {
             println!("The unavailable Windows sandbox kept the Admin display worker inactive.");
             return Ok(());
         }
-        let graph = starting?;
+        let mut graph = starting?;
+        // A separately reviewed User receives just this pair of typed methods.
+        // It owns no display grant and cannot call the display broker directly.
+        let operations = [
+            Grant::method(OPEN),
+            Grant::method(CLOSE),
+            Grant::method(deferred::SUBMIT),
+            Grant::method(deferred::SIGNAL),
+            Grant::method(deferred::RESULT),
+        ];
+        let user = package("fixture.controller", Level::User, &operations)?;
+        assert!(
+            session("seat-a")?
+                .run_consumer(&db, &user, &operations)
+                .is_err()
+        );
+        let pending = review(&db, &user, "interface consumer");
+        let controller_approval = permissions::decide(&db, decision(&pending, Action::Approve))?;
+        for (entry, effect) in [
+            (Grant::method(OPEN), Grant::method(PREPARE)),
+            (Grant::method(CLOSE), Grant::method(RELEASE)),
+        ] {
+            graph.delegate_service(Delegation {
+                origin: controller_approval.owner.clone(),
+                provider: approval.owner.clone(),
+                entry,
+                effect,
+            })?;
+        }
+        graph.delegate_deferred(DeferredDelegation {
+            rule: Delegation {
+                origin: controller_approval.owner.clone(),
+                provider: approval.owner.clone(),
+                entry: Grant::method(deferred::SUBMIT),
+                effect: Grant::method(PREPARE),
+            },
+            ttl_ms: 30_000,
+        })?;
+        graph.run_consumer(&db, &user, &operations)?;
+        wait_released(&seat);
+        assert_eq!(opened.load(Ordering::Relaxed), 2);
+        // The Admin process still has the second receipt. Once the User
+        // activation has retired, even a fresh trigger cannot execute it.
+        let trigger = graph.builtin("fixture.host", &operations)?;
+        assert_eq!(deferred::run(&trigger)?.0, 0);
+        assert!(!held(&seat));
+        assert!(!deferred::SUBMIT.call(&trigger, &())?);
+        let history = graph.recent_calls();
+        for (stage, expected) in [
+            (
+                CallStage::Submission,
+                vibeshine_sdk_security::Decision::Granted,
+            ),
+            (
+                CallStage::Execution,
+                vibeshine_sdk_security::Decision::Granted,
+            ),
+            (
+                CallStage::Execution,
+                vibeshine_sdk_security::Decision::Revoked,
+            ),
+        ] {
+            assert!(history.iter().any(|event| event.stage == stage
+                && event.delegated
+                && event.decision == expected
+                && event.effect == Grant::method(PREPARE)
+                && event.chain.len() == 2
+                && event.chain[0].owner == controller_approval.owner
+                && event.chain[0].revision == controller_approval.revision
+                && event.chain[1].owner == approval.owner
+                && event.chain[1].entry == Some(Grant::method(deferred::SUBMIT))));
+        }
+        assert!(graph.recent_calls().iter().any(|event| event.delegated
+            && event.chain[0].owner == controller_approval.owner
+            && event.chain[1].owner == approval.owner
+            && event.effect == Grant::method(PREPARE)
+            && event.decision == vibeshine_sdk_security::Decision::Granted));
         let calls = [
             Grant::method(OPEN),
             Grant::method(CLOSE),
             Grant::method(EXIT_IDLE),
         ];
+        let unprivileged = graph.builtin("fixture.viewer", &calls)?;
+        assert_eq!(OPEN.call(&unprivileged, &())?.0, 0);
+        assert_eq!(opened.load(Ordering::Relaxed), 2);
+        assert!(!held(&seat));
         let controller = graph.builtin("fixture.host", &calls)?;
         let first = OPEN.call(&controller, &())?;
         assert!(held(&seat));
+        assert!(!CLOSE.call(&unprivileged, &first)?);
+        assert!(held(&seat));
         assert!(CLOSE.call(&controller, &first)?);
+        let history = graph.recent_calls();
+        assert!(
+            history
+                .iter()
+                .any(|event| event.effect == Grant::method(PREPARE)
+                    && event.chain.len() == 2
+                    && event.chain[0].owner == "builtin:fixture.viewer"
+                    && event.decision == vibeshine_sdk_security::Decision::Unapproved)
+        );
+        assert!(
+            history
+                .iter()
+                .any(|event| event.effect == Grant::method(PREPARE)
+                    && event.chain.len() == 2
+                    && event.chain[0].owner == "builtin:fixture.host"
+                    && event.chain[1].level == Level::Admin
+                    && event.delegated
+                    && event.decision == vibeshine_sdk_security::Decision::Granted)
+        );
         wait_released(&seat);
         let second = OPEN.call(&controller, &())?;
         assert_ne!(first, second);
@@ -208,7 +328,7 @@ mod qualification {
         let revoked = permissions::decide(&db, decision(&approval, Action::Revoke))?;
         assert!(OPEN.call(&controller, &()).is_err());
         wait_released(&seat);
-        assert_eq!(opened.load(Ordering::Relaxed), 2);
+        assert_eq!(opened.load(Ordering::Relaxed), 4);
 
         permissions::decide_local(&db, decision(&revoked, Action::Approve))?;
         {
@@ -242,7 +362,7 @@ mod qualification {
         )?;
         run()?;
         wait_released(&seat);
-        assert_eq!(opened.load(Ordering::Relaxed), 4);
+        assert_eq!(opened.load(Ordering::Relaxed), 6);
         println!(
             "Admin display grants, scoped preparation, release, live revocation, replacement, idle exit and one-shot cleanup passed."
         );

@@ -31,6 +31,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
     if std::env::args().next().as_deref() == Some("/worker") {
         assert!(!Path::new("/dev/dri").exists());
         if let Some(grants) = vibeshine_sdk::privileges::EffectiveGrants::from_env()? {
+            assert!(vibeshine_sdk::state::worker::private().is_err());
             assert_eq!(grants.level(), vibeshine_sdk::privileges::Level::User);
             assert_eq!(grants.operations().len(), 1);
             assert!(grants.allows("vibeshine.worker", 1, "encoder"));

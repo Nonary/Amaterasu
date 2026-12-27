@@ -18,7 +18,7 @@ fn pointer(active: bool) -> InputEvent {
     InputEvent::PointerMove { dx, dy: -dx }
 }
 
-fn stick(pad: u8, active: bool) -> InputEvent {
+pub(super) fn stick(pad: u8, active: bool) -> InputEvent {
     InputEvent::GamepadState {
         pad,
         active_mask: 3,
@@ -32,7 +32,7 @@ fn stick(pad: u8, active: bool) -> InputEvent {
     }
 }
 
-fn effects(active: bool) -> Vec<GamepadFeedback> {
+pub(super) fn effects(active: bool) -> Vec<GamepadFeedback> {
     let mut pcm = Box::new([0; GAMEPAD_HAPTICS_BYTES]);
     for sample in pcm.as_chunks_mut::<2>().0 {
         *sample = (if active { -2500i16 } else { -5000i16 }).to_le_bytes();

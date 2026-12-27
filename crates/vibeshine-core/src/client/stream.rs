@@ -59,7 +59,6 @@ pub(crate) struct Session {
     frame: Option<FrameObserver>,
     pub(crate) video: std::sync::OnceLock<sdk::LiveVideo>,
     pub(crate) client: Client,
-    #[cfg(windows)]
     pub(crate) parallel_display: bool,
     #[cfg(windows)]
     pub(crate) desktop: std::sync::OnceLock<vibeshine_sdk::application::windows::ClientDesktop>,
@@ -105,7 +104,6 @@ impl Session {
     ) -> Self {
         let grants = client.profile.policy.grants();
         Self {
-            #[cfg(windows)]
             parallel_display: false,
             #[cfg(windows)]
             desktop: Default::default(),

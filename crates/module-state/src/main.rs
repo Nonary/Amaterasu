@@ -77,6 +77,11 @@ fn main() -> Result<(), Error> {
         [mode, uid] if mode == "protect-core" => vibeshine_module_state::protected::linux::serve_core(uid.parse()?)?,
         #[cfg(target_os = "linux")]
         [mode, uid, id, key] if mode == "protect-module" => vibeshine_module_state::protected::linux::serve_module(uid.parse()?, id, &std::fs::read_to_string(key)?)?,
+        [mode, worker, output] if mode == "package-worker" => {
+            let worker = VerifiedModule::read_artifact(Path::new(worker))?;
+            let package = package_worker(worker, br#"{"version":3,"drivers":[]}"#)?;
+            write_package(Path::new(output), &package)?;
+        }
         [mode, worker, manifest, output] if mode == "package-worker" => {
             let manifest = read_regular_file(Path::new(manifest), MAX_MANIFEST_BYTES)?;
             let worker = VerifiedModule::read_artifact(Path::new(worker))?;
@@ -158,7 +163,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | approve-root DATABASE DECISION.json --accept-full-trust | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER MANIFEST.json OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json [--trust-root-plugin PIN]... | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | approve-root DATABASE DECISION.json --accept-full-trust | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER [MANIFEST.json] OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json [--trust-root-plugin PIN]... | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

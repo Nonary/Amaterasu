@@ -129,6 +129,7 @@ fn qualify(worker: &std::path::Path, reviewed: bool) -> Result<(), vibeshine_cor
                 scope: review.scope,
                 revision: review.revision,
                 action,
+                confirm_combinations: vec![],
                 optional: Vec::new(),
             },
         )

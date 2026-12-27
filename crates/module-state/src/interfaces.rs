@@ -1,6 +1,9 @@
 //! Trusted host registry. Construct a separate registry for each session and
 //! register only the publisher-pinned modules approved to own each interface.
 mod access;
+mod authority;
+pub(crate) use access::Dependencies;
+pub use authority::{CallAudit, CallStage, DeferredDelegation, Delegation, ParticipantAudit};
 pub mod display;
 #[cfg(any(windows, test))]
 mod windows_pipe;
@@ -12,14 +15,18 @@ mod extensions;
 mod monitor;
 #[cfg(target_os = "linux")]
 pub mod processor;
+mod settings;
 pub use access::WorkerAccess;
 #[cfg(target_os = "linux")]
 pub use encoder::SignedEncoderProvider;
 pub(crate) use extensions::ProcessingScope;
 pub use extensions::{HookConfig, Participant, PlanLease, TopicConfig};
 pub use monitor::SessionMonitor;
+use vibeshine_sdk_security::session::Play;
+pub use vibeshine_sdk_security::session::Scope as SessionScope;
 
 use crate::permissions::{Activation, Deployment};
+use crate::settings::{PeerSettings, WorkerSettings};
 use crate::{Database, Error, PluginSettings, VerifiedModule, WorkerLaunch};
 #[cfg(target_os = "linux")]
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -31,20 +38,23 @@ use std::net::SocketAddr;
 #[cfg(target_os = "linux")]
 use std::os::{fd::OwnedFd, unix::net::UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{LazyLock, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
-use vibeshine::{MemoryAuditRecorder, NetworkHost, PluginNetworkGrants, StderrEmergencyLog};
+#[cfg(target_os = "linux")]
+use vibeshine::PluginNetworkGrants;
+use vibeshine::{MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
 use vibeshine_sdk::interfaces::{
     Descriptor, InterfaceError, Requirement, Services, capture_observer, worker,
 };
 use vibeshine_sdk::logging::{Diagnostic, FailureAction, Logger, Warning};
-use vibeshine_sdk::state::worker::SettingsRegistration;
+use vibeshine_sdk::settings::peer;
 use vibeshine_sdk::trace::{self, Outcome};
+pub use vibeshine_sdk_sandbox::{EncoderDevice, WorkerAccount, peers::PeerGrant};
+use vibeshine_sdk_security::{Access as Floor, CallChain};
 
 const MAX_LAYERS_PER_OPERATION: usize = 8;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -232,7 +242,7 @@ pub struct CaptureObserver {
 }
 
 struct ObserverConnection {
-    activation: Option<Activation>,
+    call: Option<vibeshine_sdk_security::Call>,
     trace: trace::Trace,
     // EOF gives the worker a chance to exit before retirement starts.
     transport: TimedStream,
@@ -292,7 +302,11 @@ impl CaptureObserver {
             .connection
             .as_mut()
             .ok_or(io::ErrorKind::NotConnected)?;
-        if connection.activation.as_ref().is_some_and(|a| !a.active()) {
+        if connection
+            .call
+            .as_ref()
+            .is_some_and(|call| !call.chain().active())
+        {
             let error = io::Error::from(io::ErrorKind::PermissionDenied);
             warn_observer_retired(&self.logger, &error, None);
             self.connection.take();
@@ -308,6 +322,9 @@ impl CaptureObserver {
         let result = capture_observer::exchange_reported(&mut connection.transport, observation)
             .and_then(|reply| {
                 if reply.result.is_ok() {
+                    if connection.call.as_ref().is_some_and(|call| !call.chain().active()) {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
                     connection.transport.remaining()?;
                 }
                 if let Err(violation) = reply.check() {
@@ -397,6 +414,7 @@ impl Write for TimedStream {
 }
 
 struct Provider {
+    settings: Option<PeerSettings>,
     requests: vibeshine::stream_layers::ServiceSlot,
     descriptor: Descriptor,
     owner: String,
@@ -422,6 +440,8 @@ enum Role {
 }
 
 struct Endpoint {
+    session_scope: Option<SessionScope>,
+    channel: Option<Arc<authority::Channel>>,
     activation: Option<Activation>,
     role: Role,
     process: Mutex<Option<ProviderProcess>>,
@@ -429,24 +449,7 @@ struct Endpoint {
     logger: Logger,
 }
 
-/// An operation grant applies only to the specified major version.
-#[derive(Clone, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Grant {
-    pub interface: String,
-    pub major: u16,
-    pub operation: String,
-}
-
-/// Dedicated non-root OS account selected by the host operator.
-#[derive(Clone, Copy, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkerAccount {
-    #[cfg(target_os = "linux")]
-    pub uid: u32,
-    #[cfg(target_os = "linux")]
-    pub gid: u32,
-}
+pub use vibeshine_sdk::privileges::Operation as Grant;
 
 /// Per-package resources selected by the trusted session owner.
 #[derive(Default, serde::Deserialize)]
@@ -454,21 +457,26 @@ pub struct WorkerAccount {
 pub struct WorkerMedia {
     pub udp_peers: Vec<SocketAddr>,
     pub tcp_peers: Vec<SocketAddr>,
+    /// Individually reviewable peers. Do not combine with the legacy lists.
+    pub peers: Vec<PeerGrant>,
     pub encoder: Option<EncoderDevice>,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EncoderDevice {
-    /// Omitted in a software-only worker grant.
-    #[serde(default)]
-    pub render_node: PathBuf,
-    /// Additional installed shared libraries used directly by this plugin.
-    #[serde(default)]
-    pub libraries: Vec<PathBuf>,
+    /// A separately reviewable render node. No encoder stream is implied.
+    pub gpu: Option<std::path::PathBuf>,
 }
 
 impl WorkerMedia {
+    pub(crate) fn peer_operations(&self) -> Result<Vec<Grant>, Error> {
+        if !self.peers.is_empty() && (!self.udp_peers.is_empty() || !self.tcp_peers.is_empty()) {
+            return Err("cannot combine named network peers with legacy peer lists".into());
+        }
+        #[cfg(windows)]
+        if !self.udp_peers.is_empty() || !self.tcp_peers.is_empty() {
+            return Err("Windows workers require individually named network peers".into());
+        }
+        PeerGrant::operations(&self.peers)
+    }
+
+    #[cfg(target_os = "linux")]
     fn grants(&self) -> PluginNetworkGrants {
         let mut grants = PluginNetworkGrants::default();
         for &peer in &self.udp_peers {
@@ -478,6 +486,36 @@ impl WorkerMedia {
             grants.allow_tcp_connect(peer);
         }
         grants
+    }
+}
+
+/// A single alias must identify the same resource at every hop. This also
+/// applies to callers registered through the embedding API, without a graph file.
+#[derive(Default)]
+pub(crate) struct PeerBindings(BTreeMap<Grant, SocketAddr>);
+
+impl PeerBindings {
+    pub(crate) fn bind(&mut self, media: &WorkerMedia) -> Result<(), Error> {
+        let bindings: Vec<_> = media
+            .peer_operations()?
+            .into_iter()
+            .zip(media.peers.iter().map(|grant| grant.peer))
+            .collect();
+        if bindings
+            .iter()
+            .any(|(op, peer)| self.0.get(op).is_some_and(|bound| bound != peer))
+        {
+            return Err("conflicting network destinations for the same named operation".into());
+        }
+        let new = bindings
+            .iter()
+            .filter(|(op, _)| !self.0.contains_key(op))
+            .count();
+        if self.0.len() + new > 512 {
+            return Err("too many named peer bindings in this session".into());
+        }
+        self.0.extend(bindings);
+        Ok(())
     }
 }
 
@@ -491,59 +529,12 @@ pub struct SessionInterfaces {
 
 #[derive(Default)]
 struct Routes {
+    authority: authority::Authority,
+    peers: Mutex<PeerBindings>,
+    admin_operations: Vec<Grant>,
     display: Option<display::Broker>,
     extensions: extensions::Extensions,
     providers: BTreeMap<String, BTreeMap<u16, Provider>>,
-}
-
-#[cfg(windows)]
-impl WorkerAccount {
-    pub(crate) fn select(account: Option<Self>) -> Result<Self, Error> {
-        if account.is_some() {
-            return Err("Windows workers use an isolated AppContainer under the current Windows identity. Omit worker_account.".into());
-        }
-        Ok(Self {})
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl WorkerAccount {
-    pub(crate) fn select(account: Option<Self>) -> Result<Self, Error> {
-        let account = match account {
-            Some(account) => account,
-            None if rustix::process::geteuid().is_root() => {
-                return Err("root host requires an explicit worker_account".into());
-            }
-            None => WorkerAccount {
-                uid: rustix::process::geteuid().as_raw(),
-                gid: rustix::process::getegid().as_raw(),
-            },
-        };
-        if [account.uid, account.gid]
-            .iter()
-            .any(|id| matches!(*id, 0 | u32::MAX))
-        {
-            return Err("workers require a non-root UID and GID".into());
-        }
-        Ok(account)
-    }
-}
-
-#[cfg(test)]
-impl WorkerAccount {
-    fn for_test() -> Option<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            Some(Self {
-                uid: 65534,
-                gid: 65534,
-            })
-        }
-        #[cfg(windows)]
-        {
-            None
-        }
-    }
 }
 
 impl SessionInterfaces {
@@ -603,7 +594,7 @@ impl SessionInterfaces {
         module: &VerifiedModule,
         logger: &Logger,
         activation: Option<&Activation>,
-    ) -> Option<Arc<dyn SettingsRegistration>> {
+    ) -> Option<Arc<WorkerSettings>> {
         if activation.is_some_and(|a| !a.allows_worker("settings")) {
             return None;
         }
@@ -618,6 +609,20 @@ impl SessionInterfaces {
                 );
             })
             .ok()
+    }
+
+    fn private_state_for(
+        &self,
+        module: &VerifiedModule,
+        activation: Option<&Activation>,
+    ) -> Option<Arc<dyn vibeshine_sdk::state::StateStore>> {
+        if module.private_defaults && activation.is_some_and(|a| a.allows_worker("state")) {
+            Some(Arc::new(
+                self.settings.as_ref()?.database().worker_store(module),
+            ))
+        } else {
+            None
+        }
     }
 
     /// The host selects both the verified executable and the ID/major it may
@@ -649,24 +654,22 @@ impl SessionInterfaces {
         let module = module
             .into()
             .resolve(self.settings.as_ref().map(PluginSettings::database))?;
-        let (descriptor, endpoint) = Self::launch(
+        let resources = self.resources_with_access(
             module,
-            self.account,
-            self.resources_with_access(
-                module,
-                media,
-                access,
-                format!("provider {id} v{major}"),
-                self.plan_channels(id, major, None),
-            )?,
-            Role::Provider,
+            media,
+            access,
+            format!("provider {id} v{major}"),
+            self.plan_channels(id, major, None),
         )?;
+        let settings = resources.settings.clone().map(PeerSettings::worker);
+        let (descriptor, endpoint) = Self::launch(module, self.account, resources, Role::Provider)?;
         self.insert_provider(
             id,
             major,
             module.owner().into(),
             descriptor,
             Backend::Signed(Box::new(endpoint)),
+            settings,
         )
     }
 
@@ -693,7 +696,15 @@ impl SessionInterfaces {
         owner: String,
         descriptor: Descriptor,
         endpoint: Backend,
+        settings: Option<PeerSettings>,
     ) -> Result<(), Error> {
+        if descriptor
+            .operations
+            .iter()
+            .any(|op| op.starts_with(peer::PREFIX))
+        {
+            return Err("Settings operations are reserved for the host mediator".into());
+        }
         if descriptor.id != id || descriptor.major != major {
             return Err("provider announcement differs from its approved interface".into());
         }
@@ -704,6 +715,7 @@ impl SessionInterfaces {
             .insert(
                 major,
                 Provider {
+                    settings,
                     requests: Default::default(),
                     descriptor,
                     endpoint,
@@ -884,11 +896,14 @@ impl SessionInterfaces {
         resources: crate::module::backend::Resources<'_>,
         role: Role,
     ) -> Result<(Descriptor, Endpoint), Error> {
+        let channel = resources.services.as_ref().map(|s| s.channel.clone());
         let (descriptor, process) =
             Self::launch_process(module, account, resources, role, CALL_TIMEOUT)?;
         Ok((
             descriptor,
             Endpoint {
+                session_scope: module.session_scope.clone(),
+                channel,
                 activation: process.worker.activation(),
                 role,
                 process: Mutex::new(Some(process)),
@@ -920,6 +935,7 @@ impl SessionInterfaces {
         };
         #[cfg(windows)]
         let (transport, input, output) = TimedStream::pair(deadline)?;
+        let scoped = resources.services.is_some();
         let worker = crate::module::backend::spawn(module, account, resources, input, output)?;
         let mut process = ProviderProcess { worker, transport };
         let startup = process.worker.trace.action(
@@ -927,9 +943,11 @@ impl SessionInterfaces {
             deadline.saturating_duration_since(Instant::now()),
         );
         let _scope = startup.enter();
-        let descriptor = match role {
-            Role::Provider => worker::read_descriptor(&mut process.transport),
-            Role::Layer => worker::read_layer_descriptor(&mut process.transport),
+        let descriptor = match (role, scoped) {
+            (Role::Provider, true) => worker::read_scoped_descriptor(&mut process.transport),
+            (Role::Layer, true) => worker::read_scoped_layer_descriptor(&mut process.transport),
+            (Role::Provider, false) => worker::read_descriptor(&mut process.transport),
+            (Role::Layer, false) => worker::read_layer_descriptor(&mut process.transport),
         }
         .inspect_err(|error| {
             if error.kind() == io::ErrorKind::Unsupported {
@@ -973,11 +991,16 @@ impl SessionInterfaces {
             .channel("settings", self.settings.is_some())
             .requiring("observe")
             .authorize(module, self.settings.as_ref().map(PluginSettings::database))?;
+        let call = activation
+            .as_ref()
+            .map(|a| self.media_call(a, "observe"))
+            .transpose()?;
         let (descriptor, process) = Self::launch_process(
             module,
             self.account,
             crate::module::backend::Resources {
                 settings: self.settings_for(module, &logger, activation.as_ref()),
+                state: self.private_state_for(module, activation.as_ref()),
                 activation: activation.clone(),
                 observer_error_replies: true,
                 ..Default::default()
@@ -1004,7 +1027,7 @@ impl SessionInterfaces {
             })?;
         Ok(CaptureObserver {
             connection: Some(ObserverConnection {
-                activation,
+                call,
                 trace,
                 transport,
                 _retire: retire,
@@ -1029,11 +1052,23 @@ impl SessionInterfaces {
         module: &VerifiedModule,
         media: &'a WorkerMedia,
         activation: Option<Activation>,
-    ) -> crate::module::backend::Resources<'a> {
-        crate::module::backend::Resources {
-            network: (!module.native_registration())
+    ) -> Result<crate::module::backend::Resources<'a>, Error> {
+        if !media.peers.is_empty() {
+            self.routes
+                .peers
+                .lock()
+                .map_err(|_| "named peer registry unavailable")?
+                .bind(media)?;
+        }
+        Ok(crate::module::backend::Resources {
+            #[cfg(target_os = "linux")]
+            network: (!module.native_registration() && media.peers.is_empty())
                 .then(|| self.network.plugin_network(module.owner(), media.grants())),
+            peers: (!media.peers.is_empty())
+                .then(|| (self.network.clone(), media.peers.as_slice())),
             encoder: media.encoder.as_ref(),
+            gpu: media.gpu.as_deref(),
+            state: self.private_state_for(module, activation.as_ref()),
             settings: self.settings_for(
                 module,
                 &crate::diagnostic_logger(module.owner()),
@@ -1041,7 +1076,7 @@ impl SessionInterfaces {
             ),
             activation,
             ..Default::default()
-        }
+        })
     }
 
     pub fn run_consumer_with_media<'a>(
@@ -1066,6 +1101,12 @@ impl SessionInterfaces {
             db,
             None,
             Some(&Access {
+                play: None,
+                chain: CallChain::start(authority::principal(
+                    module.owner(),
+                    grants,
+                    activation.as_ref(),
+                )),
                 display: Some(&display::Connection::default()),
                 activation: activation.as_ref(),
                 request_deadline: None,
@@ -1074,13 +1115,15 @@ impl SessionInterfaces {
                 grants,
             }),
             self.account,
-            self.resources(module, media, activation.clone()),
+            self.resources(module, media, activation.clone())?,
             activation.clone(),
         )
     }
 }
 
 struct Access<'a> {
+    play: Option<Play<'a>>,
+    chain: CallChain,
     display: Option<&'a display::Connection>,
     activation: Option<&'a Activation>,
     // Only a top-level host request can wait for a slot. Nested worker
@@ -1091,12 +1134,27 @@ struct Access<'a> {
     grants: &'a [Grant],
 }
 impl Access<'_> {
+    fn authority(&self) -> vibeshine_sdk_security::Caller<'_> {
+        match self.activation {
+            Some(activation) => vibeshine_sdk_security::Caller::Reviewed(activation.mediator()),
+            None => vibeshine_sdk_security::Caller::Configured,
+        }
+    }
+
     fn allowed(&self, interface: &Requirement, operation: Option<&str>) -> bool {
-        self.grants.iter().any(|g| {
-            self.activation.is_none_or(|a| a.allows_service(g))
-                && g.interface == interface.id
-                && g.major == interface.major
-                && operation.is_none_or(|name| g.operation == name)
+        if !self
+            .authority()
+            .permits_service(self.caller, self.grants, interface, operation)
+        {
+            return false;
+        }
+        operation.is_none_or(|op| {
+            let floor = if display::reserved(&interface.id) || self.routes.admin(interface, op) {
+                Floor::Admin
+            } else {
+                Floor::Ordinary
+            };
+            self.permits_effect(interface, op, floor)
         })
     }
     fn provider(
@@ -1143,12 +1201,18 @@ impl Services for Access<'_> {
         result
             .operations
             .retain(|op| self.allowed(interface, Some(op)));
+        let edits = self.visible_edits(provider, interface);
+        if result.operations.is_empty() && edits.is_empty() {
+            return Err(InterfaceError::Denied);
+        }
         if !result.operations.is_empty() {
             result.operations.retain(|op| !provider.missing_layer(op));
-            if result.operations.is_empty() {
+            if result.operations.is_empty() && edits.is_empty() {
                 return Err(InterfaceError::Unavailable);
             }
         }
+        result.operations.extend(edits);
+        result.validate()?;
         Ok(result)
     }
 
@@ -1187,19 +1251,36 @@ impl Access<'_> {
         plan: Option<&str>,
     ) -> vibeshine_sdk::interfaces::ReportedCall<String> {
         interface.validate_call(operation, payload)?;
+        let deadline = self
+            .chain
+            .deadline()
+            .map_or(deadline, |end| end.min(deadline));
         if display::reserved(&interface.id) {
             return self.invoke_display(interface, operation, payload, deadline);
         }
         if extensions::reserved(&interface.id, interface.major) {
             return self.extend(interface, operation, payload);
         }
+        if operation.starts_with(peer::PREFIX) {
+            return self.edit_setting(interface, operation, payload);
+        }
         let provider = self.provider(interface, Some(operation))?;
+        // Session-only endpoints never receive direct service calls,
+        // including a request carrying worker-supplied stream metadata.
+        if plan.is_none() && provider.session_scoped(operation) {
+            return Err(InterfaceError::Denied);
+        }
         // Check every applicable layer before waiting for the provider.
         // A layer can synthesize the result without entering the provider.
         let lease = plan
             .map(|channel| {
                 provider
-                    .plan_lease(operation, channel)
+                    .plan_lease(
+                        operation,
+                        channel,
+                        self.play,
+                        &self.routes.extensions.processing,
+                    )
                     .ok_or(InterfaceError::Denied)
             })
             .transpose()?;
@@ -1216,10 +1297,30 @@ impl Access<'_> {
             None
         };
         // A grant can be revoked while this call waits for its slot.
-        if lease.is_some_and(|lease| !lease.active()) {
+        let allowed = || {
+            self.allowed(interface, Some(operation))
+                && lease.as_ref().is_none_or(|lease| lease.active())
+        };
+        if !allowed() {
             return Err(InterfaceError::Denied);
         }
-        provider.dispatch(&provider.layers, self, operation, payload.into(), deadline)
+        let reply = provider.dispatch(
+            &provider.layers,
+            self,
+            &self.chain,
+            operation,
+            payload.into(),
+            deadline,
+        )?;
+        // The provider or an intercepting layer may have waited on another
+        // service. Discard its contribution if any approval was withdrawn.
+        if !allowed()
+            || provider.missing_layer(operation)
+            || matches!(&provider.endpoint, Backend::Signed(target) if !target.active())
+        {
+            return Err(InterfaceError::Denied);
+        }
+        Ok(reply)
     }
 }
 
@@ -1296,13 +1397,22 @@ impl Provider {
         &self,
         layers: &[Layer],
         access: &Access<'_>,
+        chain: &CallChain,
         operation: &str,
         payload: String,
         deadline: Instant,
     ) -> Result<worker::Reply, InterfaceError> {
-        if access.activation.is_some_and(|a| !a.active()) {
+        if Instant::now() >= deadline {
+            return Err(InterfaceError::Unavailable);
+        }
+        if !chain.active() || (chain.is_deferred() && !chain.refresh()) {
             return Err(InterfaceError::Denied);
         }
+        let entry = Grant {
+            interface: self.descriptor.id.clone(),
+            major: self.descriptor.major,
+            operation: operation.into(),
+        };
         let request = worker::Invocation {
             caller: access.caller.into(),
             operation: operation.into(),
@@ -1314,27 +1424,100 @@ impl Provider {
         else {
             return match &self.endpoint {
                 Backend::Signed(endpoint) => {
-                    endpoint.exchange(&self.descriptor, operation, deadline, |stream| {
-                        worker::exchange(stream, request).map(Ok)
-                    })
+                    if chain.is_deferred()
+                        && !endpoint
+                            .activation
+                            .as_ref()
+                            .is_some_and(Activation::refresh)
+                    {
+                        return Err(InterfaceError::Denied);
+                    }
+                    let bound = endpoint
+                        .channel
+                        .as_ref()
+                        .map(|channel| channel.bind(access.routes, chain, &entry, deadline, true))
+                        .transpose()?;
+                    let reply =
+                        endpoint.exchange(&self.descriptor, operation, deadline, |stream| {
+                            worker::exchange_scoped(
+                                stream,
+                                request,
+                                bound.as_ref().map(|b| b.key()),
+                            )
+                            .map(Ok)
+                        })?;
+                    // Only a confirmed, fulfilled direct reply releases staged work.
+                    // Dropping a failed, withdrawn or timed-out exchange cancels it.
+                    if let Some(bound) = bound
+                        && reply.result.is_ok()
+                        && reply.decision.disposition()
+                            == vibeshine_sdk::outcome::Disposition::Fulfilled
+                        && chain.active()
+                        && endpoint.active()
+                    {
+                        bound.complete();
+                    }
+                    Ok(reply)
                 }
-                Backend::Builtin(layer) => layer.invoke(request, deadline),
+                Backend::Builtin(layer) => {
+                    let bound = layer
+                        .channel
+                        .bind(access.routes, chain, &entry, deadline, true)?;
+                    layer.invoke(request, Some(bound.key()), deadline)
+                }
             };
         };
         let Some(endpoint) = layers[index].endpoint.as_ref() else {
             return Err(InterfaceError::Unavailable);
         };
+        if chain.is_deferred()
+            && !endpoint
+                .activation
+                .as_ref()
+                .is_some_and(Activation::refresh)
+        {
+            return Err(InterfaceError::Denied);
+        }
+        // A layer without outbound RPC still constrains downstream effects.
+        let unbound;
+        let parent = endpoint
+            .channel
+            .as_ref()
+            .map(|channel| channel.bind(access.routes, chain, &entry, deadline, false))
+            .transpose()?;
+        let path = if let Some(bound) = &parent {
+            bound.chain()
+        } else {
+            unbound = chain.enter(
+                &entry,
+                authority::principal(&endpoint.owner, &[], endpoint.activation.as_ref()),
+                Some(deadline),
+            )?;
+            unbound.chain()
+        };
         endpoint.exchange(&self.descriptor, operation, deadline, |stream| {
-            worker::layer::exchange(stream, request, |payload| {
-                trace::stage("continuation.start");
-                let result = if endpoint.active() {
-                    self.dispatch(&layers[index + 1..], access, operation, payload, deadline)
-                } else {
-                    Err(InterfaceError::Unavailable)
-                };
-                trace::stage("continuation.complete");
-                result
-            })
+            worker::layer::exchange_scoped(
+                stream,
+                request,
+                parent.as_ref().map(|b| b.key()),
+                |payload| {
+                    trace::stage("continuation.start");
+                    let result = if endpoint.active() {
+                        self.dispatch(
+                            &layers[index + 1..],
+                            access,
+                            path,
+                            operation,
+                            payload,
+                            deadline,
+                        )
+                    } else {
+                        Err(InterfaceError::Unavailable)
+                    };
+                    trace::stage("continuation.complete");
+                    result
+                },
+            )
         })
     }
 }
@@ -1368,6 +1551,10 @@ impl Endpoint {
         let _scope = activity.enter();
         process.transport.deadline = deadline;
         match exchange(&mut process.transport) {
+            Ok(_) if !self.active() => {
+                activity.finish(Outcome::Failed);
+                Err(InterfaceError::Denied)
+            }
             Ok(reply) => {
                 activity.finish(if reply.as_ref().is_ok_and(|reply| reply.result.is_ok()) {
                     Outcome::Completed
@@ -1463,6 +1650,43 @@ impl Endpoint {
                         .min(CAPTURE_DIAGNOSTIC_DRAIN),
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn named_network_bindings_agree_across_participants_and_reject_ambiguous_lists() {
+        use vibeshine_sdk::privileges::NetworkTransport;
+        let mut bindings = PeerBindings::default();
+        let mut media = WorkerMedia {
+            peers: vec![PeerGrant {
+                transport: NetworkTransport::Udp,
+                name: "video".into(),
+                peer: "127.0.0.1:4468".parse().unwrap(),
+            }],
+            ..Default::default()
+        };
+        bindings.bind(&media).unwrap();
+        bindings.bind(&media).unwrap();
+        media.peers[0].peer.set_port(4469);
+        assert!(bindings.bind(&media).is_err());
+        media.peers[0].transport = NetworkTransport::Tcp;
+        bindings.bind(&media).unwrap();
+        media.udp_peers.push("127.0.0.1:4468".parse().unwrap());
+        assert!(bindings.bind(&media).is_err());
+        media.peers.clear();
+        #[cfg(target_os = "linux")]
+        bindings.bind(&media).unwrap();
+        #[cfg(windows)]
+        {
+            assert!(bindings.bind(&media).is_err());
+            media.udp_peers.clear();
+            media.tcp_peers.push("127.0.0.1:4468".parse().unwrap());
+            assert!(bindings.bind(&media).is_err());
         }
     }
 }
@@ -1565,6 +1789,8 @@ mod tests {
             let worker = crate::module::backend::WorkerProcess::test_child(child);
             let owner = format!("interface-retirement-test-{panics}");
             let endpoint = Arc::new(Endpoint {
+                session_scope: None,
+                channel: None,
                 activation: None,
                 role: Role::Provider,
                 process: Mutex::new(Some(ProviderProcess { transport, worker })),
@@ -1626,6 +1852,8 @@ mod tests {
                     let worker = crate::module::backend::WorkerProcess::test_child(child);
                     let owner = format!("interface-retirement-repeat-{index}");
                     let endpoint = Endpoint {
+                        session_scope: None,
+                        channel: None,
                         activation: None,
                         role: Role::Provider,
                         process: Mutex::new(Some(ProviderProcess { transport, worker })),
@@ -1727,7 +1955,7 @@ mod tests {
         });
         let mut observer = CaptureObserver {
             connection: Some(ObserverConnection {
-                activation: None,
+                call: None,
                 trace: trace::Trace::default(),
                 transport: TimedStream::new(socket, Instant::now() + Duration::from_secs(1))
                     .unwrap(),
@@ -1849,11 +2077,14 @@ mod tests {
                     BTreeMap::from([(
                         1,
                         Provider {
+                            settings: None,
                             requests: Default::default(),
                             descriptor,
                             owner: "test provider".into(),
                             layers: Vec::new(),
                             endpoint: Backend::Signed(Box::new(Endpoint {
+                                session_scope: None,
+                                channel: None,
                                 activation: None,
                                 role: Role::Provider,
                                 process: Mutex::new(None),
@@ -1877,18 +2108,21 @@ mod tests {
             major,
             operation: operation.into(),
         };
+        let grants = &[
+            grant(&api.id, 1, "create"),
+            grant(&api.id, 1, "future"),
+            grant(&api.id, 2, "create"),
+            grant("example.missing", 1, "create"),
+        ];
         let caller = Access {
+            play: None,
+            chain: CallChain::start(authority::principal("signed-caller", grants, None)),
             display: None,
             activation: None,
             request_deadline: None,
             routes: &session.routes,
             caller: "signed-caller",
-            grants: &[
-                grant(&api.id, 1, "create"),
-                grant(&api.id, 1, "future"),
-                grant(&api.id, 2, "create"),
-                grant("example.missing", 1, "create"),
-            ],
+            grants,
         };
         assert_eq!(caller.resolve(&api).unwrap().operations, ["create"]);
         assert_eq!(
@@ -1974,6 +2208,8 @@ mod tests {
             operation: op.into(),
         });
         let caller = Access {
+            play: None,
+            chain: CallChain::start(authority::principal("test-consumer", &grants, None)),
             display: None,
             activation: None,
             request_deadline: None,

@@ -92,14 +92,15 @@ def performance(path, privileged):
     }
 
 
-def verify(path):
+def verify(path, isolation_only=False):
     report = json.loads((path / "report.json").read_text(encoding="utf-8"))
+    check(report.get("isolation_only", False) is isolation_only, "Unexpected qualification scope")
     check(report["state"] == "passed" and report["results"]
           and all(r["passed"] and r["exit_code"] == 0 for r in report["results"]),
           "Incomplete or failed test suite")
     privileged = report["mode"] in ("Elevated", "System")
     names = {r["test"] for r in report["results"]}
-    if "processing-0" in names:
+    if not isolation_only and "processing-0" in names:
         expected = {f"{tag}-{i}" for i in range(5) for tag in ("processing", "trace")}
         expected.update(f"layers-{i}-{depth}" for i in range(5) for depth in (0, 1, 3))
         if privileged:
@@ -107,9 +108,44 @@ def verify(path):
         check(names == expected, "Incomplete benchmark")
         return performance(path, privileged)
     expected = {"sdk", "interfaces", "launcher", "user", "admin", "session",
-                "frame", "endpoints", "controls", "audio"}
+                "frame", "endpoints", "controls", "audio", "peers", "selectors",
+                "combinations", "broker", "grants"}
     expected.update({"fulltrust", "native", "coexistence"} if privileged else {"refused"})
-    check(names == expected, "Incomplete qualification")
+    isolation = {"broker", "grants", "launcher", "user"}
+    check(names == (isolation if isolation_only else expected), "Incomplete qualification")
+    phases = [line for line in (path / "user.out").read_text(encoding="utf-8").splitlines()
+              if line.startswith("Verified v3 grants ")]
+    check(phases == [
+        "Verified v3 grants " + " ".join(
+            f"{name}={str(index < count).lower()}"
+            for index, name in enumerate(("read", "write", "tcp", "udp")))
+        for count in (0, 1, 2, 3, 4, 0)
+    ], "Missing or unexpected file and network grants")
+    evidence = {
+        "user": ["Signed v3 file and network grant sequence and withdrawal passed.",
+                 "windows sandbox denied ambient file and network access"],
+        "launcher": ["native_job_inherits_only_selected_pipes_and_cleans_up",
+                     "revocation_during_staging_never_resumes_the_child"],
+        "grants": ["Signed file and network consent, delivery, deployment denial and read-only use passed.",
+                   "Locally approved Admin delivered UDP with TCP withheld.",
+                   "Named UDP/TCP grants, caller scope, recovery, revocation and AppContainer isolation passed."],
+        "broker": ["retirement_unblocks_tcp_write_without_affecting_another_worker",
+                   "old_combined_approval_requires_new_consent_but_single_grant_stays_active"],
+        "endpoints": ["signed_endpoint_plans_bind_client_and_seat_at_each_play",
+                      "signed_endpoint_plans_follow_approval_and_play_lifetime",
+                      "signed_endpoint_plans_respect_slot_and_operation_scope",
+                      "signed_endpoint_plans_keep_launch_optional_and_bound_to_the_reviewed_scope"],
+    }
+    for label, markers in evidence.items():
+        if label not in names:
+            continue
+        output = (path / f"{label}.out").read_text(encoding="utf-8")
+        check(all(marker in output for marker in markers), f"Missing {label} evidence")
+        if label not in {"grants", "user"}:
+            check("test result: ok." in output and "0 failed; 0 ignored;" in output,
+                  f"Failed or skipped {label} tests")
+    if isolation_only:
+        return {"mode": report["mode"], "passed": sorted(names), "grant_checks": phases}
     audio = (path / "audio.out").read_text(encoding="utf-8")
     check("test result: ok. 4 passed; 0 failed; 0 ignored;" in audio, "Incomplete Opus tests")
     check_frames(path)
@@ -119,4 +155,6 @@ def verify(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    print(json.dumps(verify(parser.parse_args().directory), indent=2))
+    parser.add_argument("--isolation-only", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(verify(args.directory, args.isolation_only), indent=2))

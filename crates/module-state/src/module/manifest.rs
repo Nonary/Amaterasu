@@ -14,7 +14,7 @@ pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
-    version: u8,
+    pub(super) version: u8,
     pub(super) drivers: Vec<DriverDependency>,
     #[serde(default)]
     pub(super) reuse: WorkerReuse,
@@ -26,7 +26,7 @@ pub(super) struct Manifest {
     pub(super) privileges: Option<Request>,
 }
 
-// An absent field is valid only in v1. Explicit null must never downgrade v2.
+// v1 omits the request and v3 can use defaults. Never treat an explicit null as absence.
 fn request<'de, D: serde::Deserializer<'de>>(data: D) -> Result<Option<Request>, D::Error> {
     Request::deserialize(data).map(Some)
 }
@@ -44,11 +44,15 @@ fn parse(data: &[u8]) -> Result<Manifest, Error> {
     if data.len() > MAX_MANIFEST_BYTES {
         return Err("worker driver manifest exceeds 16 KiB".into());
     }
-    let manifest: Manifest =
+    let mut manifest: Manifest =
         serde_json::from_slice(data).map_err(|_| "invalid worker driver manifest JSON")?;
     match (manifest.version, &manifest.privileges) {
         (1, None) => (),
         (2, Some(request)) => request.validate()?,
+        (3, _) => {
+            let request = manifest.privileges.take().unwrap_or_default();
+            manifest.privileges = Some(request.with_private_storage()?);
+        }
         _ => return Err("incompatible worker manifest version or privilege request".into()),
     }
     if !DriverDependency::valid_list(&manifest.drivers) {

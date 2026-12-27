@@ -78,16 +78,50 @@ impl Database {
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 
+    fn legacy_identity(db: &Connection) -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='host')",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    // Only the ordinary database that actually supervises signed workers needs
+    // concurrent readers. Never change the vault or a legacy key migration.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn approval_reader(&self) -> Result<Connection, Error> {
+        let (path, concurrent) = {
+            let db = self.connection()?;
+            let path = db
+                .path()
+                .filter(|p| !p.is_empty())
+                .ok_or("no deployment database path")?;
+            let concurrent = !Self::legacy_identity(&db)?
+                && db
+                    .query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
+                    .is_ok_and(|mode| mode == "wal");
+            (path.to_owned(), concurrent)
+        };
+        if !concurrent {
+            let _ = crate::diagnostic_logger("worker-permissions").log_warning(
+                "Concurrent approval reads unavailable",
+                "The state database could not switch to write-ahead logging",
+                "Workers still require a verified approval. A prolonged write lock can interrupt them.",
+            );
+        }
+        let reader = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        reader.busy_timeout(Duration::from_millis(50))?;
+        Ok(reader)
+    }
+
     // Checkpoint any previous WAL before erasing the legacy private key. DELETE
     // journaling removes the rollback journal after the migration commits.
     pub fn prepare_secret_migration(&self) -> Result<(), Error> {
         let db = self.connection()?;
-        let legacy: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='host')",
-            [],
-            |r| r.get(0),
-        )?;
-        if legacy {
+        if Self::legacy_identity(&db)? {
             let mode: String = db.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
             if mode != "delete" {
                 return Err("cannot retire legacy key journal".into());

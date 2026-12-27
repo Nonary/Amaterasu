@@ -342,3 +342,86 @@ fn overlapping_schemas_keep_explicit_choices_for_reintroduced_fields() {
         .unwrap();
     assert_eq!(again.get::<String>("alternate").unwrap(), "two");
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn builtin_api_exposes_only_granted_settings_and_keeps_operator_edits() {
+    use crate::interfaces::{SessionInterfaces, WorkerAccount};
+    use vibeshine_sdk::{
+        interfaces::{InterfaceError, Method, worker::Router},
+        settings::peer::{Reply, Setting},
+    };
+    const API: Method<(), ()> = Method::new("capture.api", 1, 0, "status");
+    const SOURCE: Setting<String> = Setting::new(API.interface, 1, "source");
+    for (edits_policy, require_admin) in [
+        (PeerEdits::Allow, false),
+        (PeerEdits::Deny, false),
+        (PeerEdits::AdminOnly, false),
+        (PeerEdits::Allow, true),
+    ] {
+        let file = TempDb::new();
+        let registry = PluginSettings::new(file.open());
+        let schema = schema(&["single", "dual"]);
+        let reader = if edits_policy == PeerEdits::Allow {
+            registry.register_builtin("capture", schema)
+        } else {
+            registry.register_builtin_with_peer_edits("capture", schema, edits_policy)
+        }
+        .unwrap();
+        let mut graph = SessionInterfaces::new(WorkerAccount::for_test())
+            .unwrap()
+            .with_settings(registry.clone());
+        graph
+            .register_builtin("capture", API.interface, 1, &[], |_, _| {
+                let mut router = Router::new(API.interface, 1, 0);
+                router.add(API, |_, (), decision| decision.fulfill(Ok(())))?;
+                Ok(router)
+            })
+            .unwrap();
+        let grants = [SOURCE.grant()];
+        if require_admin {
+            graph.set_admin_operations(&grants).unwrap();
+        }
+        let caller = graph.builtin("other", &grants).unwrap();
+        let owner = graph.builtin("capture", &grants).unwrap();
+        assert_eq!(SOURCE.revision(&owner), Err(InterfaceError::Denied));
+        assert_eq!(API.call(&caller, &()), Err(InterfaceError::Denied));
+        let rev = reader.snapshot().unwrap().revision;
+        let write = SOURCE.set(&caller, rev, "dual".into());
+        if edits_policy == PeerEdits::Allow && !require_admin {
+            assert_eq!(write, Ok(Reply::Revision(rev + 1)));
+        } else {
+            assert_eq!(write, Err(InterfaceError::Denied));
+            assert_eq!(SOURCE.revision(&caller), Err(InterfaceError::Denied));
+            assert_eq!(reader.snapshot().unwrap().revision, rev);
+            registry
+                .save("capture", rev, edits("source", "dual"))
+                .unwrap();
+        }
+        assert_eq!(
+            reader.snapshot().unwrap().get::<String>("source").unwrap(),
+            "dual"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn private_read_after_restart_does_not_publish_a_peer_api() {
+    use vibeshine_sdk::{interfaces::InterfaceError, settings::peer::Change};
+    let file = TempDb::new();
+    let db = file.open();
+    let module = verified("capture");
+    let declaration = schema(&["single", "dual"]);
+    let old = PluginSettings::for_worker(&db, &module).unwrap();
+    old.publish(declaration.clone()).unwrap();
+    let worker = Arc::new(PluginSettings::for_worker(&db, &module).unwrap());
+    worker.snapshot().unwrap();
+    let peer = PeerSettings::worker(worker.clone());
+    assert_eq!(
+        peer.edit("source", Change::Revision, |_| true),
+        Err(InterfaceError::Denied)
+    );
+    worker.publish(declaration).unwrap();
+    assert!(peer.edit("source", Change::Revision, |_| true).is_ok());
+}

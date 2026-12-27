@@ -18,6 +18,23 @@ use vibeshine_sdk::{
     stream::{CaptureHooks, FeedbackHooks, InputHooks},
 };
 
+use vibeshine_sdk_security::callbacks::{Callback, Callbacks};
+
+#[derive(Clone)]
+struct StreamRegistration {
+    factory: Arc<dyn StreamHooks>,
+    callbacks: Callbacks,
+}
+
+impl StreamRegistration {
+    fn trusted(factory: Arc<dyn StreamHooks>, owner: &str, points: &[Callback]) -> Self {
+        Self {
+            factory,
+            callbacks: Callbacks::new(owner, points).expect("valid host callback list"),
+        }
+    }
+}
+
 mod color;
 mod controls;
 mod processing;
@@ -38,18 +55,45 @@ pub use vibeshine_sdk::session::ClientFeature;
 
 type DeviceStatus = Arc<dyn Fn(&str) -> &'static str + Send + Sync>;
 
+#[derive(Clone)]
+struct FeatureRegistration {
+    declaration: ClientFeature,
+    status: Option<DeviceStatus>,
+    callbacks: Callbacks,
+}
+
+impl FeatureRegistration {
+    fn probe(&self, device: Option<&str>) -> Option<&'static str> {
+        let point = if self.status.is_some() {
+            Callback::DeviceStatus
+        } else {
+            Callback::Capability
+        };
+        if !self.callbacks.permits(point) {
+            return None;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| match &self.status {
+            Some(status) => Some(status(device?)),
+            None => (self.declaration.capability)(),
+        }))
+        .ok()
+        .flatten();
+        result.filter(|_| self.callbacks.permits(point))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Extensions {
+    pub(super) managed_desktop: bool,
     #[cfg(any(windows, test))]
     pub(crate) broker: Option<Arc<super::worker::Broker>>,
     #[cfg(windows)]
     pub(super) remote_output: Option<crate::capture::CaptureOutput>,
-    status: Vec<(&'static str, DeviceStatus)>,
-    features: Vec<ClientFeature>,
+    features: Vec<FeatureRegistration>,
     pub(crate) parallel: Option<vibeshine_sdk::session::ExclusiveLaunch>,
     #[cfg(windows)]
     pub(super) job_limiter: Option<JobLimiter>,
-    native: Arc<Vec<Arc<dyn StreamHooks>>>,
+    native: Arc<Vec<StreamRegistration>>,
     gamepads: Option<Arc<dyn StreamHooks>>,
     #[cfg(any(windows, test))]
     gamepad_environment: &'static [(&'static str, &'static str)],
@@ -104,7 +148,8 @@ pub(crate) fn selector_version(key: &str) -> Option<u16> {
 impl Extensions {
     pub(crate) fn suggestions(&self, parallel_ready: bool, device: &str) -> String {
         let mut xml = String::new();
-        for f in &self.features {
+        for registration in &self.features {
+            let f = &registration.declaration;
             if !parallel_ready
                 && self
                     .parallel
@@ -112,11 +157,7 @@ impl Extensions {
             {
                 continue;
             }
-            let status = self.status.iter().find(|(name, _)| *name == f.feature);
-            let value = match status {
-                Some((_, probe)) => catch_unwind(AssertUnwindSafe(|| probe(device))).ok(),
-                None => (f.capability)(),
-            };
+            let value = registration.probe(Some(device));
             if let Some(cap) = value.filter(|s| identifier(s)) {
                 xml.push_str(&format!(
                     r#"<Feature provider="{}" id="{}" client="{}" version="{}" capability="{cap}"/>"#,
@@ -134,7 +175,7 @@ impl Extensions {
     pub(crate) fn reserved_selector(&self, key: &str) -> bool {
         self.features
             .iter()
-            .filter_map(|f| f.exclusive)
+            .filter_map(|f| f.declaration.exclusive)
             .any(|b| b.selector == key)
     }
 
@@ -144,7 +185,7 @@ impl Extensions {
     ) -> Option<vibeshine_sdk::session::ExclusiveLaunch> {
         self.features
             .iter()
-            .filter_map(|f| f.exclusive)
+            .filter_map(|f| f.declaration.exclusive)
             .find(|b| b.namespace == namespace)
     }
 
@@ -162,9 +203,10 @@ impl Extensions {
                 || !identifier(value)
                 || !self.features.iter().any(|feature| {
                     feature
+                        .declaration
                         .exclusive
                         .is_some_and(|b| b.selector == key.as_ref())
-                        && (feature.capability)() == Some(value.as_ref())
+                        && feature.probe(None) == Some(value.as_ref())
                 })
             {
                 return Err(crate::pairing::Failure::StreamTargetUnavailable(
@@ -205,12 +247,29 @@ impl Pairing {
         if feature.exclusive.is_some() {
             return Err("Device status cannot grant a launch route".into());
         }
-        let mut pairing = self.with_client_feature(feature)?;
-        pairing.extensions.status.push((feature.feature, Arc::new(status)));
-        Ok(pairing)
+        let callbacks = Callbacks::new(feature.provider, &[Callback::DeviceStatus])?;
+        self.install_feature(feature, Some(Arc::new(status)), callbacks)
     }
 
-    pub fn with_client_feature(mut self, feature: ClientFeature) -> Result<Self, crate::Error> {
+    pub fn with_client_feature(self, feature: ClientFeature) -> Result<Self, crate::Error> {
+        let callbacks = Callbacks::new(feature.provider, &[Callback::Capability])?;
+        self.with_mediated_client_feature(feature, callbacks)
+    }
+
+    pub fn with_mediated_client_feature(
+        self,
+        feature: ClientFeature,
+        callbacks: Callbacks,
+    ) -> Result<Self, crate::Error> {
+        self.install_feature(feature, None, callbacks)
+    }
+
+    fn install_feature(
+        mut self,
+        feature: ClientFeature,
+        status: Option<DeviceStatus>,
+        callbacks: Callbacks,
+    ) -> Result<Self, crate::Error> {
         if let Some(binding) = feature.exclusive {
             let valid_namespace =
                 binding
@@ -226,7 +285,7 @@ impl Pairing {
                     .extensions
                     .features
                     .iter()
-                    .filter_map(|f| f.exclusive)
+                    .filter_map(|f| f.declaration.exclusive)
                     .any(|b| b.namespace == binding.namespace || b.selector == binding.selector)
             {
                 return Err("Invalid or duplicate exclusive application binding".into());
@@ -238,11 +297,17 @@ impl Pairing {
             || ![feature.provider, feature.feature, feature.client]
                 .into_iter()
                 .all(identifier)
-            || features.iter().any(|f| f.feature == feature.feature)
+            || features
+                .iter()
+                .any(|f| f.declaration.feature == feature.feature)
         {
             return Err("Invalid or duplicate client feature".into());
         }
-        features.push(feature);
+        features.push(FeatureRegistration {
+            declaration: feature,
+            status,
+            callbacks,
+        });
         Ok(self)
     }
 
@@ -255,8 +320,23 @@ impl Pairing {
 
     /// Install a trusted factory for all new Moonlight providers. Earlier
     /// registrations wrap later ones. Reopens build fresh, local hook stacks.
-    pub fn with_stream_hooks(mut self, hooks: impl StreamHooks) -> Self {
-        Arc::make_mut(&mut self.extensions.native).push(Arc::new(hooks));
+    pub fn with_stream_hooks(self, hooks: impl StreamHooks) -> Self {
+        let owner = format!("builtin:stream-{}", self.extensions.native.len());
+        let callbacks = Callbacks::new(owner, &Callback::STREAM).expect("valid host callback list");
+        self.with_mediated_stream_hooks(hooks, callbacks)
+    }
+
+    /// The host selects the permitted entry points and retains a clone for
+    /// revocation. In-process hooks still require full native trust.
+    pub fn with_mediated_stream_hooks(
+        mut self,
+        hooks: impl StreamHooks,
+        callbacks: Callbacks,
+    ) -> Self {
+        Arc::make_mut(&mut self.extensions.native).push(StreamRegistration {
+            factory: Arc::new(hooks),
+            callbacks,
+        });
         self
     }
 }
@@ -283,6 +363,33 @@ impl Extensions {
         }
     }
 
+    // The session belongs to this PLAY's verified reservation. Use the same
+    // certificate fingerprint as the device list and the host's assigned
+    // channel. These selectors stay out of the worker's StreamInfo.
+    fn subject(
+        &self,
+        session: &crate::client::stream::Session,
+        primary: bool,
+    ) -> vibeshine_sdk_security::session::Subject {
+        use super::remote::Role;
+        if session.client.id.is_empty() {
+            return Default::default();
+        }
+        let seat = match session.remote {
+            Some(Role::Monitor(monitor)) => format!("monitor-{}", monitor.slot),
+            Some(Role::Input) => "input".into(),
+            None if session.input_only => "input".into(),
+            None if self.managed_desktop => "managed".into(),
+            None if session.parallel_display => "parallel".into(),
+            None if primary => "primary".into(),
+            None => "viewer".into(),
+        };
+        vibeshine_sdk_security::session::Subject {
+            client: Some(session.client.id.clone()),
+            seat: Some(seat),
+        }
+    }
+
     pub(super) fn for_connection(
         &self,
         pairing: &Arc<Pairing>,
@@ -290,6 +397,9 @@ impl Extensions {
         primary: bool,
     ) -> Self {
         let mut scoped = self.clone();
+        scoped.listeners.subject = session
+            .map(|session| self.subject(session, primary))
+            .unwrap_or_default();
         // CURRENT has one active and one retained slot for the primary
         // game. Other connections still run their plans and event hooks.
         if !primary {
@@ -304,7 +414,11 @@ impl Extensions {
                 scoped.worker = Some(desktop.worker.clone());
                 scoped.job_limiter = Some(desktop.limiter.clone());
                 scoped.gamepads = Some(desktop.gamepads.clone());
-                Arc::make_mut(&mut scoped.native).push(desktop.preparation.clone());
+                Arc::make_mut(&mut scoped.native).push(StreamRegistration::trusted(
+                    desktop.preparation.clone(),
+                    "builtin:desktop",
+                    &Callback::STREAM,
+                ));
             }
             if pairing.protocol.has_controls() {
                 pairing.protocol.actions.prepare(pairing);
@@ -364,7 +478,13 @@ impl Extensions {
         let bound = Bound {
             info,
             native: self.native.clone(),
-            gamepads: self.gamepads.clone(),
+            gamepads: self.gamepads.as_ref().map(|factory| {
+                StreamRegistration::trusted(
+                    factory.clone(),
+                    "builtin:controller",
+                    &[Callback::Input, Callback::Feedback],
+                )
+            }),
             listeners: self.listeners.clone(),
             color,
             processing,
@@ -395,8 +515,8 @@ pub(crate) struct Bindings {
 struct Bound {
     listeners: Listeners,
     info: StreamInfo,
-    native: Arc<Vec<Arc<dyn StreamHooks>>>,
-    gamepads: Option<Arc<dyn StreamHooks>>,
+    native: Arc<Vec<StreamRegistration>>,
+    gamepads: Option<StreamRegistration>,
     color: Option<vibeshine_sdk::session::ColorMatrix>,
     processing: processing::Plans,
     plan: StreamPlan,
@@ -435,11 +555,15 @@ impl Bindings {
     fn install<H: Default>(
         &self,
         context: &ProviderContext,
+        points: &[Callback],
         configure: impl Fn(&dyn StreamHooks, &StreamInfo, &ProviderContext, &mut H),
-        mut append: impl FnMut(H),
+        mut append: impl FnMut(H, &Callbacks),
     ) {
         let Some(bound) = &self.bound else { return };
-        for factory in bound.native.iter() {
+        for StreamRegistration { factory, callbacks } in bound.native.iter() {
+            if !points.iter().any(|point| callbacks.permits(*point)) {
+                continue;
+            }
             // Do not publish a partially constructed group. The provider
             // scope still owns all registered cleanup steps.
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -448,7 +572,7 @@ impl Bindings {
                 group
             }));
             match result {
-                Ok(group) => append(group),
+                Ok(group) => append(group, callbacks),
                 Err(_) => {
                     let _ = context.logger().log_warning(
                         "A stream hook group could not be installed",
@@ -466,8 +590,9 @@ impl Bindings {
     ) -> impl FnMut(ApplicationPhase) + '_ {
         self.install(
             context,
+            &[Callback::Application],
             |factory, info, context, _: &mut ()| factory.application(info, context),
-            |()| {},
+            |(), _| {},
         );
         let mut last = None;
         move |phase| {
@@ -487,8 +612,9 @@ impl Bindings {
         let mut hooks = CaptureHooks::default();
         self.install(
             context,
+            &[Callback::Capture],
             |f, s, c, h| f.capture(s, c, h),
-            |group| hooks.append(group),
+            |group, callbacks| callbacks.append(Callback::Capture, &mut hooks, group),
         );
         hooks
     }
@@ -501,8 +627,9 @@ impl Bindings {
         let mut hooks = EncoderHooks::default();
         self.install(
             context,
+            &[Callback::Encoder],
             |f, s, c, h| f.encoder(s, c, h),
-            |group| hooks.append(group),
+            |group, callbacks| callbacks.append(Callback::Encoder, &mut hooks, group),
         );
         hooks
     }
@@ -511,8 +638,9 @@ impl Bindings {
         let mut hooks = AudioHooks::default();
         self.install(
             context,
+            &[Callback::Audio],
             |f, s, c, h| f.audio(s, c, h),
-            |group| hooks.append(group),
+            |group, callbacks| callbacks.append(Callback::Audio, &mut hooks, group),
         );
         hooks
     }
@@ -527,10 +655,11 @@ impl Bindings {
         self.install_controls(&mut input, &mut feedback);
         self.install(
             context,
+            &[Callback::Input, Callback::Feedback],
             |f, s, c, (i, r)| f.input(s, c, i, r),
-            |(apply, poll)| {
-                input.append(apply);
-                feedback.append(poll);
+            |(apply, poll), callbacks| {
+                callbacks.append(Callback::Input, &mut input, apply);
+                callbacks.append(Callback::Feedback, &mut feedback, poll);
             },
         );
         if let Some(client) = self.client.clone() {
@@ -556,18 +685,22 @@ impl Bindings {
             // check. Keep a failed replacement closed to the default route.
             if enabled {
                 if let Some(bound) = &self.bound
-                    && let Some(factory) = &bound.gamepads
+                    && let Some(StreamRegistration { factory, callbacks }) = &bound.gamepads
                 {
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         let mut apply = InputHooks::default();
                         let mut poll = FeedbackHooks::default();
-                        factory.input(&bound.info, context, &mut apply, &mut poll);
+                        if callbacks.permits(Callback::Input)
+                            || callbacks.permits(Callback::Feedback)
+                        {
+                            factory.input(&bound.info, context, &mut apply, &mut poll);
+                        }
                         (apply, poll)
                     }));
                     match result {
                         Ok((apply, poll)) => {
-                            input.append(apply);
-                            feedback.append(poll);
+                            callbacks.append(Callback::Input, &mut input, apply);
+                            callbacks.append(Callback::Feedback, &mut feedback, poll);
                         }
                         Err(_) => {
                             let _ = context.logger().log_warning(

@@ -190,6 +190,7 @@ fn signed_frame_plan_requires_specific_authority_on_every_play() -> Result<(), c
                 artifact: r.artifact,
                 revision: r.revision,
                 action,
+                confirm_combinations: vec![],
                 optional: vec![],
             },
         )
@@ -229,6 +230,9 @@ fn signed_frame_plan_requires_specific_authority_on_every_play() -> Result<(), c
         env!("CARGO_MANIFEST_DIR"),
         "/../../sdk/host/examples/frame_plan.manifest.json"
     )))?;
+    let mut selected: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    selected["providers"][0]["session_scope"] = serde_json::json!({"applications":[1]});
+    fs::write(&path, serde_json::to_vec(&selected)?)?;
     let pending = session_config::review(&store, &path)?.remove(0);
     assert!(load()?.provider_owner("example.color", 1).is_none());
     let approval = decide(pending, Action::Approve)?;
@@ -242,11 +246,21 @@ fn signed_frame_plan_requires_specific_authority_on_every_play() -> Result<(), c
         ));
     }
     pairing = pairing.with_session_interfaces(graph);
+    let (other, _other_watch) = pairing.extensions.begin(
+        config(),
+        &super::settings(),
+        2,
+        None,
+        Instant::now() + Duration::from_secs(2),
+    );
     let (first, watch) = bind(&pairing.extensions, None);
     let id = watch.session_id().unwrap();
     let (resumed, _) = bind(&pairing.extensions, Some(id));
     let mut config = video(FrameKind::Cpu(PixelFormat::Rgba8));
     let logger = Logger::stderr("frame-plan");
+    let unchanged = other.prepare_color(&mut config, &logger);
+    assert!(unchanged.is_none());
+    assert_eq!(encoded(&other, PixelFormat::Rgba8, unchanged)[7], 0);
     for (n, b) in [first, resumed].into_iter().enumerate() {
         let plan = b.prepare_color(&mut config, &logger);
         assert_eq!(plan, Some(tint()));

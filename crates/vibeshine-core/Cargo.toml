@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+vibeshine-sdk-security = { workspace = true }
 vibeshine = { path = "../.." }
 vibeshine-gamepad-reports = { path = "../gamepad-reports" }
 vibeshine-encode = { path = "../encode" }
@@ -20,7 +21,7 @@ httparse = "1"
 if-addrs = "0.15"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-webpki = { version = "0.103", features = ["aws-lc-rs"] }
 webpki-roots = "1"

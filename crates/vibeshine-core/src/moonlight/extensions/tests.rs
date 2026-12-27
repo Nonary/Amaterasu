@@ -97,6 +97,69 @@ fn claim(sessions: &Arc<Sessions>, pairing: &Pairing) -> PlayClaim {
 }
 
 #[test]
+fn plan_subject_uses_the_paired_device_and_assigned_channel() {
+    use crate::moonlight::{certificate_id, remote, tests::reserve_desktop_with};
+    use data_encoding::HEXLOWER;
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop_with(
+        &sessions,
+        &pairing,
+        &[("uniqueid", "claimed-device"), ("seat", "managed")],
+    )
+    .unwrap_or_else(|_| panic!("desktop refused"))
+    .sent();
+    let session = sessions.lock().as_ref().unwrap().extension.clone().unwrap();
+    let primary = pairing
+        .extensions
+        .for_connection(&pairing, Some(&session), true);
+    let expected = HEXLOWER.encode(&certificate_id(b"paired fixture certificate"));
+    assert_eq!(primary.listeners.subject.client.as_ref(), Some(&expected));
+    assert_eq!(primary.listeners.subject.seat.as_deref(), Some("primary"));
+    let viewer = pairing
+        .extensions
+        .for_connection(&pairing, Some(&session), false);
+    assert_eq!(viewer.listeners.subject.seat.as_deref(), Some("viewer"));
+    let detached = primary.for_connection(&pairing, None, true);
+    assert!(detached.listeners.subject.client.is_none());
+    assert!(detached.listeners.subject.seat.is_none());
+
+    let other = b"other paired device";
+    pairing.host.trust(other, None).unwrap();
+    let client = pairing
+        .client(Some(other), vibeshine_sdk::client::Signal::Ordinary)
+        .unwrap();
+    let mut second = crate::client::stream::Session::new(client, Default::default());
+    let mut host = pairing.extensions.clone();
+    let subject = host.subject(&second, true);
+    assert_ne!(subject.client, primary.listeners.subject.client);
+    host.managed_desktop = true;
+    assert_eq!(host.subject(&second, true).seat.as_deref(), Some("managed"));
+    host.managed_desktop = false;
+    second.parallel_display = true;
+    assert_eq!(
+        host.subject(&second, true).seat.as_deref(),
+        Some("parallel")
+    );
+    second.parallel_display = false;
+    second.remote = Some(remote::Role::Input);
+    assert_eq!(host.subject(&second, false).seat.as_deref(), Some("input"));
+    second.remote = Some(remote::Role::Monitor(remote::Monitor {
+        slot: 2,
+        #[cfg(target_os = "linux")]
+        source: crate::capture::VirtualScreenSource {
+            card: Some(0),
+            connector: 3,
+        },
+        policy: Default::default(),
+    }));
+    assert_eq!(
+        host.subject(&second, false).seat.as_deref(),
+        Some("monitor-2")
+    );
+}
+
+#[test]
 fn first_play_for_the_same_device_gets_a_fresh_handle_after_restart() {
     use crate::client::routes::Connection;
     const CHILD: &str = "VIBESHINE_TEST_FIRST_PLAY";
@@ -1329,7 +1392,7 @@ fn managed_desktop_owns_the_entire_group_and_binds_once_per_connection() {
         &desktop.gamepads
     ));
     assert!(Arc::ptr_eq(
-        first.native.last().unwrap(),
+        &first.native.last().unwrap().factory,
         &desktop.preparation
     ));
     assert!(!Arc::ptr_eq(
@@ -1340,4 +1403,101 @@ fn managed_desktop_owns_the_entire_group_and_binds_once_per_connection() {
         unbound.gamepads.as_ref().unwrap(),
         &desktop.gamepads
     ));
+}
+
+#[test]
+fn mediated_callbacks_recheck_preparation_and_installed_media_on_revocation() {
+    struct Withdraw(Callbacks, mpsc::Sender<()>);
+    impl SessionHooks for Withdraw {
+        fn prepare(
+            &mut self,
+            _: &StreamInfo,
+            _: &ProviderContext,
+            decision: &mut Decision,
+        ) -> ProviderResult<StreamPlan> {
+            self.0.revoke();
+            decision.fulfill(Ok(StreamPlan {
+                prefer_encoder: Some("withdrawn".into()),
+                ..Default::default()
+            }))
+        }
+        fn event(
+            &mut self,
+            _: &SessionEvent,
+            _: &ProviderContext,
+            _: &mut Decision,
+        ) -> ProviderResult<()> {
+            panic!("no event subscription")
+        }
+        fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+            self.1.send(()).unwrap();
+            Ok(())
+        }
+    }
+
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let prepare = Callbacks::new("session.test", &[Callback::Prepare]).unwrap();
+    let audio_only = Callbacks::new("stream.test", &[Callback::Audio]).unwrap();
+    let (tx, cleaned) = mpsc::channel();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_mediated_session_hooks(Withdraw(prepare.clone(), tx), prepare.clone())
+        .with_session_hooks(Plan(StreamPlan {
+            prefer_encoder: Some("healthy".into()),
+            ..Default::default()
+        }))
+        .with_mediated_stream_hooks(Native(order.clone(), "optional"), audio_only.clone())
+        .with_stream_hooks(Native(order.clone(), "independent"));
+    let (hooks, watch) = bind(&pairing.extensions, None);
+    assert!(!prepare.permits(Callback::Prepare));
+    assert_eq!(hooks.prefer_encoder(), Some("healthy"));
+    let scope = ProviderScope::new(Logger::new(|_| Ok(())));
+    let ctx = scope.context();
+    assert_eq!(hooks.capture(&ctx).len(), 1);
+    assert_eq!(hooks.encoder(&ctx).len(), 1);
+    let mut audio = hooks.audio(&ctx).wrap(Device::default());
+    for expected in [vec!["independent", "optional"], vec!["independent"]] {
+        let mut decision = Decision::default();
+        let packet = audio
+            .next_packet(Duration::ZERO, &mut decision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.data, [1, 2]);
+        assert_eq!(decision, Decision::fulfilled());
+        assert_eq!(std::mem::take(&mut *order.lock().unwrap()), expected);
+        audio_only.revoke();
+    }
+    assert_eq!(hooks.audio(&ctx).len(), 1);
+    drop((watch, hooks, pairing));
+    cleaned.recv_timeout(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn withdrawn_feature_stops_advertising_and_keeps_its_selector_reserved() {
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let callbacks = Callbacks::new("test.feature", &[Callback::Capability]).unwrap();
+    let feature = ClientFeature {
+        provider: "test.feature",
+        feature: "display",
+        client: "client",
+        version: 1,
+        capability: || Some("private"),
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "display-v1",
+            selector: "pairedDisplayV1",
+        }),
+    };
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_mediated_client_feature(feature, callbacks.clone())
+        .unwrap();
+    let ext = &pairing.extensions;
+    assert!(ext.suggestions(true, "device").contains("private"));
+    let fields = [("pairedDisplayV1".into(), "private".into())].into();
+    assert!(matches!(ext.exclusive(&fields), Ok(true)));
+    callbacks.revoke();
+    assert!(ext.suggestions(true, "device").is_empty());
+    assert!(ext.reserved_selector("pairedDisplayV1"));
+    assert!(ext.exclusive(&fields).is_err());
 }

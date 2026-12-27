@@ -72,11 +72,17 @@ impl ProcessorConfig {
                 .prepare_launch(Some(db), &logger)?
                 .ok_or("Required driver unavailable")?;
             let activation = deployment.authorize(launch.module(), Some(db))?;
-            let resources = backend::Resources {
+            let mut resources = backend::Resources {
                 processor: Some(&self.render_node),
                 activation,
                 ..Default::default()
             };
+            if module.private_defaults {
+                resources.state = Some(std::sync::Arc::new(db.worker_store(module)));
+                resources.settings = Some(std::sync::Arc::new(crate::PluginSettings::for_worker(
+                    db, module,
+                )?));
+            }
             let (host, child) = UnixStream::pair()?;
             let input = OwnedFd::from(child.try_clone()?);
             let output = OwnedFd::from(child);
@@ -219,6 +225,7 @@ mod tests {
                 artifact: r.artifact,
                 revision: r.revision,
                 action: Action::Approve,
+                confirm_combinations: vec![],
                 optional: vec![],
             },
         )?;

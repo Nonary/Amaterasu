@@ -24,6 +24,7 @@ use vibeshine_sdk::{
         },
     },
 };
+use vibeshine_sdk_security::session::Subject;
 
 #[derive(Clone)]
 pub(crate) struct Leased<T> {
@@ -123,6 +124,7 @@ impl Source {
         &self,
         plans: &mut Plans,
         info: &StreamInfo,
+        subject: &Subject,
         generation: &Arc<AtomicBool>,
         deadline: Instant,
     ) {
@@ -132,22 +134,24 @@ impl Source {
         let request = Request {
             graph: &self.graph,
             info,
+            subject,
             generation,
             deadline,
         };
         let [audio, input, gamepad, launch] = &self.grants;
         if info.audio && plans.audio.is_none() {
-            plans.audio = request.select(audio, &AUDIO_PLAN, |_| true);
+            plans.audio = request.select(audio, &AUDIO_PLAN, |_, _| true);
         }
         if plans.input.is_none() {
-            plans.input = request.select(input, &INPUT_PLAN, |_| true);
+            plans.input = request.select(input, &INPUT_PLAN, |_, _| true);
         }
         if info.controller && mask != 0 && plans.gamepad.is_none() {
-            plans.gamepad =
-                request.select(gamepad, &GAMEPAD_PLAN, |plan| plan.slots() & !mask == 0);
+            plans.gamepad = request.select(gamepad, &GAMEPAD_PLAN, |plan, slots| {
+                plan.slots() & !slots == 0
+            });
         }
         if !info.resuming && info.app_id > 1 && plans.launch.is_none() {
-            plans.launch = request.select(launch, &LAUNCH_PLAN, |plan| plan.matches(info));
+            plans.launch = request.select(launch, &LAUNCH_PLAN, |plan, _| plan.matches(info));
         }
     }
 }
@@ -155,6 +159,7 @@ impl Source {
 struct Request<'a> {
     graph: &'a SessionInterfaces,
     info: &'a StreamInfo,
+    subject: &'a Subject,
     generation: &'a Arc<AtomicBool>,
     deadline: Instant,
 }
@@ -164,7 +169,7 @@ impl Request<'_> {
         &self,
         grants: &Option<Vec<Grant>>,
         hook: &Hook<StreamInfo, Option<T>>,
-        allowed: impl Fn(&T) -> bool,
+        allowed: impl Fn(&T, u16) -> bool,
     ) -> Option<Leased<T>> {
         let grants = grants.as_deref()?;
         let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
@@ -184,7 +189,7 @@ impl Request<'_> {
         }
         let replies = self
             .graph
-            .builtin_until(CALLER, grants, self.deadline)
+            .builtin_for_play(grants, self.info, self.subject, self.deadline)
             .map_err(|_| InterfaceError::Unavailable)
             .and_then(|host| hook.broadcast(&host, self.info));
         let mut selected = None;
@@ -196,24 +201,28 @@ impl Request<'_> {
             replies,
             |value, audit, (interface, major, operation)| {
                 let value = value?;
-                if !allowed(&value) {
-                    return Some(skip(
-                        "The reply targets an unassigned slot, application or launch generation",
-                        audit,
-                    ));
-                }
                 if selected.is_some() {
                     return None;
                 }
-                let Some(grant) = self
-                    .graph
-                    .plan_lease(hook.name(), interface, major, operation)
-                else {
+                let Some(grant) = self.graph.plan_lease_for_play(
+                    hook.name(),
+                    interface,
+                    major,
+                    operation,
+                    self.info,
+                    self.subject,
+                ) else {
                     return Some(skip(
                         "The exact provider or layer no longer has this grant",
                         audit,
                     ));
                 };
+                if !allowed(&value, grant.slots()) {
+                    return Some(skip(
+                        "The reply targets an unassigned slot, application or launch generation",
+                        audit,
+                    ));
+                }
                 selected = Some(Leased {
                     value,
                     generation: self.generation.clone(),

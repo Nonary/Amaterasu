@@ -6,7 +6,7 @@ A new signed release under the same key and ID sees the same records. Two module
 
 ## Write a worker
 
-Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/state_worker.rs)
+Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/examples/state_worker.rs)
 
 ```rust
 use vibeshine_sdk::state::{JsonState, StateError, worker::WorkerState};
@@ -24,15 +24,34 @@ Keys allow up to 256 UTF-8 bytes and values up to 1 MiB. A batch allows 128 chec
 
 The host's application catalog is separate from worker state. Core stores ordered entries in its own SQLite tables, with indexes for cover and Moonlight lookups. A catalog update and its bounded settings checks commit in one transaction. Existing `library/apps-v1` data is read until the first changed catalog write migrates it; the old record remains as a sentinel, and a later legacy write is detected instead of silently overwriting either version. The SDK's worker limits and grants are unchanged.
 
+### Private files
+
+Use `vibeshine_sdk::state::PrivateFiles::data(store)` for durable files and `PrivateFiles::cache(store)` for data you can rebuild. Pass the worker's state handle. These virtual files use relative names and the same per-publisher, per-module database, quota and purge behavior as ordinary state. Reserve the key prefixes `files/data/` and `files/cache/`. The cache persists until removed. `PrivateFiles::temporary()` keeps scratch files in memory until the handle drops.
+
+```rust
+use vibeshine_sdk::state::{PrivateFiles, StateResult, StateStore};
+
+fn save(store: &dyn StateStore) -> StateResult<()> {
+    let mut data = PrivateFiles::data(store);
+    data.write("profiles/default", b"normal")?;
+    assert_eq!(data.read("profiles/default")?.unwrap(), b"normal");
+    Ok(())
+}
+```
+
+Embed read-only assets such as templates with `include_bytes!` or `include_str!` when building the executable. They are covered by its package signature. To read or write an existing host file, use a [named file grant](#grant-access-to-named-data-files).
+
 ## State for providers and layers
 
-A serving worker uses stdio for its primary interface. On a configured Linux or Windows provider or layer, `"access": {"private_state": true}` grants its own ordinary store through `vibeshine_sdk::state::worker::private()?`. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
+A serving worker uses stdio for its primary interface. Linux and Windows v3 providers and layers get their own ordinary store through `vibeshine_sdk::state::worker::private()?`. Earlier packages need `"access": {"private_state": true}` in the graph and any required state approval. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
 
-Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/session_hooks.rs)
+Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/examples/session_hooks.rs)
 
 ## Publish plugin settings
 
-The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/tools/settings-vue/README.md)
+The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/tools/settings-vue/README.md)
+
+To share settings through a plugin's versioned interface, follow [Let plugins edit a setting](plugin-interfaces.md#let-plugins-edit-a-setting). Providers allow peer edits by default. Set `PeerEdits::Deny` to opt out or `PeerEdits::AdminOnly` to require elevation. A field declaration alone gives other plugins no permission to edit it. The administrative console retains its normal access checks.
 
 Use `Schema::from_fields` for a simple form in declaration order. The [controller example](session-hooks.md) reads edited values on the next launch or resume. A custom declaration supplies typed fields, bounds, defaults, and a component tree of groups, text, and field bindings. The console renders these through its own Vue components. Use the protected state SDK for credentials. A settings registration and edits survive worker and console restart when their host commands use the same SQLite database. The signed publisher and module ID determine the scope, and `purge` removes that scope's settings along with its ordinary records.
 
@@ -42,7 +61,7 @@ Each running worker reads current committed values through the schema it publish
 
 ## Sign and run a native worker
 
-Build the host broker and the example from the host checkout. The executable-only example below is for Linux. For Windows, use the [v2 packaging and approval flow](#approve-a-signed-worker). In the commands below, `broker` and `worker` are paths to the resulting executables.
+Build the host broker and the example from the host checkout. The example below uses the [standard sandbox](#approve-a-signed-worker) on Linux and Windows. In the commands below, `broker` and `worker` are paths to the resulting executables.
 
 ```sh
 cargo build --locked -p vibeshine-module-state
@@ -55,14 +74,15 @@ On the publisher machine, use the publisher’s existing Ed25519 key. For a new 
 
 ```sh
 openssl pkey -in publisher.key -pubout -out publisher.pub.pem
-"$broker" signing-input example.counter "$worker" > signing-input.bin
+"$broker" package-worker "$worker" ./counter.worker
+"$broker" signing-input example.counter counter.worker > signing-input.bin
 openssl pkeyutl -sign -rawin -inkey publisher.key -in signing-input.bin -out worker.sig
 ```
 
 On the host, pin the public key independently of the worker package. Run the broker as the host service account. Supply an existing private directory for the database. To share the physical SQLite file with core, pass the same database path as the pairing service.
 
 ```sh
-"$broker" run pairing.sqlite example.counter publisher.pub.pem worker.sig "$worker"
+"$broker" run pairing.sqlite example.counter publisher.pub.pem worker.sig counter.worker
 ```
 
 ### Package driver requirements
@@ -71,7 +91,7 @@ Create a JSON manifest with the version and the drivers the worker uses.
 
 ```json
 {
-  "version": 1,
+  "version": 3,
   "drivers": [
     {"id": "linux.vibeshine-drm", "requirement": "required"}
   ]
@@ -89,11 +109,27 @@ openssl pkeyutl -sign -rawin -inkey publisher.key -in signing-input.bin -out wor
 
 Use the packaged artifact as the executable path in interface and capture observer configurations as well. The host verifies the complete artifact before reading the manifest and starts the original executable bytes in the sandbox. Existing executable-only signatures still work on Linux. The manifest supports up to 32 dependencies and 16 KiB of JSON. The host records requirements before launch, replacing old claims even when the new worker declares no drivers. Missing required drivers appear in the **Plugins** page when the worker and console use the same SQLite database. [Driver IDs, installation hints, and host configuration](linux-vkms.md#declare-a-plugin-dependency)
 
+### Host security and isolation
+
+Amaterasu uses both [optional SDK crates](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/security/README.md). The host verifies the artifact, maps the configured account, role, graph and devices to a deployment, and stores the operator's decision. The [policy adapter](../crates/module-state/src/permissions.rs) classifies each offered operation. The SDK checks the signed request and selected grants before issuing a live activation.
+
+A reviewed worker's private broker and one-shot channel check the same activation. Service calls must also match the host-bound caller and route before any layer runs. State and settings remain scoped to the worker. A settings grant lets it register its own schema and read its snapshot. Display changes require an approved Admin operation and an assigned target. The host keeps capture ownership and supplies approved frame channels or selected Linux device access separately.
+
+[Caller tracking and delegation](plugin-interfaces.md#delegate-a-specific-operation) apply to nested service requests. The host separately binds each reviewed encoder or capture observer connection to one activation and its exact media operation. Delivery checks the live chain before submission and after acknowledgement. The observer receives metadata only. These media channels supply no general service or command execution capability.
+
+[Deferred operations](plugin-interfaces.md#queue-a-privileged-operation-for-later) require a separate operator rule. The host keeps the queue in memory on the provider's private connection. At execution it checks the original approval generations in the permissions database. Withdrawing and reapproving a plugin cannot revive its outstanding jobs.
+
+Revocation closes the live gates and retires the associated process. The host checks durable approval in the supervisor, outside frame processing. The SDK launcher never retries failed isolation as native execution. Older Linux workers keep their explicit compatibility path.
+
 ### Approve a signed worker
 
 The package approval model primarily serves third-party plugins. Amaterasu's trusted, host-linked modules execute natively with the host account's authority, including root or SYSTEM when the service runs under that identity. They use the existing session, device ownership and cleanup rules without going through the signed worker launcher. A package cannot claim built-in status by choosing a module ID, publisher or privilege level.
 
-Use a v2 manifest for Windows and for reviewed Linux packages. The [SDK request](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/src/privileges.rs) declares the minimum operations for launch plus any optional features. The level defaults to `user`. This example permits the launch counter to use its existing private store. Settings remain optional.
+For a new sandboxed plugin, `package-worker WORKER OUTPUT` packs the v3 manifest `{"version":3,"drivers":[]}`. After signature verification, a new Standard plugin can use its own settings and ordinary state, including [private files](#private-files), without a prompt. The worker stays in Bubblewrap on Linux or AppContainer on Windows. Host resource restrictions, deployment rules, previous decisions and revocation still apply.
+
+For additional access, pass a manifest to `package-worker WORKER MANIFEST.json OUTPUT`. In v3 the [SDK request](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/src/privileges.rs) defaults to `user` and includes `state` and `settings` as required. List only the extras. A [host file](#grant-access-to-named-data-files) needs a separate approval even for reading. A required operation holds launch until granted. Optional operations start off. Review them in **Plugins → Permissions**.
+
+Use v2 if a worker must run without state or settings. Existing v2 decisions stay in effect. This example permits the launch counter to use its private store and leaves settings optional.
 
 ```json
 {
@@ -121,9 +157,9 @@ Open **Plugins → Permissions** as a signed-in operator. Verify the publisher f
 
 | Requested authority | Operator action |
 | --- | --- |
-| User | Approve in the console or locally. Every requested operation also needs a matching host resource or service grant. |
-| Admin | Approve locally on the host. The worker stays in the non-root sandbox and can only use approved broker operations. The console can deny or revoke. |
-| Root | [Approve a fixed native provider or layer](#approve-a-third-party-root-plugin) locally and supply its exact startup pin. This grants the full authority of the privileged host. The console can deny or revoke. |
+| Standard (`user`) | Approve additional operations in the console or locally. The host must offer each resource or service. |
+| Standard · Host permissions (`admin`) | Approve locally on the host. The worker stays in the non-root sandbox and can only use approved broker operations. The console can deny or revoke. |
+| Privileged (`root`) | [Approve a fixed native provider or layer](#approve-a-third-party-root-plugin) locally and supply its exact startup pin. This grants the full authority of the privileged host. The console can deny or revoke. |
 
 For a local decision, inspect the review first. This example approves only required operations. The local CLI trusts the account with write access to the private host database. Never feed it a decision file from the publisher.
 
@@ -136,13 +172,33 @@ jq '{owner,artifact,scope,revision,action:"revoke",optional:[]}' approved.json >
 "$broker" decide-permissions pairing.sqlite revoke.json
 ```
 
-Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. Revoke first to change the optional set of an approved worker. A stale decision is rejected. A review is specific to one private database, publisher, module, artifact, platform, role, account and configured resource set. A changed signed package requires review again. On Linux, plain and v1 workers keep their configured grants. Windows requires a reviewed v2 package. Once an owner has received v2 approval in this deployment, the host refuses a legacy downgrade for that owner.
+Use `deny` for a pending review. After denial or revocation, approve from the latest revision to issue a fresh grant. To add an optional grant, check it and choose **Allow selected access**. The local equivalent is `action: "extend"` with just the new entries in `optional` and confirmations for the resulting set. The host retires workers using the replaced approval. The next launch gets the new grants. Revoke and approve again to remove individual grants. Stale decisions are rejected.
+
+Plain and v1 workers retain their configured Linux compatibility path. Windows requires v2 or v3. Once this owner has received a v2 or v3 grant, the host refuses a legacy downgrade.
+
+#### What happens on update
+
+A User or Admin approval covers signed updates under the same publisher key, module ID, platform, account, role and resource scope in this database. Every release gets its own verified package record and activation. The publisher can change what the code does within the approved access.
+
+| Change | Result |
+| --- | --- |
+| Same or fewer operations | Keep only the operations still requested, offered and approved. Drop unused confirmations. |
+| New optional access | Leave it off. The update can run without it. The console flags additional file reads even when the review is collapsed. |
+| v2 to v3 | If state or settings was withheld, review the newly required access. |
+| Optional becomes required | Continue if it was granted. Otherwise hold the update for review. |
+| Extra required access or a move from User to Admin | Keep the installed version selected. Review the new request, locally for Admin. |
+| Different publisher, account, resource or connected route | Review a separate deployment. The new worker cannot borrow a grant from another scope. |
+| Native Root | Approve the exact package and graph and supply a new startup pin. |
+
+The console identifies new access and preselects previously granted options when reviewing an expansion. The local review can include `previous_grants` for comparison. Supply the full list of optional operations you want to keep in your decision. Withdrawing an approval also revokes every release that shares that decision and invalidates outstanding comparisons in the scope. Separately approved releases have independent decisions.
+
+For sandboxed interface workers, formatting, grant order and disconnected provider entries do not change consent. Provider pins, layer order, service connections, host policies and concrete resource bindings still matter. Existing raw graph approvals migrate on the first exact match. Load the existing configuration before editing it when upgrading an older host. For a fixed package with ambiguous historical decisions, the host asks for review instead of guessing which decision was current.
 
 ### Approve a third-party Root plugin
 
 **Root is full machine trust.** Only enable code you would run directly as the service account. Each provider or layer runs in a separate native process. The approved operations limit the plugin's use of the Amaterasu broker. Even an empty list leaves the plugin free to access the operating system with the host's privileges. Built-in modules keep their existing direct path.
 
-Use this route for a fixed, signed v2 interface provider or layer. The [SDK example](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.rs) uses an ordinary PLAY callback for qualification. Sign its entire package, including the [Root manifest](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.manifest.json), as `example.native`. Put the publisher's pinned public key, signature and packaged executable alongside the [graph](https://github.com/Nonary/Streaming-SDK/blob/alpha-development/host/examples/native_provider.json) as `plugin.pem`, `plugin.sig` and `worker`. Keep the deployment files and service arguments under operator control.
+Use this route for a fixed, signed v2 interface provider or layer. The [SDK example](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/examples/native_provider.rs) uses an ordinary PLAY callback for qualification. Sign its entire package, including the [Root manifest](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/examples/native_provider.manifest.json), as `example.native`. Put the publisher's pinned public key, signature and packaged executable alongside the [graph](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/examples/native_provider.json) as `plugin.pem`, `plugin.sig` and `worker`. Keep the deployment files and service arguments under operator control.
 
 1. Select `"execution":"root"` on each intended provider or layer. Omitting it selects the sandbox. A Root declaration alone stays inactive. Do not configure an update feed or worker media channels on a native registration. Standalone workers, consumers, capture observers, protected-store commands and dedicated encoder and processor routes do not accept Root.
 2. Review the exact deployment on the target platform. Use an already privileged account for approval. Linux requires UID 0. Windows x64 requires an elevated administrator or SYSTEM and binds the review to the deployment account SID. The host never elevates itself. Mixed Linux graphs still require a dedicated non-root `worker_account` for isolated workers.
@@ -171,31 +227,103 @@ Revoking through the console or `decide-permissions` closes broker access and re
 
 | Operation | Additional condition |
 | --- | --- |
-| `state` | Private state for the signed identity. Providers and layers also need `access.private_state`. |
-| `settings` | Host settings registration for this worker. |
+| `state` | Private state for the signed identity. Providers and layers using v2 also need `access.private_state`. |
+| `settings` | Register and read this worker's own settings. Use v2 for settings-only access. |
+| `file.read.<name>` | Read one [named data file](#grant-access-to-named-data-files) through the host. |
+| `file.write.<name>` | Replace the contents of one named data file. Read access requires its own grant. |
+| `gpu` | Use the [selected Linux render node](plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) and driver. No frame delivery or capture authority. |
 | `protected` | Must be required on an Admin package. Use `review-protected` and `run-protected` with the separately provisioned protected store. |
-| `network` | Only the UDP and TCP peers in this deployment. |
+| `network.udp.<name>`, `network.tcp.<name>` | Send to and receive from one [named Linux or Windows destination](plugin-interfaces.md#approve-individual-destinations) per operation. |
+| `network` | Compatibility option for a configured list of Linux UDP and TCP peers. |
 | `frame_plan` | Only a User provider or layer assigned to the [frame plan hook](session-hooks.md#offer-a-cosmetic-frame-plan). No raw images. |
 | `audio_plan`, `input_plan`, `gamepad_plan`, `launch_plan` | Independent User grants for the corresponding [session hooks](session-hooks.md#configure-user-processing). The provider and each participating layer need the matching grant. No raw data, device access or process creation. |
 | `process` | Required for a User GPU processor. Separate Linux qualification role scoped to source, shape, account and Intel render node. |
-| `encoder` | Required for signed video. [Linux playback](plugin-interfaces.md#run-a-signed-linux-encoder) needs its own User v2 review for the configured encoder and resources. |
+| `encoder` | Required for signed video. [Linux playback](plugin-interfaces.md#run-a-signed-linux-encoder) needs its own User review for the configured encoder and resources. |
 | `observe` | A capture observer must require this operation. It receives capture metadata only. |
 
 For [interface sessions](plugin-interfaces.md#run-a-general-interface-session), name each outbound service by interface, major version and operation. Review the whole configuration with `"$broker" review-interfaces pairing.sqlite session.json`. This command returns an array. Choose the exact record before preparing a decision. A configured playback encoder registers on host startup. Review it beforehand with `"$broker" review-encoder pairing.sqlite encoder.json`. An observer registers on the first attempted open.
 
-Revocation closes the local in-memory gate as part of the decision. A worker in another process observes the durable revision through a background check every 100 ms with an 80 ms SQLite busy timeout. A failed check retires that activation. The worker owner stops the exact child and closes broker channels. A process-exit claim stays reserved until the reaper confirms exit. The displayed decision describes authorization. It does not certify completed cleanup or undo work already performed. Reapproval cannot revive an older handle.
+Revocation closes the local in-memory gate as part of the decision. A worker in another process checks its original activation every 100 ms. A missing or changed approval, or a database read error other than a lock, closes the gate. During lock contention the reader retries for about half a second. Named file operations and new brokered connections wait for a verified result. Established network sends and receives check their live grants in memory. A persistent lock retires the activation and produces a warning. Check storage health before restarting the worker.
+
+The host enables SQLite write-ahead logging on the ordinary state database when supervising an approved worker, after legacy identity migration. Use a private local filesystem. For a live backup, use SQLite's backup facility so the backup includes committed data in the write-ahead log. Leave the `-wal` and `-shm` files under SQLite's control. If the journal cannot switch modes, the bounded lock retries still apply.
+
+The worker owner stops the exact child and closes broker channels. A process-exit claim stays reserved until the reaper confirms exit. The displayed decision describes authorization. It does not certify completed cleanup or undo work already performed. Reapproval cannot revive an older handle.
 
 Operators can use authenticated `GET /api/plugins/permissions` and `PUT /api/plugins/permissions` with the existing console session and CSRF protection. Bearer tokens cannot administer permissions. Use `EffectiveGrants::from_env()` from the worker SDK for startup discovery. The host checks actual access independently.
+
+### Approve permission combinations
+
+Review the permissions a worker would hold together in **Plugins → Permissions**. Amaterasu asks for separate confirmation when the selected operations include outbound networking and any of the following capabilities. This applies to named destinations and the older `network` operation on reviewed v2 workers.
+
+| Confirmation ID | Other capability |
+| --- | --- |
+| `network-file-read` | Reading any named file |
+| `network-encoder` | Encoder access |
+| `network-process` | Dedicated frame processing |
+| `network-protected` | Protected storage |
+
+A rule is relevant only when the deployment can supply both capabilities. For instance, the standalone protected worker has no network channel. An audio plan receives metadata and proposes gain settings. It receives no audio samples.
+
+For local approval, add `"confirm_combinations":["network-file-read"]` to the decision if you intend to grant both file reading and network delivery. Match exactly the IDs of the applicable `confirm` rules in the review's `combinations`. The saved review lists `confirmed_combinations`. An update can retain a confirmation only when the same approved combination remains effective in the same scope. Revocation, a changed rule or a newly effective pair requires another decision. When an older v2 approval first comes up for review, launch or update, a previously granted sensitive pair returns to pending. Single-sided selections remain usable.
+
+An operator can add `permission_combinations` to the interface graph or the signed encoder configuration. This example prohibits sending to the telemetry endpoint from a worker that can read the profile.
+
+```json
+{
+  "permission_combinations": [{
+    "id": "keep-profile-local",
+    "action": "deny",
+    "left": [{"interface":"vibeshine.worker","major":1,"operation":"file.read.profile"}],
+    "right": [{"interface":"vibeshine.worker","major":1,"operation":"network.tcp.telemetry"}]
+  }]
+}
+```
+
+Each rule matches a selected operation on each side. Use exact interface, major and operation triples, including service calls. A `deny` wins over all confirmations. If both sides are required the deployment is unsupported. Use `confirm` to ask the operator to decide. Supply at most 32 rules with distinct SDK names and at most 128 distinct operations per rule. The four built-in IDs are reserved. A graph with these rules requires v2 packages.
+
+The policy applies to one worker activation. It does not track data passed between separate processes or constrain direct OS access by trusted native code. For session plans, also [limit the provider and its layers to specific clients, seats, applications and local slots](session-hooks.md#limit-a-provider-or-layer-to-selected-sessions).
+
+### Grant access to named data files
+
+Sandboxed workers start without host data files. A v3 plugin can use its private cache without additional access. For file exchange, use an operator-owned [interface session](plugin-interfaces.md#run-a-general-interface-session). Add a top-level `files` list next to `providers` and `consumers`.
+
+```json
+{
+  "files": [
+    {"name":"input","path":"/srv/amaterasu/data/source.json","access":"read"},
+    {"name":"output","path":"/srv/amaterasu/data/result.json","access":"write"}
+  ]
+}
+```
+
+The plugin signs a v3 manifest with a read request for `input` and an optional write request for `output`. The operator can see the name, path and direction in the review.
+
+```json
+{
+  "version":3, "drivers":[],
+  "privileges":{
+    "level":"user",
+    "required":[{"interface":"vibeshine.worker","major":1,"operation":"file.read.input"}],
+    "optional":[{"interface":"vibeshine.worker","major":1,"operation":"file.write.output"}]
+  }
+}
+```
+
+Review the graph and approve the optional write only if the plugin should produce output. Use `read_write` in the host mapping to offer both operations on a single file. Select each permission separately. The [SDK client](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/README.md) calls `state::worker::private()?.read_file("input")` or `write_file("output", bytes)`. It receives no directory access or host paths. File grants on a provider or layer require the scoped handshake. The original caller and each intermediary must also hold the matching permission. A worker-created thread without a live context cannot use that provider's file access.
+
+Use up to 32 pre-existing regular files, at most 1 MiB each, in an operator-controlled directory. Use absolute paths without symlinks or multiple hard links. Reserve each output for untrusted data. Never map service configuration, executable inputs, protected data or the permissions database as writable. File writes update the pinned file in place. They can be partial on I/O failure. Replacing the underlying file changes the reviewed scope when the graph is reopened. See the [signed graph test](../crates/module-state/tests/linux/files.rs).
 
 ## Isolation boundary
 
 The restrictions below apply to sandboxed workers. [Third-party Root plugins](#approve-a-third-party-root-plugin) use a separate full-trust launch path.
 
-On Linux, the broker launches the verified executable in a Bubblewrap mount, PID, network, user and IPC namespace. It supplies the exact verified bytes through a sealed memory file, closes unrelated inherited descriptors, clears the environment, drops capabilities and makes the worker root read-only. The root contains the worker and individual system runtime libraries. The broker owns the database and assigns the namespace before it reads the first IPC request. Every state operation, including preconditions, runs against that identity. The trusted host process and the OS remain part of the security boundary. [Linux launcher](../crates/module-state/src/module/linux.rs) · [Bubblewrap security model](https://github.com/containers/bubblewrap#sandbox-security)
+On Linux, the broker launches the verified executable in a Bubblewrap mount, PID, network, user and IPC namespace. It supplies the exact verified bytes through a sealed memory file, closes unrelated inherited descriptors, clears the environment, drops capabilities and makes the worker root read-only. The root contains the worker and individual system runtime libraries. The broker owns the database and assigns the namespace before it reads the first IPC request. Every state operation, including preconditions, runs against that identity. The trusted host process and the OS remain part of the security boundary. [Linux launcher](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/sandbox/src/linux.rs) · [Bubblewrap security model](https://github.com/containers/bubblewrap#sandbox-security)
 
-The Linux launcher requires user namespaces, Bubblewrap with `--disable-userns` and `--ro-bind-data`, and Python 3 for descriptor setup. Run the standalone state and protected-state worker commands as a non-root service account. The interface launcher also supports a root service that selects an explicit non-root worker account. Signed providers and consumers can receive per-package outbound networking and encoder access. [Worker media configuration](plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) On Windows x64, use a signed v2 executable and omit `worker_account`. Review and launch under the same Windows account. The scope includes its SID. The [launcher](../crates/worker-windows/src/lib.rs) stages the verified image for a fresh AppContainer and passes only selected pipes and a host-built environment. Before resuming the process it verifies the account, container SID, low integrity, zero capabilities, lack of elevation, a single-process job and current approval. Use a headless executable with dependencies available in that environment. Desktop DLLs can fail to load in a service session.
+The Linux launcher requires user namespaces, Bubblewrap with `--disable-userns`, `--ro-bind-data` and `--seccomp`, Python 3 with ctypes and libseccomp.so.2. The process filter blocks child processes and allows worker threads. Named file grants also need `openat2` and the host's `/proc/self/fd`. Run the standalone state and protected-state worker commands as a non-root service account. The interface launcher also supports a root service that selects an explicit non-root worker account. Signed providers and consumers can receive per-package outbound networking and encoder access. [Worker media configuration](plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder)
 
-Windows supports ordinary state, settings, service calls, [session hooks](session-hooks.md) and [assigned display operations](plugin-interfaces.md#lease-an-assigned-display). Worker network, encoder, capture observer and protected-store channels remain Linux-only. Built-in pairing has separate protected storage on both platforms. Sandbox failure keeps that worker unavailable. There is no automatic retry as trusted code.
+On Windows x64, use a signed v2 or v3 executable and omit `worker_account`. Review and launch under the same Windows account. The scope includes its SID. The [launcher](https://github.com/Nonary/Streaming-SDK/blob/plugin-permissions/host/sandbox/windows/src/lib.rs) stages the verified image for a fresh AppContainer and passes only selected pipes and a host-built environment. Before resuming the process it verifies the account, container SID, low integrity, zero capabilities, lack of elevation, a single-process job and current approval. Use a headless executable with dependencies available in that environment. Desktop DLLs can fail to load in a service session.
+
+Windows supports ordinary state, settings, service calls, [named outbound UDP and TCP destinations](plugin-interfaces.md#approve-individual-destinations), [session hooks](session-hooks.md) and [assigned display operations](plugin-interfaces.md#lease-an-assigned-display). The broker keeps the connected sockets and exchanges data only with approved peers. Direct network access remains disabled in AppContainer. Worker encoder, capture observer and protected-store channels remain Linux-only. Built-in pairing has separate protected storage on both platforms. Sandbox failure keeps that worker unavailable. There is no automatic retry as trusted code.
 
 In **Plugins → Permissions**, the backend identifies the launch boundary. The active count covers confirmed workers for the current approval in the serving process. A valid first request or provider handshake confirms an instance. A fresh CLI process sees no live instances from another host. Revocation or observed exit retires the instance. Hardware cleanup may still be finishing.
 

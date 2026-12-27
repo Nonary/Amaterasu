@@ -1,7 +1,28 @@
-//! The host signs this test executable for three sandboxed roles. A separate
-//! host service counts actual layer entries independently of worker reports.
-#[cfg(target_os = "linux")]
-mod linux {
+//! Signed consumer and provider exercises. The host independently witnesses
+//! the received bytes and the effect of grant changes.
+#[cfg(any(target_os = "linux", windows))]
+#[path = "."]
+mod qualification {
+    #[path = "fixtures/combination_grants.rs"]
+    mod combination_grants;
+    #[cfg(target_os = "linux")]
+    #[path = "linux/deferred.rs"]
+    mod deferred;
+    #[cfg(target_os = "linux")]
+    #[path = "linux/delegation.rs"]
+    mod delegation;
+    #[cfg(target_os = "linux")]
+    #[path = "linux/files.rs"]
+    mod files;
+    #[path = "fixtures/network.rs"]
+    mod network;
+    #[path = "fixtures/network_probe.rs"]
+    mod network_probe;
+    #[cfg(target_os = "linux")]
+    #[path = "linux/peer_settings.rs"]
+    mod peer_settings;
+    #[cfg(target_os = "linux")]
+    #[path = "linux/plans.rs"]
     mod plans;
     use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
     use serde_json::json;
@@ -10,27 +31,34 @@ mod linux {
         path::Path,
         time::{Duration, Instant},
     };
+    #[cfg(target_os = "linux")]
+    use vibeshine_module_state::interfaces::WorkerAccess;
     use vibeshine_module_state::{
         Database, Error, PluginSettings, VerifiedModule,
-        interfaces::{Grant, SessionInterfaces, WorkerAccess, WorkerMedia},
+        interfaces::{Grant, SessionInterfaces, WorkerMedia},
         package_worker,
         permissions::{self, Action, Decision, Review, Status},
         signing_message,
     };
+    #[cfg(target_os = "linux")]
     use vibeshine_sdk::{
         Worker,
-        interfaces::{
-            InterfaceError, Method,
-            worker::{Router, layer},
-        },
-        privileges::{EffectiveGrants, Level, Operation, WORKER_INTERFACE, WORKER_MAJOR},
+        interfaces::{InterfaceError, Method, worker::layer},
         state::{StateError, StateStore, worker::private},
     };
+    use vibeshine_sdk::{
+        interfaces::worker::Router,
+        privileges::{EffectiveGrants, Level, Operation, WORKER_INTERFACE, WORKER_MAJOR},
+    };
 
+    #[cfg(target_os = "linux")]
     const READ: Method<(), u32> = Method::new("fixture.counter", 1, 0, "read");
+    #[cfg(target_os = "linux")]
     const WRITE: Method<(), u32> = Method::new("fixture.counter", 1, 0, "write");
+    #[cfg(target_os = "linux")]
     const TAP: Method<(), u32> = Method::new("fixture.witness", 1, 0, "visit");
 
+    #[cfg(target_os = "linux")]
     fn operation(method: Method<(), u32>) -> Operation {
         Operation {
             interface: method.interface.into(),
@@ -39,10 +67,21 @@ mod linux {
         }
     }
 
-    fn serve() -> Result<(), Error> {
-        let grants = EffectiveGrants::from_env()?.ok_or("missing worker grant view")?;
+    #[cfg(target_os = "linux")]
+    fn serve(grants: EffectiveGrants) -> Result<(), Error> {
+        if files::handles(&grants) {
+            return files::serve(&grants);
+        }
+        if deferred::handles(&grants) {
+            return deferred::serve();
+        }
+        if delegation::handles(&grants) {
+            return delegation::serve(&grants);
+        }
+        if peer_settings::handles(&grants) {
+            return peer_settings::serve(&grants);
+        }
         assert_eq!(grants.level(), Level::User);
-        assert!(grants.revision() > 0);
         if grants.allows(WORKER_INTERFACE, WORKER_MAJOR, "audio_plan") {
             return plans::serve(&grants);
         }
@@ -95,19 +134,33 @@ mod linux {
         Ok(())
     }
 
+    fn test_worker_image() -> Result<Vec<u8>, Error> {
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("VIBESHINE_TEST_QUALIFICATION_WORKER") {
+            return VerifiedModule::read_artifact(Path::new(&path));
+        }
+        VerifiedModule::read_artifact(&std::env::current_exe()?)
+    }
+
     fn signed(
         id: &str,
         required: &[Operation],
         optional: &[Operation],
     ) -> Result<VerifiedModule, Error> {
+        signed_at(id, Level::User, required, optional)
+    }
+
+    fn signed_at(
+        id: &str,
+        level: Level,
+        required: &[Operation],
+        optional: &[Operation],
+    ) -> Result<VerifiedModule, Error> {
         let manifest = json!({
             "version": 2, "drivers": [], "reuse": "after_process_exit",
-            "privileges": { "level": "user", "required": required, "optional": optional }
+            "privileges": { "level": level, "required": required, "optional": optional }
         });
-        let artifact = package_worker(
-            VerifiedModule::read_artifact(&std::env::current_exe()?)?,
-            &serde_json::to_vec(&manifest)?,
-        )?;
+        let artifact = package_worker(test_worker_image()?, &serde_json::to_vec(&manifest)?)?;
         let key = SigningKey::from_bytes(&[47; 32]);
         let signature = key.sign(&signing_message(id, &artifact)?);
         VerifiedModule::verify(
@@ -139,6 +192,7 @@ mod linux {
                 scope: r.scope.clone(),
                 revision: r.revision,
                 action,
+                confirm_combinations: vec![],
                 optional: optional.to_vec(),
             },
         )
@@ -148,6 +202,7 @@ mod linux {
         Ok(SessionInterfaces::new(None)?.with_settings(PluginSettings::new(db.clone())))
     }
 
+    #[cfg(target_os = "linux")]
     fn stack(
         db: &Database,
         provider: &VerifiedModule,
@@ -184,6 +239,19 @@ mod linux {
 
     fn exercise(path: &Path) -> Result<(), Error> {
         let db = Database::open(path)?;
+        combination_grants::exercise(&db, path)?;
+        network::exercise(&db)?;
+        #[cfg(target_os = "linux")]
+        exercise_layers(db, path)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn exercise_layers(db: Database, path: &Path) -> Result<(), Error> {
+        files::exercise(&db, path)?;
+        deferred::exercise(&db, path)?;
+        delegation::exercise(&db)?;
+        peer_settings::exercise(&db)?;
         plans::exercise(&db)?;
         let provider = signed("perm.provider", &[], &[])?;
         let layer = signed("perm.layer", &[operation(TAP)], &[])?;
@@ -320,21 +388,38 @@ mod linux {
     }
 
     pub fn run() -> Result<(), Error> {
-        let mut args = std::env::args_os();
-        if args.next().as_deref() == Some("/worker".as_ref()) {
-            return serve();
+        if let Some(grants) = EffectiveGrants::from_env()? {
+            assert!(grants.revision() > 0);
+            if network_probe::handles(&grants) {
+                return network_probe::serve(&grants);
+            }
+            #[cfg(target_os = "linux")]
+            return serve(grants);
+            #[cfg(windows)]
+            return Err("unexpected worker grants".into());
         }
-        if args.next().as_deref() == Some("--revoke-provider".as_ref()) {
-            let db = Database::open(Path::new(&args.next().unwrap()))?;
+        #[cfg(target_os = "linux")]
+        if std::env::args_os().nth(1).as_deref() == Some("--revoke-provider".as_ref()) {
+            let db = Database::open(Path::new(&std::env::args_os().nth(2).unwrap()))?;
             decide(&db, &review(&db, ":perm.provider")?, Action::Revoke, &[])?;
             return Ok(());
         }
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)?;
-        let path = std::env::temp_dir().join(data_encoding::HEXLOWER.encode(&nonce));
-        let result = exercise(&path);
-        std::fs::remove_file(path)?;
+        // Keep the database and its WAL sidecars in one fixture-owned directory.
+        let dir = std::env::temp_dir().join(data_encoding::HEXLOWER.encode(&nonce));
+        std::fs::create_dir(&dir)?;
+        let result = exercise(&dir.join("permissions.sqlite"));
+        // A retiring worker's policy reader can briefly retain its database handle.
+        let end = Instant::now() + Duration::from_secs(2);
+        while let Err(error) = std::fs::remove_dir_all(&dir) {
+            if !cfg!(windows) || Instant::now() >= end {
+                return result.and(Err(error.into()));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         result?;
+        #[cfg(target_os = "linux")]
         println!(
             "Signed worker approval, operation grants, live revocation and replacement passed."
         );
@@ -342,10 +427,10 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn main() -> Result<(), vibeshine_module_state::Error> {
-    linux::run()
+    qualification::run()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn main() {}

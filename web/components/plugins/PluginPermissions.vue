@@ -35,11 +35,11 @@ async function refresh() {
   }
 }
 
-async function save(review: Review, action: Action, optional: Operation[]) {
+async function save(review: Review, action: Action, optional: Operation[], confirmed: string[]) {
   if (busy.value || warning.value) return;
   busy.value = true;
   try {
-    const saved = await decide(review, action, optional, lifetime.signal);
+    const saved = await decide(review, action, optional, confirmed, lifetime.signal);
     reviews.value = reviews.value.map((r) => r === review ? saved : r);
     // Only the list response includes a fresh view of local worker processes.
     reload = true;

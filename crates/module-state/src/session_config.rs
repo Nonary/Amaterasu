@@ -1,16 +1,20 @@
 //! Operator-supplied configuration for one session of signed workers.
+mod graph;
+use crate::interfaces::SessionScope;
 use crate::permissions::{Deployment, Review, RootTrust};
 use crate::{
     ConfiguredPackage as Package, Database, Error, PluginSettings, VerifiedModule, WorkerLaunch,
     interfaces::{
-        Grant, HookConfig, ProcessingScope, SessionInterfaces, TopicConfig, WorkerAccess,
-        WorkerAccount, WorkerMedia, display,
+        DeferredDelegation, Delegation, Grant, HookConfig, ProcessingScope, SessionInterfaces,
+        TopicConfig, WorkerAccess, WorkerAccount, WorkerMedia, display,
     },
 };
+pub(crate) use graph::Scope as GraphScope;
 use serde::Deserialize;
 use std::path::Path;
 use vibeshine_sdk::logging::Logger;
 use vibeshine_sdk::privileges::{Level, Operation};
+use vibeshine_sdk_sandbox::files::{FileGrant, FileSet};
 
 /// This selector belongs to the operator's deployment. A package declaration
 /// alone cannot switch launchers, including on update or fallback.
@@ -41,6 +45,8 @@ impl Execution {
         if self == Self::Root
             && (package.updates.is_some()
                 || media.encoder.is_some()
+                || media.gpu.is_some()
+                || !media.peers.is_empty()
                 || !media.udp_peers.is_empty()
                 || !media.tcp_peers.is_empty())
         {
@@ -52,9 +58,15 @@ impl Execution {
     }
 }
 
+fn session_scope<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SessionScope>, D::Error> {
+    SessionScope::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registration {
+    #[serde(default, deserialize_with = "session_scope")]
+    session_scope: Option<SessionScope>,
     #[serde(default)]
     execution: Execution,
     #[serde(default)]
@@ -70,6 +82,8 @@ struct Registration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layer {
+    #[serde(default, deserialize_with = "session_scope")]
+    session_scope: Option<SessionScope>,
     #[serde(default)]
     execution: Execution,
     #[serde(default)]
@@ -91,9 +105,17 @@ struct Consumer {
 #[serde(deny_unknown_fields)]
 struct Session {
     #[serde(default)]
+    permission_combinations: Vec<vibeshine_sdk_security::Combination>,
+    #[serde(default)]
     admin_operations: Vec<Operation>,
+    #[serde(default)]
+    delegations: Vec<Delegation>,
+    #[serde(default)]
+    deferred_delegations: Vec<DeferredDelegation>,
+    #[serde(default)]
+    files: Vec<FileGrant>,
     #[serde(skip)]
-    binding: String,
+    binding: Binding,
     worker_account: Option<WorkerAccount>,
     display: Option<display::Target>,
     #[serde(default)]
@@ -105,6 +127,15 @@ struct Session {
     topics: Vec<TopicConfig>,
     #[serde(default)]
     consumers: Vec<Consumer>,
+}
+
+// Each alias identifies the very same pinned file throughout a call chain.
+// Sharing the table never shares approval. Each worker has its own decision.
+#[derive(Clone, Default)]
+struct Binding {
+    graph: graph::Graph,
+    combinations: Vec<vibeshine_sdk_security::Combination>,
+    files: FileSet,
 }
 
 impl Session {
@@ -190,19 +221,56 @@ fn register(
 }
 
 fn read(config: &Path) -> Result<Session, Error> {
+    let mut session = parse(config)?;
+    session.binding.files = FileSet::open(&session.files).inspect_err(|_| {
+        let _ = crate::diagnostic_logger("interface host").log_warning(
+            "Could not prepare the configured plugin files",
+            "A named data file is missing, unsafe, oversized or inaccessible",
+            "The host will leave this interface configuration inactive. Check its file bindings.",
+        );
+    })?;
+    Ok(session)
+}
+
+fn parse(config: &Path) -> Result<Session, Error> {
     let data = crate::read_regular_file(config, 1024 * 1024)?;
-    use sha2::{Digest, Sha256};
     let mut session: Session = serde_json::from_slice(&data)?;
+    crate::permissions::combinations::validate(&session.permission_combinations)?;
+    session.binding.combinations = std::mem::take(&mut session.permission_combinations);
     if let Some(display) = &session.display {
         display.validate()?;
     }
+    let mut peers = crate::interfaces::PeerBindings::default();
     for provider in &session.providers {
+        peers.bind(&provider.media)?;
+        if let Some(scope) = &provider.session_scope {
+            HookConfig::validate_scope(
+                scope,
+                &session.hooks,
+                &provider.interface,
+                provider.major,
+                None,
+            )?;
+        }
         provider
             .execution
             .validate(&provider.package, &provider.media)?;
         for layer in &provider.layers {
+            peers.bind(&layer.media)?;
+            if let Some(scope) = &layer.session_scope {
+                HookConfig::validate_scope(
+                    scope,
+                    &session.hooks,
+                    &provider.interface,
+                    provider.major,
+                    Some(&layer.operations),
+                )?;
+            }
             layer.execution.validate(&layer.package, &layer.media)?;
         }
+    }
+    for consumer in &session.consumers {
+        peers.bind(&consumer.media)?;
     }
     for op in &session.admin_operations {
         vibeshine_sdk::interfaces::Requirement::new(&op.interface, op.major, 0)
@@ -211,9 +279,13 @@ fn read(config: &Path) -> Result<Session, Error> {
             return Err("reserved worker capability in service policy".into());
         }
     }
-    // Bind reviewed access to this exact operator graph, including provider
-    // pins, routing, layers, listeners and host-specified privilege floors.
-    session.binding = data_encoding::HEXLOWER.encode(&Sha256::digest(&data));
+    for rule in &session.delegations {
+        rule.validate(&session.admin_operations)?;
+    }
+    for grant in &session.deferred_delegations {
+        grant.validate(&session.admin_operations)?;
+    }
+    session.binding.graph = graph::Graph::build(&session, &data)?;
     Ok(session)
 }
 
@@ -222,10 +294,20 @@ fn read(config: &Path) -> Result<Session, Error> {
 fn bind(
     module: &mut VerifiedModule,
     grants: &mut Vec<Grant>,
-    binding: &str,
+    binding: &Binding,
     elevated: &[Operation],
 ) {
-    module.graph = Some(binding.into());
+    let root = module
+        .privilege_request()
+        .is_some_and(|r| r.level == Level::Root);
+    module.graph = Some(binding.graph.scope(module.owner(), root));
+    module.combinations.clone_from(&binding.combinations);
+    if module
+        .privilege_request()
+        .is_some_and(|r| r.level != Level::Root)
+    {
+        module.files = binding.files.clone();
+    }
     module.admin_operations = elevated.to_vec();
     if module.privilege_request().is_none() {
         grants.retain(|g| {
@@ -249,7 +331,8 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                        mut grants: Vec<Grant>,
                        media: WorkerMedia,
                        state: bool,
-                       plans: Vec<&'static str>|
+                       plans: Vec<&'static str>,
+                       session_scope: Option<SessionScope>|
      -> Result<(), Error> {
         let mut module = package
             .verify(directory)?
@@ -261,6 +344,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             &session.admin_operations,
         );
         execution.bind(&mut module, &RootTrust::default())?;
+        module.set_session_scope(session_scope)?;
         if let Some(review) = Deployment::new(role, account)
             .services(&grants)
             .display(session.display.as_ref())
@@ -285,6 +369,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             provider.media,
             provider.access.private_state,
             HookConfig::plan_channels(&session.hooks, &id, major, None),
+            provider.session_scope,
         )?;
         for layer in provider.layers {
             inspect(
@@ -295,6 +380,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
                 layer.media,
                 layer.access.private_state,
                 HookConfig::plan_channels(&session.hooks, &id, major, Some(&layer.operations)),
+                layer.session_scope,
             )?;
         }
     }
@@ -307,6 +393,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
             consumer.media,
             true,
             vec![],
+            None,
         )?;
     }
     Ok(reviews)
@@ -314,7 +401,7 @@ pub fn review(db: &Database, config: &Path) -> Result<Vec<Review>, Error> {
 
 /// Discover the same packages as the live host without launching workers.
 pub fn packages(config: &Path) -> Result<Vec<Package>, Error> {
-    let session = read(config)?;
+    let session = parse(config)?;
     Ok(session
         .providers
         .into_iter()
@@ -369,6 +456,13 @@ fn compose(
     let db = settings.database().clone();
     let mut interfaces = interfaces.with_settings(settings);
     interfaces.set_processing_scope(session.processing)?;
+    interfaces.set_admin_operations(&session.admin_operations)?;
+    for rule in session.delegations {
+        interfaces.delegate_service(rule)?;
+    }
+    for grant in session.deferred_delegations {
+        interfaces.delegate_deferred(grant)?;
+    }
     let logger = crate::diagnostic_logger("interface host");
     if let Some(target) = session.display {
         interfaces.register_display(target)?;
@@ -389,6 +483,7 @@ fn compose(
         )?;
         if let Some(module) = &mut module {
             provider.execution.bind(module, trust)?;
+            module.set_session_scope(provider.session_scope)?;
             bind(
                 module,
                 &mut provider.access.grants,
@@ -407,6 +502,7 @@ fn compose(
             )?;
             if let Some(module) = &mut module {
                 layer.execution.bind(module, trust)?;
+                module.set_session_scope(layer.session_scope.take())?;
                 bind(
                     module,
                     &mut layer.access.grants,

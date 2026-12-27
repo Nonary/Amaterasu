@@ -18,6 +18,8 @@ struct Registration {
     package: ConfiguredPackage,
     worker_account: Option<WorkerAccount>,
     #[serde(default)]
+    permission_combinations: Vec<vibeshine_sdk_security::Combination>,
+    #[serde(default)]
     media: WorkerMedia,
 }
 
@@ -37,6 +39,8 @@ fn read(path: &Path) -> Result<Registration, Error> {
         .inspect_err(|_| failed("The approved encoder configuration could not be read"))?;
     let config: Registration = serde_json::from_slice(&contents)
         .inspect_err(|_| failed("The approved encoder configuration is invalid"))?;
+    crate::permissions::combinations::validate(&config.permission_combinations)
+        .inspect_err(|_| failed("The configured permission combination rules are invalid"))?;
     validate_id(&config.package.id)
         .inspect_err(|_| failed("The configured encoder ID is invalid"))?;
     if matches!(
@@ -65,7 +69,7 @@ impl SignedEncoderProvider {
     ) -> Result<(String, Self), Error> {
         let config = read(config_file)?;
         let directory = config_file.parent().unwrap_or_else(|| Path::new("."));
-        let module = config
+        let mut module = config
             .package
             .verify(directory)
             .inspect_err(|_| {
@@ -73,6 +77,7 @@ impl SignedEncoderProvider {
             })?
             .with_configured_drivers(config.package.drivers)
             .inspect_err(|_| failed("The signed package has conflicting driver declarations"))?;
+        module.combinations = config.permission_combinations;
         let provider = match host {
             Some(host) => Self::with_network(module, config.worker_account, config.media, host),
             None => Self::new(module, config.worker_account, config.media),
@@ -134,10 +139,10 @@ impl SignedEncoderProvider {
 
 #[cfg(test)]
 #[test]
-fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result<(), Error> {
+fn managed_playback_reuses_user_grants_and_rejects_downgrades() -> Result<(), Error> {
     use crate::{
         Database, VerifiedModule, package_worker,
-        permissions::{Action, Decision, Status, approve_update, decide, list},
+        permissions::{Action, Decision, Status, check_selection, decide, list},
         signing_message,
     };
     use ed25519_dalek::{Signer, SigningKey, pkcs8::EncodePublicKey};
@@ -171,7 +176,8 @@ fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result
             )?
         };
         let signature = key.sign(&signing_message(id, &image)?).to_bytes();
-        Ok(VerifiedModule::verify(id, &public, image, &signature)?.track_updates())
+        Ok(VerifiedModule::verify(id, &public, image, &signature)?
+            .track_updates(crate::module::UpdateMode::ConfiguredOriginal))
     };
     let original = SignedEncoderProvider::new(
         module(1, "user")?,
@@ -181,6 +187,10 @@ fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result
     .with_settings(PluginSettings::new(db.clone()))
     .for_playback()?;
     let pending = original.review()?;
+    let original_digest = pending.artifact.clone();
+    let approve_update = |db: &Database, candidate: &VerifiedModule| {
+        check_selection(db, candidate, Some(&original_digest), true)
+    };
     assert_eq!(pending.status, Status::Pending);
     assert!(approve_update(&db, &module(2, "legacy")?).is_err());
     let approve = |r: Review| {
@@ -192,6 +202,7 @@ fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result
                 scope: r.scope,
                 revision: r.revision,
                 action: Action::Approve,
+                confirm_combinations: vec![],
                 optional: vec![],
             },
         )
@@ -200,7 +211,7 @@ fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result
     let admin = module(3, "admin")?;
     assert!(approve_update(&db, &admin).is_err());
     let updated = module(4, "user")?;
-    assert!(approve_update(&db, &updated).is_err());
+    approve_update(&db, &updated)?;
     let review = |m: &VerifiedModule| -> Result<Review, Error> {
         list(&db)?
             .into_iter()
@@ -208,7 +219,8 @@ fn managed_playback_requires_a_new_user_grant_and_rejects_downgrades() -> Result
             .ok_or_else(|| "missing update review".into())
     };
     assert_eq!(review(&admin)?.status, Status::Unsupported);
-    assert_eq!(review(&updated)?.status, Status::Pending);
-    approve(review(&updated)?)?;
+    let renewed = review(&updated)?;
+    assert_eq!(renewed.status, Status::Approved);
+    assert_eq!(renewed.approved, renewed.request.required);
     approve_update(&db, &updated)
 }

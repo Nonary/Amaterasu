@@ -2,17 +2,21 @@
 //! Only verified packages and host-selected deployment resources can create
 //! reviews. Operator decisions can select existing rows, never supply grants.
 use crate::{Database, Error, VerifiedModule};
+use combinations::DeploymentPolicy;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use vibeshine_sdk::{
     privileges::{Level, Operation, Request},
     state::StateError,
 };
+use vibeshine_sdk_security::{Combination, CombinationAction};
 
 #[cfg(any(target_os = "linux", windows))]
 mod activation;
+pub(crate) mod combinations;
 #[cfg(any(target_os = "linux", windows))]
 mod native;
+mod renewal;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use activation::{Activation, ActivationGate, Deployment, check_launch};
 #[cfg(any(target_os = "linux", windows))]
@@ -28,7 +32,16 @@ CREATE TABLE IF NOT EXISTS worker_permissions (
     artifact TEXT NOT NULL, review TEXT NOT NULL,
     generation TEXT UNIQUE, governed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (owner, platform, scope, artifact)
-) WITHOUT ROWID;";
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS worker_scope_alias (
+    owner TEXT NOT NULL, platform TEXT NOT NULL, scope TEXT NOT NULL, original TEXT NOT NULL,
+    PRIMARY KEY (owner, platform, scope)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS worker_consent (
+    sequence INTEGER PRIMARY KEY, owner TEXT NOT NULL, platform TEXT NOT NULL,
+    scope TEXT NOT NULL, artifact TEXT NOT NULL, family TEXT NOT NULL,
+    UNIQUE (owner, platform, scope, artifact)
+);";
 
 fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
@@ -61,9 +74,22 @@ pub struct Review {
     pub platform: String,
     pub scope: String,
     pub request: Request,
+    /// Signed v3 packages have private data and settings by construction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_defaults: bool,
+    /// Host-supplied names and targets for human review, never worker input.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub files: std::collections::BTreeMap<String, std::path::PathBuf>,
     /// Signed operations that this particular deployment can provide.
     pub available: Vec<Operation>,
     pub approved: Vec<Operation>,
+    /// Informational snapshot for a pending update, never an authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_grants: Option<Vec<Operation>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub combinations: Vec<Combination>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmed_combinations: Vec<String>,
     pub status: Status,
     pub revision: u64,
 }
@@ -72,6 +98,8 @@ pub struct Review {
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Approve,
+    /// Add selected optional operations to an already approved sandbox.
+    Extend,
     Deny,
     Revoke,
 }
@@ -86,9 +114,18 @@ pub struct Decision {
     pub action: Action,
     #[serde(default)]
     pub optional: Vec<Operation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirm_combinations: Vec<String>,
 }
 
 type Record = (Review, Option<String>);
+
+/// Package-level eligibility only. A deployment can still withhold access.
+pub(crate) fn private_launch(request: &Request, private_defaults: bool) -> bool {
+    private_defaults
+        && request.level == Level::User
+        && request.required.iter().all(Operation::is_private_storage)
+}
 
 fn lookup(
     tx: &Transaction<'_>,
@@ -137,6 +174,7 @@ pub fn list(db: &Database) -> Result<Vec<Review>, Error> {
             .map(|data| {
                 let (json, _generation)=data?;
                 let mut review: Review=serde_json::from_str(&json)?;
+                combinations::project_legacy(&mut review)?;
                 #[cfg(any(target_os="linux",windows))]
                 {
                     review.isolation=activation::observed(&review, _generation.as_deref());
@@ -186,40 +224,74 @@ impl<'a> RequiredChannel<'a> {
     }
 }
 
-/// Managed updates and launch both use the digest of the entire verified
-/// package. The signed request alone can never authorize a new binary.
-fn register(
+/// The embedding host classifies its own operations. The SDK applies the
+/// same rules during review, activation and live dispatch.
+fn policy(
+    offered: &[Operation],
+    elevated: &[Operation],
+) -> Result<vibeshine_sdk_security::Policy, Error> {
+    use vibeshine_sdk_security::{Access, Policy, WORKER_INTERFACE};
+    let mut policy = Policy::default();
+    for op in offered {
+        let access =
+            if elevated.contains(op) || op.interface == vibeshine_sdk::interfaces::display::ID {
+                Access::Admin
+            } else if op.interface == WORKER_INTERFACE {
+                match op.operation.as_str() {
+                    "protected" => Access::Admin,
+                    "process" | "audio_plan" | "frame_plan" | "input_plan" | "gamepad_plan"
+                    | "launch_plan" => Access::UserOnly,
+                    "settings" | "state" | "observe" | "network" | "encoder" | "gpu" => {
+                        Access::Ordinary
+                    }
+                    name if vibeshine_sdk::privileges::FileAction::parse(name).is_some()
+                        || vibeshine_sdk::privileges::NetworkTransport::parse(name).is_some() =>
+                    {
+                        Access::Ordinary
+                    }
+                    _ => return Err("unclassified worker channel".into()),
+                }
+            } else {
+                Access::Ordinary
+            };
+        policy.register(op.clone(), access)?;
+    }
+    Ok(policy)
+}
+
+/// Derive a candidate from verified bytes and host policy. Download-only
+/// checks and partially approved multi-role installs must not issue grants.
+fn candidate(
     tx: &Transaction<'_>,
     module: &VerifiedModule,
     scope: &str,
-    offered: &[Operation],
-    elevated: &[Operation],
+    deployment: &DeploymentPolicy,
     required_channel: Option<RequiredChannel<'_>>,
-) -> Result<Record, Error> {
+) -> Result<(Record, bool), Error> {
     let request = module.privilege_request().ok_or(StateError::InvalidValue)?;
-    let mut available: Vec<_> = request
-        .required
-        .iter()
-        .chain(&request.optional)
-        .filter(|op| {
-            offered.contains(op)
-                && (request.level == Level::Admin
-                    || module.native_registration()
-                    || (!elevated.contains(op)
-                        && op.interface != vibeshine_sdk::interfaces::display::ID))
-        })
-        .cloned()
-        .collect();
-    available.sort_unstable();
+    let available = deployment.available(request, module.private_defaults)?;
+    let combinations = combinations::applicable(&available, &deployment.combinations)?;
     if let Some((review, token)) = lookup(tx, module.owner(), module.artifact_digest(), scope)? {
-        if &review.request != request || review.available != available {
+        if &review.request != request
+            || review.available != available
+            || review.private_defaults != module.private_defaults
+        {
             return Err(StateError::InvalidValue.into());
         }
-        return Ok((review, token));
-    }
-    let count: usize = tx.query_row("SELECT count(*) FROM worker_permissions", [], |r| r.get(0))?;
-    if count >= 1024 {
-        return Err(StateError::LimitExceeded.into());
+        if review.combinations != combinations {
+            return Ok((
+                combinations::upgrade(tx, review, token, combinations)?,
+                false,
+            ));
+        }
+        if review.status == Status::Approved {
+            Combination::check(
+                &combinations,
+                &review.approved,
+                &review.confirmed_combinations,
+            )?;
+        }
+        return Ok(((review, token), false));
     }
     let review = Review {
         isolation: None,
@@ -228,20 +300,73 @@ fn register(
         platform: platform(),
         scope: scope.into(),
         request: request.clone(),
+        private_defaults: module.private_defaults,
+        files: available
+            .iter()
+            .filter(|op| op.interface == vibeshine_sdk::privileges::WORKER_INTERFACE)
+            .filter_map(|op| vibeshine_sdk::privileges::FileAction::parse(&op.operation))
+            .filter_map(|(_, name)| {
+                deployment
+                    .files
+                    .get(name)
+                    .map(|path| (name.to_owned(), path.clone()))
+            })
+            .collect(),
         available,
         approved: Vec::new(),
+        previous_grants: None,
+        confirmed_combinations: Vec::new(),
         status: if (request.level == Level::Root && !module.native_registration())
+            || (deployment.scoped_user && request.level != Level::User)
+            || combinations.iter().any(|rule| {
+                rule.action == CombinationAction::Deny && rule.matches(&request.required)
+            })
             || required_channel.is_some_and(|channel| !channel.accepts(request))
         {
             Status::Unsupported
         } else {
             Status::Pending
         },
+        combinations,
         revision: 1,
     };
+    Ok(((review, None), true))
+}
+
+fn insert_review(tx: &Transaction<'_>, review: &Review) -> Result<(), Error> {
+    let count: usize = tx.query_row("SELECT count(*) FROM worker_permissions", [], |r| r.get(0))?;
+    if count >= 1024 {
+        return Err(StateError::LimitExceeded.into());
+    }
     tx.execute("INSERT INTO worker_permissions(owner,platform,scope,artifact,review) VALUES(?1,?2,?3,?4,?5)",
-        params![review.owner, review.platform, review.scope, review.artifact, serde_json::to_string(&review)?])?;
-    Ok((review, None))
+        params![review.owner, review.platform, review.scope, review.artifact, serde_json::to_string(review)?])?;
+    Ok(())
+}
+
+fn register(
+    tx: &Transaction<'_>,
+    module: &VerifiedModule,
+    scope: &str,
+    deployment: &DeploymentPolicy,
+    required_channel: Option<RequiredChannel<'_>>,
+) -> Result<Record, Error> {
+    let (record, new) = candidate(tx, module, scope, deployment, required_channel)?;
+    // Managed installs already evaluated inheritance under the release lock.
+    // A fallback must have an independent decision for its exact bytes.
+    #[cfg(any(target_os = "linux", windows))]
+    if module.updates == crate::module::UpdateMode::RequireExact
+        || (module.tracks_updates() && !new)
+    {
+        if new {
+            insert_review(tx, &record.0)?;
+        }
+        return Ok(record);
+    }
+    let source = renewal::Source::Current;
+    match renewal::evaluate(tx, record, new, deployment, source)? {
+        renewal::Outcome::Recorded(result) => Ok(result),
+        renewal::Outcome::Renew(plan) => plan.issue(tx),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,21 +388,25 @@ pub fn decide_local(db: &Database, decision: Decision) -> Result<Review, Error> 
 }
 
 fn apply(db: &Database, decision: Decision, origin: Origin) -> Result<Record, Error> {
-    let (review, old, generation) = write(db, |tx| {
+    let (review, withdrawn, generation) = write(db, |tx| {
         let (mut review, old) = lookup(tx, &decision.owner, &decision.artifact, &decision.scope)?
             .ok_or(StateError::Conflict)?;
+        combinations::project_legacy(&mut review)?;
         if review.revision != decision.revision {
             return Err(StateError::Conflict.into());
         }
         if review.status == Status::Unsupported
-            || (decision.action != Action::Approve && !decision.optional.is_empty())
+            || (!matches!(decision.action, Action::Approve | Action::Extend)
+                && (!decision.optional.is_empty() || !decision.confirm_combinations.is_empty()))
         {
             return Err(StateError::InvalidValue.into());
         }
         let request = &review.request;
         match decision.action {
-            Action::Approve => {
-                if review.status == Status::Approved
+            Action::Approve | Action::Extend => {
+                let extend = decision.action == Action::Extend;
+                if extend != (review.status == Status::Approved)
+                    || (extend && (request.level == Level::Root || decision.optional.is_empty()))
                     || (request.level == Level::Root) != (origin == Origin::Native)
                     || (request.level == Level::Admin && origin == Origin::Console)
                     || !request
@@ -287,7 +416,11 @@ fn apply(db: &Database, decision: Decision, origin: Origin) -> Result<Record, Er
                 {
                     return Err(StateError::InvalidValue.into());
                 }
-                let mut grants = request.required.clone();
+                let mut grants = if extend {
+                    review.approved.clone()
+                } else {
+                    request.required.clone()
+                };
                 for op in decision.optional {
                     if !request.optional.contains(&op)
                         || !review.available.contains(&op)
@@ -298,49 +431,36 @@ fn apply(db: &Database, decision: Decision, origin: Origin) -> Result<Record, Er
                     grants.push(op);
                 }
                 grants.sort_unstable();
+                Combination::check(
+                    &review.combinations,
+                    &grants,
+                    &decision.confirm_combinations,
+                )
+                .map_err(|_| StateError::InvalidValue)?;
+                review.confirmed_combinations = decision.confirm_combinations;
                 review.approved = grants;
                 review.status = Status::Approved;
             }
             Action::Revoke if review.status == Status::Approved => {
                 review.approved.clear();
+                review.confirmed_combinations.clear();
                 review.status = Status::Revoked;
             }
             Action::Deny if review.status == Status::Pending => review.status = Status::Denied,
             _ => return Err(StateError::Conflict.into()),
         }
-        review.revision = review
-            .revision
-            .checked_add(1)
-            .ok_or(StateError::LimitExceeded)?;
-        // Each approval has a fresh instance identity. A later reapproval
-        // cannot make an old worker valid, even across separate host processes.
-        let approved = review.status == Status::Approved;
-        tx.execute(
-            "UPDATE worker_permissions SET review=?1,
-            generation=CASE WHEN ?2 THEN hex(randomblob(16)) ELSE NULL END,
-            governed=governed OR ?2 WHERE owner=?3 AND platform=?4 AND scope=?5 AND artifact=?6",
-            params![
-                serde_json::to_string(&review)?,
-                approved,
-                review.owner,
-                review.platform,
-                review.scope,
-                review.artifact
-            ],
-        )?;
-        // Fetch the exact generation written by this transaction. Do not
-        // reread a later approval after dropping the database lock.
-        let generation = if approved && origin == Origin::Native {
-            tx.query_row(
-                "SELECT generation FROM worker_permissions WHERE owner=?1 AND platform=?2 AND scope=?3 AND artifact=?4",
-                params![review.owner, platform(), review.scope, review.artifact], |row| row.get(0),
-            )?
-        } else {
-            None
-        };
-        Ok((review, old, generation))
+        review.previous_grants = None;
+        let mut withdrawn = Vec::new();
+        if let Some(generation) = old {
+            if decision.action == Action::Revoke {
+                renewal::withdraw_related(tx, &review, &generation, &mut withdrawn)?;
+            }
+            withdrawn.push(generation);
+        }
+        let generation = renewal::save(tx, &mut review, None)?;
+        Ok((review, withdrawn, generation))
     })?;
-    if let Some(_generation) = old {
+    for _generation in withdrawn {
         #[cfg(any(target_os = "linux", windows))]
         activation::invalidate(&_generation);
     }
@@ -359,7 +479,13 @@ fn legacy_allowed(tx: &Transaction<'_>, owner: &str) -> Result<bool, Error> {
 
 /// Hold the update pointer until the exact candidate has approval in all
 /// registered deployments. The existing package stays selectable while pending.
-pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(), Error> {
+pub(crate) fn check_selection(
+    db: &Database,
+    module: &VerifiedModule,
+    installed: Option<&str>,
+    install: bool,
+) -> Result<(), Error> {
+    let source = renewal::Source::Installed(installed);
     let ready = write(db, |tx| {
         if module
             .privilege_request()
@@ -368,37 +494,42 @@ pub(crate) fn approve_update(db: &Database, module: &VerifiedModule) -> Result<(
             // A release pointer is never a trusted native installation.
             return Ok(false);
         }
-        if module.privilege_request().is_none() {
-            // A registered live role always requires a v2 declaration, even
-            // when the initial request is still pending.
-            let restricted: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worker_deployments WHERE owner=?1 AND platform=?2 AND required_channel LIKE ?3)",
-                params![module.owner(), platform(), format!("{}%", RequiredChannel::USER_PREFIX)],
-                |row| row.get(0),
-            )?;
-            return Ok(!restricted && legacy_allowed(tx, module.owner())?);
-        }
+        let legacy = module.privilege_request().is_none();
         let mut scopes = tx.prepare(
             "SELECT scope, available, required_channel FROM worker_deployments WHERE owner=?1 AND platform=?2",
         )?;
         let mut rows = scopes.query(params![module.owner(), platform()])?;
         let mut found = false;
         let mut ready = true;
+        let mut renewals = Vec::new();
         while let Some(row) = rows.next()? {
             found = true;
-            let (offered, elevated): (Vec<Operation>, Vec<Operation>) =
-                serde_json::from_str(&row.get::<_, String>(1)?)?;
-            let (review, _) = register(
-                tx,
-                module,
-                &row.get::<_, String>(0)?,
-                &offered,
-                &elevated,
-                row.get::<_, Option<String>>(2)?
-                    .as_deref()
-                    .map(RequiredChannel::decode),
-            )?;
-            ready &= review.status == Status::Approved;
+            let deployment: DeploymentPolicy = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            let required = row.get::<_, Option<String>>(2)?;
+            let channel = required.as_deref().map(RequiredChannel::decode);
+            if legacy {
+                // A scoped role requires review even while the first decision is pending.
+                if deployment.requires_v2() || channel.is_some_and(|c| c.user_only) {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let (record, new) =
+                candidate(tx, module, &row.get::<_, String>(0)?, &deployment, channel)?;
+            match renewal::evaluate(tx, record, new, &deployment, source)? {
+                renewal::Outcome::Renew(plan) => renewals.push(plan),
+                renewal::Outcome::Recorded((review, _)) => {
+                    ready &= review.status == Status::Approved
+                }
+            }
+        }
+        if legacy {
+            return legacy_allowed(tx, module.owner());
+        }
+        if ready && install {
+            for plan in renewals {
+                plan.issue(tx)?;
+            }
         }
         Ok(found && ready)
     })?;

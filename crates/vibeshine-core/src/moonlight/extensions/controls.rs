@@ -129,7 +129,11 @@ mod tests {
         struct Native;
         impl StreamHooks for Native {}
         let mut extensions = Extensions::default();
-        Arc::make_mut(&mut extensions.native).push(Arc::new(Native));
+        Arc::make_mut(&mut extensions.native).push(super::super::StreamRegistration::trusted(
+            Arc::new(Native),
+            "builtin:controls.test",
+            &[super::super::Callback::Input],
+        ));
         let (mut bindings, _watch) = bind(&extensions, None);
         let bound = Arc::get_mut(bindings.bound.as_mut().unwrap()).unwrap();
         let (mouse, pointer_live) = Leased::for_test(mouse);

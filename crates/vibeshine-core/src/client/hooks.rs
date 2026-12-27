@@ -6,6 +6,8 @@ use std::{cell::RefCell, collections::BTreeSet};
 use vibeshine::stream_layers::ServiceLayer;
 use vibeshine_network_reporting::ReasonCode;
 use vibeshine_sdk::client::hooks::{Advice, Event, Listener, Outcome, Requirement, Stage};
+use vibeshine_sdk::interfaces::extensions::{HOOKS, MAJOR};
+use vibeshine_sdk_security::{Mediator, Operation};
 
 #[derive(Default)]
 pub(crate) struct Listeners {
@@ -17,8 +19,8 @@ pub(crate) struct Listeners {
 }
 
 struct Native {
-    stages: Vec<Stage>,
-    layer: ServiceLayer<Event, Completion<Advice>>,
+    authority: Mediator,
+    layer: ServiceLayer<Event, Option<Completion<Advice>>>,
     logger: Logger,
 }
 
@@ -35,14 +37,26 @@ impl Pairing {
         if stages.is_empty() || self.protocol.hooks.native.len() >= 8 {
             return Err("Invalid hook count or empty subscription".into());
         }
+        let operations = stages
+            .iter()
+            .map(|stage| Operation::hook(&stage.hook()))
+            .collect::<BTreeSet<_>>();
+        let authority = Mediator::callbacks(id, operations)?;
+        let active = authority.clone();
         let logger = vibeshine_module_state::diagnostic_logger(id);
         let layer = ServiceLayer::start_with_context(&logger, move |context| {
             Ok(move |event: Event| {
-                Completion::run(|decision| listener.event(&event, context.logger(), decision))
+                active
+                    .allows(HOOKS, MAJOR, event.stage.hook().name())
+                    .then(|| {
+                        Completion::run(|decision| {
+                            listener.event(&event, context.logger(), decision)
+                        })
+                    })
             })
         })?;
         self.protocol.hooks.native.push(Native {
-            stages: stages.to_vec(),
+            authority,
             layer,
             logger,
         });
@@ -172,9 +186,16 @@ impl Listeners {
         }
         for listener in &self.native {
             let deadline = Instant::now() + Duration::from_millis(100);
-            if listener.stages.contains(&event.stage) {
+            if listener.authority.allows(HOOKS, MAJOR, point.name()) {
                 match listener.layer.invoke_when_ready(event.clone(), deadline) {
-                    Ok(reply) => apply(reply, &listener.logger),
+                    Ok(Some(reply)) if listener.authority.active() => {
+                        apply(reply, &listener.logger)
+                    }
+                    Ok(_) => warn(
+                        &listener.logger,
+                        "The listener's permission was withdrawn",
+                        None,
+                    ),
                     Err(_) => warn(
                         &listener.logger,
                         "The listener is unavailable, busy or past its deadline",

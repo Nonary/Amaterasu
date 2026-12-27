@@ -17,6 +17,7 @@ fn choice(review: &Review, action: Action) -> Choice {
         artifact: review.artifact.clone(),
         revision: review.revision,
         action,
+        confirm_combinations: vec![],
         optional: vec![],
     }
 }

@@ -58,6 +58,9 @@ fn graph_file(directory: &Path, image: &[u8]) -> Result<PathBuf, Error> {
         directory.join("public.pem"),
         key.verifying_key().to_public_key_pem(Default::default())?,
     )?;
+    use sha2::{Digest, Sha256};
+    let fingerprint =
+        data_encoding::HEXLOWER.encode(&Sha256::digest(key.verifying_key().as_bytes()));
     let current = json!({"interface":CURRENT.interface, "major":CURRENT.major, "operation":CURRENT.operation});
     let mut providers = vec![];
     let mut participants = vec![];
@@ -86,6 +89,11 @@ fn graph_file(directory: &Path, image: &[u8]) -> Result<PathBuf, Error> {
         &file,
         serde_json::to_vec(&json!({
             "admin_operations":[current], "providers":providers,
+            "delegations":[{
+                "origin":MOONLIGHT, "provider":format!("publisher:{fingerprint}:fixture.admin"),
+                "entry":{"interface":"fixture.admin", "major":1, "operation":"prepare"},
+                "effect":current
+            }],
             "hooks":[{"name":PREPARE.name(),"timeout_ms":2000,"participants":participants}]
         }))?,
     )?;
@@ -99,6 +107,7 @@ fn choice(review: &Review, action: Action) -> Decision {
         artifact: review.artifact.clone(),
         revision: review.revision,
         action,
+        confirm_combinations: vec![],
         optional: vec![],
     }
 }
@@ -252,7 +261,7 @@ fn fixture() -> Result<(Temporary, Database, PathBuf), Error> {
 #[test]
 #[ignore = "requires a non-elevated Windows account and the SDK qualification_prepare example"]
 fn regular_account_cannot_approve_root() -> Result<(), Error> {
-    assert!(vibeshine_worker_windows::native_account().is_err());
+    assert!(vibeshine_sdk_sandbox::windows::native_account().is_err());
     let (_temporary, db, file) = fixture()?;
     let root = session_config::review(&db, &file)?
         .into_iter()
@@ -277,7 +286,7 @@ fn signed_mixed_authorities() -> Result<(), Error> {
         env::var("VIBESHINE_TEST_MIXED_AUTHORITIES").as_deref(),
         Ok("1")
     );
-    vibeshine_worker_windows::native_account()?;
+    vibeshine_sdk_sandbox::windows::native_account()?;
     let (_temporary, db, file) = fixture()?;
     let network = NetworkHost::new(
         Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(8).unwrap())),

@@ -6,10 +6,12 @@ param(
     [Parameter(Mandatory)][string] $Bin,
     [Parameter(Mandatory)][string] $OutputDirectory,
     [Parameter(Mandatory)][ValidateSet('Desktop', 'Elevated', 'System')] [string] $Mode,
-    [switch] $Performance
+    [switch] $Performance,
+    [switch] $IsolationOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($Performance -and $IsolationOnly) { throw 'Choose either performance or isolation checks.' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -45,6 +47,7 @@ function Write-Report([string]$State) {
     $metadata = [ordered]@{
         mode = $Mode; session = $session; system = $identity.IsSystem; elevated = $admin
         os = [Environment]::OSVersion.Version.ToString()
+        isolation_only = [bool]$IsolationOnly
         state = $State; results = $records.ToArray()
     }
     [IO.File]::WriteAllText((Join-Path $out 'report.json'), ($metadata | ConvertTo-Json -Depth 5), $utf8)
@@ -96,7 +99,7 @@ $env:VIBESHINE_TEST_FRAME_PLAN_WORKER = Join-Path $Bin 'frame_plan.exe'
 $env:VIBESHINE_TEST_PREPARE_WORKER = Join-Path $Bin 'qualification_prepare.exe'
 $env:VIBESHINE_TEST_NATIVE_PROVIDER = Join-Path $Bin 'native_provider.exe'
 $privileged = $Mode -ne 'Desktop'
-if ($privileged) {
+if ($privileged -and -not $IsolationOnly) {
     $env:VIBESHINE_TEST_NATIVE_ROOT = '1'
     $env:VIBESHINE_TEST_MIXED_AUTHORITIES = '1'
 }
@@ -105,15 +108,24 @@ $ignored = "--ignored $serial"
 $passed = 'test result: ok\. [1-9][0-9]* passed; 0 failed'
 Write-Report 'running'
 try {
-    if (-not $Performance) {
+    if (-not $Performance -and -not $IsolationOnly) {
         Invoke-Fixture sdk vibeshine_sdk '--skip recording_cost_at_stream_cadence --test-threads=1' $passed
+        Invoke-Fixture peers vibeshine_sdk_sandbox "peers:: $serial" 'provisioning_sees_only_the_approved_transport_and_endpoint'
+        Invoke-Fixture selectors vibeshine_sdk_security "session::tests:: $serial" 'scopes_intersect_and_missing_identifiers_never_match'
+        Invoke-Fixture combinations combinations $serial 'consent_only_applies_to_the_exact_selection_and_never_adds_an_operation'
         Invoke-Fixture interfaces vibeshine_module_state "interfaces:: $serial" $passed
+    }
+    if (-not $Performance) {
+        Invoke-Fixture broker vibeshine_module_state "module::backend::media:: permissions:: $serial" 'retirement_unblocks_tcp_write_without_affecting_another_worker'
+        Invoke-Fixture grants permissions '' '(?s)Signed file and network consent, delivery, deployment denial and read-only use passed\..*Named UDP/TCP grants, caller scope, recovery, revocation and AppContainer isolation passed\.'
         Invoke-Fixture launcher vibeshine_worker_windows "--include-ignored --skip full_trust_worker $serial" 'native_job_inherits_only_selected_pipes_and_cleans_up'
-        Invoke-Fixture user worker_isolation '' 'windows sandbox denied ambient file and network access'
+        Invoke-Fixture user worker_isolation '' '(?s)Signed v3 file and network grant sequence and withdrawal passed\..*windows sandbox denied ambient file and network access'
+    }
+    if (-not $Performance -and -not $IsolationOnly) {
         Invoke-Fixture admin admin_display '' 'Admin display grants, scoped preparation, release'
         Invoke-Fixture session session_worker '' 'Signed session hook passed'
         Invoke-Fixture frame vibeshine_core "signed_frame_plan_requires_specific_authority_on_every_play $ignored" $passed
-        Invoke-Fixture endpoints vibeshine_core "signed_endpoint_plans $ignored" 'test result: ok\. 3 passed'
+        Invoke-Fixture endpoints vibeshine_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
         Invoke-Fixture controls vibeshine_core "extensions::controls::tests:: launch_plan_ $serial" $passed
         Invoke-Fixture audio vibeshine_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'
         if ($privileged) {
@@ -123,7 +135,7 @@ try {
         } else {
             Invoke-Fixture refused mixed_authorities "regular_account_cannot_approve_root $ignored" $passed
         }
-    } else {
+    } elseif ($Performance) {
         for ($i=0; $i -lt 5; $i++) {
             Invoke-Fixture "processing-$i" vibeshine_core "signed_processing_latency $ignored" 'PROCESSING '
             if ($privileged) {

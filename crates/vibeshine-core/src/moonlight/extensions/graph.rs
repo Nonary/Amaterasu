@@ -115,6 +115,7 @@ impl FramePlanSource {
     pub(super) fn prepare(
         &self,
         info: &StreamInfo,
+        subject: &vibeshine_sdk_security::session::Subject,
         deadline: std::time::Instant,
     ) -> Option<ColorMatrix> {
         let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
@@ -122,7 +123,7 @@ impl FramePlanSource {
         let mut outcome = Decision::fulfilled();
         let replies = self
             .graph
-            .builtin_until(CALLER, &self.grants, deadline)
+            .builtin_for_play(&self.grants, info, subject, deadline)
             .map_err(|_| InterfaceError::Unavailable)
             .and_then(|host| FRAME_PLAN.broadcast(&host, info));
         SessionPlugins::report(
@@ -130,7 +131,28 @@ impl FramePlanSource {
             FRAME_PLAN.name(),
             &mut outcome,
             replies,
-            |matrix, _, _| {
+            |matrix, audit, (interface, major, operation)| {
+                if self
+                    .graph
+                    .plan_lease_for_play(
+                        FRAME_PLAN.name(),
+                        interface,
+                        major,
+                        operation,
+                        info,
+                        subject,
+                    )
+                    .is_none()
+                {
+                    let mut warning = Warning::new(
+                        "Skipped a session frame plan",
+                        "The provider or layer no longer holds the required session grant",
+                        "The host continues with another approved transform or the original colors",
+                    )
+                    .for_operation(FRAME_PLAN.name(), FailureAction::Degrade);
+                    warning.audit_id = audit;
+                    return Some(Decision::explained(&logger, warning));
+                }
                 selected.get_or_insert(matrix);
                 None
             },

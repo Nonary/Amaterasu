@@ -55,11 +55,119 @@ fn pending_native(db: &Database, fixture: &Fixture) {
     vibeshine_module_state::session_config::review(db, &path).unwrap();
 }
 
+fn optional_read(db: &Database, fixture: &Fixture) {
+    use std::fs;
+    let key = SigningKey::from_bytes(&[27; 32]);
+    let manifest = json!({"version":3, "drivers":[], "privileges":{
+        "level":"user","optional":[{"interface":"vibeshine.worker","major":1,"operation":"file.read.profile"}]
+    }});
+    let package = package_worker(
+        b"review only".to_vec(),
+        &serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let signature = key.sign(&signing_message("example.reader", &package).unwrap());
+    fs::write(fixture.root.join("reader.worker"), package).unwrap();
+    fs::write(fixture.root.join("reader.sig"), signature.to_bytes()).unwrap();
+    let profile = fixture.root.join("profile.txt");
+    fs::write(&profile, b"host chosen file").unwrap();
+    let path = fixture.root.join("reader.json");
+    fs::write(&path,json!({
+        "worker_account":{"uid":65534,"gid":65534},
+        "providers":[], "files":[{"name":"profile","path":profile,"access":"read"}],
+        "consumers":[{"grants":[], "package":{"id":"example.reader","pinned_key":"publisher.pem",
+                       "signature":"reader.sig","executable":"reader.worker"}}]
+    }).to_string()).unwrap();
+    let reviews = vibeshine_module_state::session_config::review(db, &path).unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert!(reviews[0].private_defaults);
+    assert_eq!(reviews[0].files["profile"], profile);
+    assert_eq!(reviews[0].approved.len(), 2);
+}
+
 fn decision(review: &Value, action: &str) -> Value {
     json!({
         "owner":review["owner"],"artifact":review["artifact"],"scope":review["scope"],
         "revision":review["revision"],"action":action,"optional":[]
     })
+}
+
+fn pending_combination(fixture: &Fixture) -> (Value, Value, Value) {
+    let state = json!({"interface":"vibeshine.worker","major":1,"operation":"state"});
+    let settings = json!({"interface":"vibeshine.worker","major":1,"operation":"settings"});
+    let manifest = json!({"version":2, "drivers":[], "privileges":{
+        "level":"user", "required":[state], "optional":[settings]
+    }});
+    let worker = package_worker(
+        b"review only".to_vec(),
+        &serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    fixture.original(&worker);
+    let rules = json!([{
+        "id":"review-both", "action":"confirm", "left":[state], "right":[settings]
+    }]);
+    let graph = fixture.root.join("combinations.json");
+    std::fs::write(
+        &graph,
+        json!({
+            "worker_account":{"uid":65534,"gid":65534},
+            "permission_combinations":rules,
+            "providers":[{
+                "interface":"example.session", "major":1, "access":{"private_state":true},
+                "package":{"id":super::WORKER,"pinned_key":"publisher.pem",
+                           "signature":"original.sig","executable":"original.worker"}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let db = Database::open(&fixture.db.0).unwrap();
+    vibeshine_module_state::session_config::review(&db, &graph).unwrap();
+    (rules, state, settings)
+}
+
+#[test]
+fn permission_combinations_require_fresh_consent_over_https() {
+    let fixture = Fixture::new();
+    let (_admin, _updates, mut client) = fixture.serve(&fixture.root);
+    fixture.login(&mut client);
+    let (rules, state, settings) = pending_combination(&fixture);
+    let catalog = client.json("GET", API, None);
+    let review = &catalog["reviews"][0];
+    assert_eq!(review["combinations"], rules);
+    let mut both = decision(review, "approve");
+    both["optional"] = json!([settings]);
+    assert!(
+        client
+            .call("PUT", API, Some(both.clone()))
+            .0
+            .starts_with("HTTP/1.1 400")
+    );
+    assert_eq!(client.json("GET", API, None), catalog);
+    both["confirm_combinations"] = json!(["review-both"]);
+    let approved = client.json("PUT", API, Some(both));
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["revision"], 2);
+    assert_eq!(approved["approved"], review["available"]);
+    assert_eq!(approved["confirmed_combinations"], json!(["review-both"]));
+    assert_eq!(client.json("GET", API, None)["reviews"][0], approved);
+
+    let revoked = client.json("PUT", API, Some(decision(&approved, "revoke")));
+    assert_eq!(revoked["status"], "revoked");
+    assert!(revoked.get("confirmed_combinations").is_none());
+    let mut retry = decision(&revoked, "approve");
+    retry["optional"] = json!([settings]);
+    assert!(
+        client
+            .call("PUT", API, Some(retry))
+            .0
+            .starts_with("HTTP/1.1 400")
+    );
+    let single = client.json("PUT", API, Some(decision(&revoked, "approve")));
+    assert_eq!(single["status"], "approved");
+    assert_eq!(single["approved"], json!([state]));
+    assert!(single.get("confirmed_combinations").is_none());
 }
 
 #[test]
@@ -182,6 +290,44 @@ fn permission_reviews_require_an_operator_and_the_current_revision() {
     assert_eq!(denied["status"], "denied");
 }
 
+fn pending_expansion(db: &Database) {
+    use vibeshine_module_state::permissions::{Action, Decision, decide};
+    let key = SigningKey::from_bytes(&[37; 32]);
+    let publisher = key
+        .verifying_key()
+        .to_public_key_pem(Default::default())
+        .unwrap();
+    let id = "example.updated";
+    let review = |required: Value| {
+        let manifest = json!({"version":2, "drivers":[], "privileges":{
+            "level":"user","required":required,
+            "optional":[{"interface":"vibeshine.worker","major":1,"operation":"settings"}]
+        }});
+        let bytes = package_worker(vec![1], &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let signature = key.sign(&signing_message(id, &bytes).unwrap());
+        VerifiedModule::verify(id, &publisher, bytes, &signature.to_bytes())
+            .unwrap()
+            .review_standalone(db, false)
+            .unwrap()
+            .unwrap()
+    };
+    let v1 = review(json!([]));
+    decide(
+        db,
+        Decision {
+            owner: v1.owner,
+            artifact: v1.artifact,
+            scope: v1.scope,
+            revision: v1.revision,
+            action: Action::Approve,
+            optional: v1.request.optional,
+            confirm_combinations: vec![],
+        },
+    )
+    .unwrap();
+    review(json!([{"interface":"vibeshine.worker","major":1,"operation":"state"}]));
+}
+
 #[test]
 #[ignore = "requires the built web console, Playwright and Chromium"]
 fn permissions_in_browser() {
@@ -201,6 +347,9 @@ fn permissions_in_browser() {
         pending(&db, level);
     }
     pending_native(&db, &fixture);
+    pending_combination(&fixture);
+    pending_expansion(&db);
+    optional_read(&db, &fixture);
     let result = Command::new(web.join("node_modules/.bin/playwright"))
         .args(["test", "permissions.spec.ts", "--reporter=line", "--output"])
         .arg(fixture.root.join("playwright"))
@@ -222,7 +371,32 @@ fn permissions_in_browser() {
             .clone()
     };
     assert_eq!(status(":example.user"), Status::Revoked);
+    let reader = reviews
+        .iter()
+        .find(|r| r.owner.ends_with(":example.reader"))
+        .unwrap();
+    assert_eq!(reader.status, Status::Approved);
+    assert_eq!(reader.approved.len(), 3);
+    assert!(
+        reader
+            .approved
+            .iter()
+            .any(|op| op.operation == "file.read.profile")
+    );
+    let combined = reviews
+        .iter()
+        .find(|r| r.owner.ends_with(":example.observer"))
+        .unwrap();
+    assert_eq!(combined.status, Status::Approved);
+    assert_eq!(combined.confirmed_combinations, ["review-both"]);
     assert_eq!(status(":example.admin"), Status::Denied);
     assert_eq!(status(":example.root"), Status::Unsupported);
     assert_eq!(status(":example.native"), Status::Denied);
+    let updates = reviews
+        .iter()
+        .filter(|r| r.owner.ends_with(":example.updated"))
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 2);
+    assert!(updates.iter().all(|r| r.status == Status::Approved));
+    assert!(updates.iter().any(|r| r.approved.len() == 2));
 }

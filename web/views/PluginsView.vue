@@ -108,7 +108,7 @@ onBeforeUnmount(() => lifetime.abort());
         </select>
       </template>
     </PageHeader>
-    <PackageUpdates :plugins="catalog?.plugins" @permission-hold="permissions?.refresh()" />
+    <PackageUpdates :plugins="catalog?.plugins" @permissions-changed="permissions?.refresh()" />
     <PluginPermissions ref="permissions" />
     <PluginDriverList />
     <LoadingSkeleton v-if="loading" :lines="4" :label="t('ui.plugins.loading')" />

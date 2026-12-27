@@ -49,7 +49,10 @@ Use a disposable Windows test host. Build from reviewed sources, record both rev
 Build release fixtures with the Windows FFmpeg dependencies from the [Windows CI job](../.github/workflows/network-decision.yml). For a cross-build, use the project build helper and the same Windows target on every command. Native Cargo commands follow.
 
 ```powershell
-cargo test --release --locked --no-run --message-format=json --lib -p vibeshine-core -p vibeshine-audio -p vibeshine-module-state -p vibeshine-worker-windows --test worker_isolation --test admin_display --test mixed_authorities --test session_worker
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p vibeshine-worker-windows
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p vibeshine-sdk-sandbox --features security
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib --test combinations -p vibeshine-sdk-security
+cargo test --release --locked --no-run --message-format=json --lib -p vibeshine-core -p vibeshine-audio -p vibeshine-module-state --test worker_isolation --test admin_display --test permissions --test mixed_authorities --test session_worker
 cargo build --release --locked --message-format=json -p vibeshine-module-state --example qualification_worker
 cargo build --release --locked --message-format=json -p vibeshine --example plugin_baseline
 cargo test --manifest-path sdk/host/Cargo.toml --release --locked --no-run --message-format=json --lib --features worker
@@ -67,19 +70,80 @@ powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Deskto
 python scripts/verify_windows_plugins.py .\desktop-perf
 ```
 
-All modes check AppContainer isolation, scoped Admin display access on a test adapter, signed PLAY plans, control and launch defaults, and Opus. The runner exports the first and resumed pictures for the separate decoder check. Desktop must refuse a Root approval. Privileged runs also check native provider and layer pins, revocation, and the [mixed graph](../crates/module-state/tests/mixed_authorities.rs). Each withdrawal leaves both other roles usable. Reapproval alone cannot revive a stale endpoint.
+To check AppContainer separately, build just the release targets `vibeshine_worker_windows`, `vibeshine_module_state`, `worker_isolation`, `permissions` and `qualification_worker`. Use the same account and staging rules. This focused run skips native full-trust plugins, media tests and benchmarks.
+
+```powershell
+powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Desktop -Bin .\bin -OutputDirectory .\sandbox -IsolationOnly
+python scripts/verify_windows_plugins.py .\sandbox --isolation-only
+```
+
+The [v3 probe](../crates/module-state/tests/worker_isolation.rs) keeps one signed package and deployment. It starts with private storage, adds a file read, file write, TCP destination and UDP destination one at a time, then revokes access and starts again with private storage only. The host checks fresh random bytes, the resulting file and both loopback receivers. Direct file access and direct network delivery must remain blocked throughout. The file check applies to the private test directory. Windows paths with different access control lists can behave differently.
+
+The full functional run also checks scoped Admin display access on a test adapter, signed PLAY plans with client and seat restrictions, control and launch defaults, and Opus. The runner exports the first and resumed pictures for the separate decoder check. Desktop must refuse a Root approval. Privileged runs also check native provider and layer pins, revocation, and the [mixed graph](../crates/module-state/tests/mixed_authorities.rs). Each withdrawal leaves both other roles usable. Reapproval alone cannot revive a stale endpoint.
 
 Keep profiles separate. Each performance series uses five fresh processes per workload. For prepare, compare the same typed request and response over built-in dispatch and three independently signed deployments of the SDK example. Each trial rotates order for 64 warmups and 512 measured rounds. A separate Admin probe reads the session snapshot. The User workload uses the Linux comparison below. The verifier reports median trial p99 and the average within-trial change in microseconds. Check the raw trace and hook samples alongside each report. These tests exclude worker startup, live input devices, GPU capture, game pacing and client presentation.
 
 After the runs, check worker exit, staging and profile cleanup. Preserve the reports and synthetic frames. Keep live databases, sessions and services separate from the test.
+
+### Check LAN and Internet grants on Windows
+
+This optional check sends ordinary `example.com` A queries to two resolvers on port 53. Use a private LAN resolver and a reachable public resolver. Either can use IPv4 or IPv6. Pass link-local addresses with a numeric interface index, such as `fe80::1%16` (use `%%` for a literal percent in a batch file). Use the actual interface index from Windows. The host must receive valid TCP and UDP answers from both before and after the run. No routine test contacts either destination.
+
+Use the same private staging and account rules as above. Set `VIBESHINE_TEST_QUALIFICATION_WORKER` to the absolute path of `qualification_worker.exe`. In a separate administrator session, use an idle Windows Packet Monitor with no existing filters. Add a filter for each resolver with `pktmon filter add <name> -i <host-ip> <resolver-ip> -p 53`. In a fresh directory run `pktmon start --capture --comp nics --pkt-size 86 --log-mode memory`. Omit the zone index from the monitor filters. The verifier needs the UDP transaction ID and TCP flags. Restrict access to the trace because background DNS traffic can share these endpoints.
+
+Run the following from the account under test, substituting the two resolver addresses in **cmd.exe**. Require exit code zero.
+
+```bat
+worker_isolation.exe --dns-egress LAN_ADDRESS PUBLIC_ADDRESS > probe.out 2> probe.err
+```
+
+Stop the monitor and remove the temporary filters even on failure. Check for lost events. Export the trace with `pktmon etl2pcap PktMon.etl --out adapter.pcapng`. Run the [offline checker](../scripts/verify_windows_egress.py) with Python 3.10+ and TShark.
+
+```sh
+python3 scripts/verify_windows_egress.py probe.out adapter.pcapng --save-events events.json
+```
+
+The signed worker checks the DNS reply ID, question, response code and presence of answers on each approved TCP or UDP connection. The checker independently requires the ordered host controls and approved transfers with matching replies. Direct TCP must return WSAEACCES. A successful UDP send can still be dropped, so the checker rejects any direct test ID at the adapter. An incomplete trace, unrelated TCP traffic or retransmissions can invalidate a run. Repeat on a quiet network. The saved events can be checked again in place of the capture without TShark.
+
+### Check HTTPS on Windows
+
+The [HTTPS fixture](../crates/module-state/tests/fixtures/https_host.rs) requires an unused IPv6 loopback port 443 and public IPv4 HTTPS access to `example.com`. Build the `vibeshine-module-state` library tests and `https_worker` example with the same release flags. Use the same private staging rules. Run this test separately for each identity.
+
+```powershell
+$env:VIBESHINE_TEST_HTTPS_WORKER = (Resolve-Path .\bin\https_worker.exe).Path
+.\bin\vibeshine_module_state.exe --ignored --exact module::backend::https_test::appcontainer_https_permissions --test-threads=1 --nocapture
+```
+
+Require one passing test. The host checks both servers before and after the grant sequence. The signed worker attempts both direct and brokered connections. Direct Internet connections must return Winsock 10013. IPv6 loopback can also time out. The local server must accept exactly the two controls and two authorized requests. Only the specific approved connections can complete a certificate-verified TLS handshake and receive HTTP 200. The client trusts the temporary localhost certificate only for the IPv6 test endpoint. No system trust store changes are needed.
+
+The host runs the signed consumer through `SessionInterfaces::run_consumer_with_media`. Inside AppContainer, rustls reads and writes the SDK's TCP `StreamingSender` directly. The private state store carries test configuration and results only. IPv6 loopback does not establish public IPv6 connectivity.
+
+To recheck both runs together, save the HTTPS test's standard output in UTF-8 as `https.out` and use the saved DNS events.
+
+```sh
+python3 scripts/verify_windows_egress.py probe.out events.json --https https.out
+```
+
+### Check HTTPS on Linux
+
+Run as a non-root user with Bubblewrap, IPv6 loopback and public IPv4 HTTPS access to `example.com:443`. This opt-in test uses the same [signed worker](../crates/module-state/tests/fixtures/https_worker.rs) and production session API as the Windows test. The host binds two temporary ports on `::1` and uses a fresh database. No changes to the system trust store or installed permissions are needed.
+
+```sh
+codex-project-build cargo build --offline --locked --release -p vibeshine-module-state --example https_worker
+VIBESHINE_TEST_HTTPS_WORKER="$(codex-project-build cargo-dir)/release/examples/https_worker" \
+  codex-project-build cargo test --offline --locked --release -p vibeshine-module-state --lib -- \
+  --ignored --exact module::backend::https_test::linux_https_permissions --nocapture --test-threads=1
+```
+
+Require one passing test. The host must get a certificate-verified HTTP 200 from all three endpoints before and after the test. Direct worker connections must fail even after approval. With only private storage, the worker has no network channel. Approving the first loopback port must leave public HTTPS denied. Adding public HTTPS must still leave the second loopback port denied. Each approved connection must return HTTP 200 through the SDK. Withdrawal must refuse launch, and restoring private storage alone must leave the network channel unavailable.
 
 ## Measure User processing on Linux
 
 Run as a non-root user with Bubblewrap and the locked dependencies available. From the host checkout, build the signed test's SDK worker and run one release comparison.
 
 ```sh
-(cd vibeshine_sdk && codex-project-build cargo build --locked --offline --release --features worker --example session_processing)
-export VIBESHINE_TEST_PROCESSING_WORKER="$(cd vibeshine_sdk && codex-project-build cargo-dir)/release/examples/session_processing"
+(cd sdk/host && codex-project-build cargo build --locked --offline --release --features worker --example session_processing)
+export VIBESHINE_TEST_PROCESSING_WORKER="$(cd sdk/host && codex-project-build cargo-dir)/release/examples/session_processing"
 codex-project-build cargo test --locked --offline --release -p vibeshine-core --lib signed_processing_latency -- --ignored --nocapture --test-threads=1
 ```
 

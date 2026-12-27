@@ -6,6 +6,7 @@ use crate::catalog_store::CatalogStore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{io::Write, sync::atomic::AtomicU32};
+use vibeshine_sdk_security::callbacks::{Callback, Callbacks};
 
 pub type DesktopChannel = Box<dyn FnMut(&[u8], Duration) -> io::Result<Zeroizing<Vec<u8>>> + Send>;
 type Start = Arc<dyn Fn(&str, u32, u32) -> io::Result<DesktopChannel> + Send + Sync>;
@@ -19,6 +20,7 @@ const RESUME: Duration = Duration::from_secs(120);
 pub(crate) struct Broker {
     pub selector: &'static str,
     pub capability: &'static str,
+    callbacks: Callbacks,
     factory: Start,
     seats: Mutex<BTreeMap<Owner, Arc<Seat>>>,
 }
@@ -76,6 +78,8 @@ impl Pairing {
         capability: &'static str,
         start: impl Fn(&str, u32, u32) -> io::Result<DesktopChannel> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
+        let callbacks =
+            Callbacks::new(feature.provider, &[Callback::Capability, Callback::Desktop])?;
         let binding = feature.exclusive.ok_or("Missing desktop selector")?;
         if self
             .extensions
@@ -83,6 +87,7 @@ impl Pairing {
             .is_none_or(|b| b.selector != binding.selector)
             || self.extensions.broker.is_some()
             || self.extensions.parallel.is_some()
+            || !callbacks.permits(Callback::Capability)
             || (feature.capability)() == Some(capability)
         {
             return Err("Invalid independent desktop registration".into());
@@ -90,6 +95,7 @@ impl Pairing {
         self.extensions.broker = Some(Arc::new(Broker {
             selector: binding.selector,
             capability,
+            callbacks,
             factory: Arc::new(start),
             seats: Mutex::default(),
         }));
@@ -321,12 +327,17 @@ impl Broker {
                 .spawn(move || {
                     let authorized = || {
                         !stop.load(Ordering::Acquire)
+                            && broker.callbacks.permits(Callback::Desktop)
                             && parent
                                 .upgrade()
                                 .is_some_and(|p| p.host.trusted(&cert) == Ok(true))
                     };
-                    let result = (broker.factory)(&id, mode.width, mode.height)
-                        .and_then(|channel| manage(channel, &seat, call, queue, authorized));
+                    let result = if authorized() {
+                        (broker.factory)(&id, mode.width, mode.height)
+                            .and_then(|channel| manage(channel, &seat, call, queue, authorized))
+                    } else {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    };
                     if result.is_err() {
                         let _ = logger.log_warning(
                             "Desktop worker unavailable",
@@ -494,7 +505,8 @@ pub fn run_desktop_worker(
     let Request::Start(setup, fields) = read(&mut pipe)? else {
         return Err("Expected desktop initialization".into());
     };
-    let pairing = configure(Pairing::temporary()?)?;
+    let mut pairing = configure(Pairing::temporary()?)?;
+    pairing.extensions.managed_desktop = true;
     let cert = &setup.cert;
     pairing
         .host

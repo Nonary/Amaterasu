@@ -261,6 +261,20 @@ fn verify_route(
             .is_err()
     );
     session.run_consumer(settings.database(), &module("ext.client")?, &grants)?;
+    // Continuations keep the wire caller, but the host sees every influence
+    // on the provider's nested call and on the next hook transformation.
+    let history = session.recent_calls();
+    for effect in [Grant::method(WHO), Grant::method(DOUBLE)] {
+        assert!(history.iter().any(|event| {
+            event.effect == effect
+                && event.chain.len() == 3
+                && event.chain[0].owner.ends_with(":ext.client")
+                && event.chain[1].owner.ends_with(":ext.layer")
+                && event.chain[2].owner.ends_with(":ext.provider")
+                && event.chain[2].owner.starts_with("builtin:") == builtin
+                && event.decision == vibeshine_sdk_security::Decision::Granted
+        }));
+    }
     let reader = session.builtin("reader", &grants[..1])?;
     let mut cursor = Cursor::after(4);
     let source = CHANGES.next(&reader, &mut cursor)?.unwrap().event;

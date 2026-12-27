@@ -146,6 +146,7 @@ fn main() -> Result<(), Error> {
                 scope: review.scope,
                 revision: review.revision,
                 action,
+                confirm_combinations: vec![],
                 optional: vec![],
             },
         )

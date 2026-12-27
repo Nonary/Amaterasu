@@ -164,6 +164,7 @@ impl SignedImage {
     }
 
     fn into_module(self) -> VerifiedModule {
+        let private_defaults = self.manifest.as_ref().is_some_and(|m| m.version == 3);
         let (drivers, _reuse, request) = self
             .manifest
             .map(|m| (m.drivers, m.reuse, m.privileges))
@@ -172,15 +173,22 @@ impl SignedImage {
             owner: self.owner,
             artifact: self.artifact,
             digest: self.digest,
+            private_defaults,
             request,
             #[cfg(any(target_os = "linux", windows))]
-            track_updates: false,
+            updates: UpdateMode::Fixed,
             #[cfg(any(target_os = "linux", windows))]
             graph: None,
+            #[cfg(any(target_os = "linux", windows))]
+            session_scope: None,
+            #[cfg(any(target_os = "linux", windows))]
+            files: Default::default(),
             #[cfg(any(target_os = "linux", windows))]
             native_trust: None,
             #[cfg(any(target_os = "linux", windows))]
             admin_operations: Vec::new(),
+            #[cfg(any(target_os = "linux", windows))]
+            combinations: Vec::new(),
             drivers,
             #[cfg(any(target_os = "linux", windows))]
             reuse: _reuse,
@@ -188,19 +196,35 @@ impl SignedImage {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[derive(PartialEq, Eq)]
+pub(crate) enum UpdateMode {
+    Fixed,
+    ConfiguredOriginal,
+    /// A signed release or a fallback after a failed selection check.
+    RequireExact,
+}
+
 /// Authenticated image. Every launch independently checks the deployment's
 /// current permission decision before issuing any worker capabilities.
 pub struct VerifiedModule {
     digest: String,
+    pub(crate) private_defaults: bool,
     request: Option<vibeshine_sdk::privileges::Request>,
     #[cfg(any(target_os = "linux", windows))]
-    track_updates: bool,
+    pub(crate) updates: UpdateMode,
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) graph: Option<String>,
+    pub(crate) graph: Option<crate::session_config::GraphScope>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) session_scope: Option<crate::interfaces::SessionScope>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) files: vibeshine_sdk_sandbox::files::FileSet,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) native_trust: Option<crate::permissions::RootTrust>,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) admin_operations: Vec<vibeshine_sdk::privileges::Operation>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) combinations: Vec<vibeshine_sdk_security::Combination>,
     owner: String,
     artifact: Vec<u8>,
     drivers: Vec<DriverDependency>,
@@ -238,10 +262,15 @@ impl VerifiedModule {
         signature: &Path,
     ) -> Result<serde_json::Value, Error> {
         let image = SignedImage::read(id, approved_public_key, artifact, signature)?;
+        let requires_approval = image.manifest.as_ref().is_some_and(|manifest| {
+            manifest.privileges.as_ref().is_some_and(|request| {
+                !crate::permissions::private_launch(request, manifest.version == 3)
+            })
+        });
         Ok(serde_json::json!({
             "owner": image.owner,
             "artifact":image.digest,
-            "requires_approval":image.manifest.as_ref().is_some_and(|m|m.privileges.is_some()),
+            "requires_approval":requires_approval,
             "manifest": image.manifest,
         }))
     }
@@ -266,13 +295,13 @@ impl VerifiedModule {
         self.request.as_ref()
     }
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn track_updates(mut self) -> Self {
-        self.track_updates = true;
+    pub(crate) fn track_updates(mut self, mode: UpdateMode) -> Self {
+        self.updates = mode;
         self
     }
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn tracks_updates(&self) -> bool {
-        self.track_updates
+        self.updates != UpdateMode::Fixed
     }
     pub(crate) fn owner(&self) -> &str {
         &self.owner

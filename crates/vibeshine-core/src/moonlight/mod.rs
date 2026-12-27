@@ -1035,9 +1035,9 @@ impl Sessions {
                 &self.logger,
             );
         session.controller_enabled = stream_settings.controller;
+        session.parallel_display = self.parallel;
         #[cfg(windows)]
         {
-            session.parallel_display = self.parallel;
             session.disabled_desktop_inputs =
                 access::disabled_desktop_inputs(Some(&settings.value));
             if grants.allows(session.disabled_desktop_inputs) {

@@ -124,13 +124,18 @@ impl SignedEncoderProvider {
             let input = OwnedFd::from(endpoint.try_clone()?);
             let output = OwnedFd::from(endpoint);
             let activation = self.deployment().authorize(module.module(), db)?;
+            let call = activation
+                .as_ref()
+                .map(|a| self.interfaces.media_call(a, "encoder"))
+                .transpose()?;
             let resources = backend::Resources {
                 encoder_channel: Some(&media_endpoint),
                 ..self
                     .interfaces
-                    .resources(module.module(), &self.media, activation)
+                    .resources(module.module(), &self.media, activation)?
             };
             let mut connection = Connection {
+                call,
                 control: TimedStream::new(control, deadline)?,
                 client: Client::with_logger(media, self.logger.clone())?,
                 worker: backend::spawn(
@@ -252,12 +257,17 @@ struct Connection {
     control: TimedStream,
     client: Client,
     worker: WorkerProcess,
+    call: Option<vibeshine_sdk_security::Call>,
     logger: Logger,
     minor: u16,
     handoff: bool,
     output_due: Option<bool>,
 }
 impl Connection {
+    fn authorized(&self) -> bool {
+        self.worker.active() && self.call.as_ref().is_none_or(|call| call.chain().active())
+    }
+
     fn exchange<T>(
         &mut self,
         operation: &'static str,
@@ -274,7 +284,7 @@ impl Connection {
         timeout: Duration,
         invoke: impl FnOnce(&Client, &mut TimedStream, Instant) -> io::Result<EncoderResult<T>>,
     ) -> EncoderResult<EncoderResult<T>> {
-        if !self.worker.active() {
+        if !self.authorized() {
             return Err(EncoderError::new(
                 EncoderErrorKind::Interrupted,
                 "The isolated encoder permission was revoked",
@@ -287,7 +297,7 @@ impl Connection {
         match invoke(&self.client, &mut self.control, deadline)
             .and_then(|reply| self.control.remaining().map(|_| reply))
         {
-            Ok(_) if !self.worker.active() => {
+            Ok(_) if !self.authorized() => {
                 // A grant can expire while a frame is in transit. Discard any
                 // late acknowledgement or coded output from that generation.
                 activity.finish(Outcome::Failed);

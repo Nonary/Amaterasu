@@ -100,6 +100,7 @@ fn decide(store: &Store, review: Review, action: Action) -> Review {
             artifact: review.artifact,
             revision: review.revision,
             action,
+            confirm_combinations: vec![],
             optional: vec![],
         },
     )

@@ -13,16 +13,20 @@ use vibeshine::{
     stream_layers::{LayerError, SessionLayer},
 };
 use vibeshine_sdk::{
+    lifecycle::ProviderContext,
     logging::{FailureAction, Logger, Warning},
     outcome::Decision,
     session::{Phase, SessionEvent, SessionHooks, StreamInfo, StreamPlan},
+    stream::ProviderResult,
 };
+use vibeshine_sdk_security::callbacks::{Callback, Callbacks};
 
 const PREPARE_BUDGET: Duration = Duration::from_millis(100);
 
 #[derive(Default, Clone)]
 pub(super) struct Listeners {
     active: Arc<Vec<Listener>>,
+    pub(super) subject: vibeshine_sdk_security::session::Subject,
     pub(super) processors: Arc<Vec<super::processing::Source>>,
     pub(super) frames: Arc<Vec<super::graph::FramePlanSource>>,
     pub(super) monitor: Option<vibeshine_module_state::interfaces::SessionMonitor>,
@@ -30,6 +34,7 @@ pub(super) struct Listeners {
 
 #[derive(Clone)]
 struct Listener {
+    callbacks: Callbacks,
     layer: Arc<SessionLayer>,
     logger: Logger,
 }
@@ -40,6 +45,31 @@ impl Pairing {
     pub fn with_session_hooks(mut self, hooks: impl SessionHooks) -> Self {
         let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
         self.extensions.listeners.add(hooks, &logger);
+        self
+    }
+
+    /// Register a trusted listener under host-selected, revocable permissions.
+    pub fn with_mediated_session_hooks(
+        mut self,
+        hooks: impl SessionHooks,
+        callbacks: Callbacks,
+    ) -> Self {
+        let logger = vibeshine_module_state::diagnostic_logger("vibeshine-core.session");
+        self.extensions
+            .listeners
+            .start_mediated(&logger, callbacks, move |_| Ok(hooks));
+        self
+    }
+
+    /// Construct a trusted listener on its owner thread. Startup, callbacks
+    /// and destruction share that thread. A failed or late factory leaves
+    /// the other listeners intact. The distribution supplies its scoped log.
+    pub fn with_session_hook_factory<S: SessionHooks>(
+        mut self,
+        logger: &Logger,
+        factory: impl FnOnce(ProviderContext) -> ProviderResult<S> + Send + 'static,
+    ) -> Self {
+        self.extensions.listeners.start(logger, factory);
         self
     }
 }
@@ -54,13 +84,47 @@ fn warn(logger: &Logger, reason: &'static str) {
 
 impl Listeners {
     pub(super) fn add(&mut self, hooks: impl SessionHooks, logger: &Logger) {
+        self.start(logger, move |_| Ok(hooks));
+    }
+
+    fn start<S: SessionHooks>(
+        &mut self,
+        logger: &Logger,
+        factory: impl FnOnce(ProviderContext) -> ProviderResult<S> + Send + 'static,
+    ) {
+        let owner = format!("builtin:session-{}", self.active.len());
+        let callbacks =
+            Callbacks::new(owner, &Callback::SESSION).expect("valid host callback list");
+        self.start_mediated(logger, callbacks, factory);
+    }
+
+    fn start_mediated<S: SessionHooks>(
+        &mut self,
+        logger: &Logger,
+        callbacks: Callbacks,
+        factory: impl FnOnce(ProviderContext) -> ProviderResult<S> + Send + 'static,
+    ) {
         let logger = worker_logger(logger);
-        match SessionLayer::start_with_context(logger.clone(), move |_| Ok(hooks)) {
+        let listener = callbacks.clone();
+        match SessionLayer::start_with_context(logger.clone(), move |context| {
+            factory(context).map(|hooks| listener.session(hooks))
+        }) {
             Ok(layer) => Arc::make_mut(&mut self.active).push(Listener {
+                callbacks,
                 layer: Arc::new(layer),
                 logger,
             }),
-            Err(_) => warn(&logger, "The host could not start this session listener"),
+            Err(error) => {
+                let _ = logger.log_warning(
+                    "Could not start a session listener",
+                    match error {
+                        LayerError::TimedOut(_) => "Listener startup missed the 250 ms deadline",
+                        LayerError::Provider(..) => "The listener factory reported an error",
+                        _ => "The session listener thread was unavailable",
+                    },
+                    "Streams continue without this listener's preferences and notifications",
+                );
+            }
         }
     }
 
@@ -71,7 +135,9 @@ impl Listeners {
             monitor.record(event);
         }
         for listener in self.active.iter() {
-            if let Err(error) = listener.layer.notify(event) {
+            if listener.callbacks.permits(Callback::Event)
+                && let Err(error) = listener.layer.notify(event)
+            {
                 listener.unavailable(error);
             }
         }
@@ -105,6 +171,9 @@ impl Listeners {
         let deadline = now + PREPARE_BUDGET;
         let mut replies = Vec::with_capacity(self.active.len());
         for listener in self.active.iter() {
+            if !listener.callbacks.permits(Callback::Prepare) {
+                continue;
+            }
             if deadline >= until {
                 // Never spend the last part of a nearly expired launch on
                 // optional preferences. Still deliver lifecycle notifications.
@@ -135,7 +204,7 @@ impl Listeners {
                 );
                 return None;
             }
-            source.prepare(&info, deadline)
+            source.prepare(&info, &self.subject, deadline)
         });
         let mut processing = super::processing::Plans::default();
         if let Some(generation) = generation {
@@ -147,12 +216,18 @@ impl Listeners {
                     );
                     break;
                 }
-                source.prepare(&mut processing, &info, &generation, deadline);
+                source.prepare(&mut processing, &info, &self.subject, &generation, deadline);
             }
         }
         let mut result = StreamPlan::default();
         for (listener, receive) in replies {
             match receive.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(_) if !listener.callbacks.permits(Callback::Prepare) => {
+                    warn(
+                        &listener.logger,
+                        "The listener's permission was withdrawn during preparation",
+                    );
+                }
                 Ok(plan) => {
                     let _ = merge(&mut result, plan, &listener.logger, None);
                 }
