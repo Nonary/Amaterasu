@@ -17,6 +17,8 @@ desktop-text = ["dep:streaming-redirection"]
 bundled = ["dep:vibeshine-apollo"]
 
 [dependencies]
+streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers"] }
+streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
 streaming-web-console = { path = "../../sdk/modules/web-console" }
 streaming-device-output = { path = "../../sdk/modules/device-output" }
 streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }

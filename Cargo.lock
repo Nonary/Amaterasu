@@ -1237,6 +1237,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "stream-compat"
+version = "0.1.0"
+
+[[package]]
+name = "streaming-abi"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "getrandom 0.4.3",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "stream-compat",
+ "streaming-host-plugins",
+ "streaming-host-services",
+ "streaming-seat-helpers",
+ "streaming-updates",
+ "streaming-web-console",
+ "tsuki-sdk",
+ "vibeshine-network-reporting",
+ "vibeshine-portable",
+ "vibeshine-portable-session",
+ "vibeshine-sdk",
+ "vibeshine-sdk-sandbox",
+ "vibeshine-sdk-security",
+]
+
+[[package]]
 name = "streaming-device-output"
 version = "0.1.0"
 dependencies = [
@@ -1302,6 +1331,14 @@ name = "streaming-redirection"
 version = "0.1.0"
 dependencies = [
  "vibeshine-desktop-clipboard",
+]
+
+[[package]]
+name = "streaming-sdk"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1474,6 +1511,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsuki-sdk"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1593,10 +1639,11 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "streaming-abi",
  "streaming-device-output",
  "streaming-redirection",
+ "streaming-sdk",
  "streaming-usbip",
- "streaming-web-console",
  "subtle",
  "vibeshine",
  "vibeshine-apollo",
@@ -1698,9 +1745,11 @@ dependencies = [
  "ctrlc",
  "rustix",
  "serde_json",
+ "streaming-abi",
  "streaming-device-output",
  "streaming-input",
  "streaming-redirection",
+ "streaming-sdk",
  "streaming-seat-helpers",
  "streaming-updates",
  "streaming-web-console",
@@ -1748,7 +1797,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "streaming-abi",
  "streaming-host-plugins",
+ "streaming-sdk",
  "vibeshine",
  "vibeshine-sdk",
  "vibeshine-sdk-sandbox",

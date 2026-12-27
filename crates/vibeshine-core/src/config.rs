@@ -152,7 +152,7 @@ fn validate_option(key: &str, value: &Value) -> bool {
     }
 }
 
-use vibeshine_module_state::parse_log_level;
+use crate::logging::parse_log_level;
 
 impl Settings {
     pub fn option(&self, key: &str) -> Option<&Value> {
@@ -171,7 +171,7 @@ impl Settings {
 
     pub fn minimum_log_level(&self) -> u8 {
         self.option("min_log_level")
-            .and_then(parse_log_level)
+            .and_then(|value| parse_log_level(value).ok())
             .unwrap_or(2)
     }
 
@@ -262,7 +262,7 @@ impl CoreConfig {
                 if key == "min_log_level"
                     && !value.is_null()
                     && value.as_str() != Some("")
-                    && parse_log_level(value).is_none()
+                    && parse_log_level(value).is_err()
                 {
                     return Err(StateError::InvalidValue);
                 }

@@ -78,6 +78,13 @@ with tempfile.TemporaryDirectory() as temp:
             refused()
             approved = decide(pending, "approve")
             assert approved["approved"] == [operation, *optional]
+            # Approval of the diagnostic worker must never authorize playback.
+            Path(temp, "playback.json").write_text(json.dumps(dict(package=package, media=media)))
+            playback = json.loads(run(broker, "review-encoder", "state.db", "playback.json",
+                                      capture_output=True).stdout)
+            assert playback["artifact"] == approved["artifact"] and playback["owner"] == approved["owner"]
+            assert playback["scope"].startswith("playback video encoder") and node in playback["scope"]
+            assert playback["status"] == "pending" and playback["approved"] == []
         log_dir = Path(temp, "state.db.logs")
         offsets = {path.name: path.stat().st_size for path in log_dir.glob("log-*.jsonl")}
         result = subprocess.run([broker, "run-interfaces", "state.db", "session.json"],

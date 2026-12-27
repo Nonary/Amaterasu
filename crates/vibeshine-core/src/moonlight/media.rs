@@ -4147,20 +4147,20 @@ mod tests {
         let id = report
             .iter()
             .find_map(|item| match item {
-                Observation::Stage {
-                    name: "fixture.video_before_encode",
-                    id,
-                    ..
-                } => Some(*id),
+                Observation::Stage { name, id, .. }
+                    if name.as_ref() == "fixture.video_before_encode" =>
+                {
+                    Some(*id)
+                }
                 _ => None,
             })
             .expect("fixture flow is recorded");
-        let stages: Vec<_> = report
+        let stages: Vec<&str> = report
             .iter()
             .filter_map(|item| match item {
                 Observation::Stage {
                     id: action, name, ..
-                } if *action == id => Some(*name),
+                } if *action == id => Some(name.as_ref()),
                 _ => None,
             })
             .collect();

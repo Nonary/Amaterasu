@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -109,7 +110,7 @@ def exercise(temp, broker, example, positive):
         cli(*cmd, native=True, ok=False)  # stale decision
         return approved, pin
 
-    def launch(pin=None, expected=None, *, native=positive):
+    def launch(pin=None, expected=None, *, native=positive, muted=False):
         # run-interfaces can complete successfully with a blocked provider.
         # Check its startup record, including the verified publisher and revision.
         logs = directory / "db.logs"
@@ -125,6 +126,8 @@ def exercise(temp, broker, example, positive):
                   if e["message"].startswith("Native provider started at revision ")]
         if expected is None:
             assert not starts and any(e["level"] == "warn" for e in events), events
+        elif muted:
+            assert not starts and not any(e["level"] == "warn" for e in events), events
         else:
             message = "Native provider started at revision " + str(expected["revision"])
             assert starts == [(expected["owner"], message)], events
@@ -165,6 +168,15 @@ def exercise(temp, broker, example, positive):
     launch("0" * 64)
     launch(pin, native=False)  # the startup pin cannot confer OS privileges
     launch(pin, approved)
+    # A saved threshold suppresses ordinary Info records but keeps operational
+    # warnings. An invalid threshold falls back to Info on the next invocation.
+    for revision, level in enumerate(("off", "invalid"), start=1):
+        blob = json.dumps([revision, {"min_log_level": level}]).encode()
+        with sqlite3.connect(directory / "db") as db:
+            db.execute("INSERT OR REPLACE INTO module_records VALUES (?, ?, ?)",
+                       ("builtin:vibeshine-core", "config/v1", blob))
+        launch(pin, approved, muted=level == "off")
+        launch()
     # Even a matching startup argument cannot opt a sandbox registration in.
     del registration["execution"]
     assert review()["status"] == "unsupported"

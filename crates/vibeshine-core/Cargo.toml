@@ -6,7 +6,8 @@ publish = false
 build = "../host-platform.rs"
 
 [dependencies]
-streaming-web-console = { path = "../../sdk/modules/web-console" }
+streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers", "host-console"] }
+streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
 streaming-device-output = { path = "../../sdk/modules/device-output" }
 vibeshine-sdk-security.workspace = true
 vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices" }

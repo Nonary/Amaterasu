@@ -30,9 +30,13 @@ def exercise(directory, broker, worker):
         if request is None:
             cli("package-worker", worker, "./" + label)
         else:
-            put("manifest", dict(version=version, drivers=[], privileges=request))
+            manifest = dict(version=version, drivers=[], privileges=request)
+            (directory / "manifest").write_text(json.dumps(manifest, indent=2))
             cli("package-worker", worker, "manifest", "./" + label)
-        (directory / "signing").write_bytes(cli("signing-input", module, label))
+        message = cli("signing-input", module, label)
+        digest = hashlib.sha256((directory / label).read_bytes()).digest()
+        assert message == b"vibeshine.native-state-worker.v1\n" + module.encode() + b"\n" + digest
+        (directory / "signing").write_bytes(message)
         run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
             "-in", "signing", "-out", label + ".sig")
         return [module, key + ".pub", label + ".sig", label]
@@ -56,11 +60,36 @@ def exercise(directory, broker, worker):
     state = operation("state")
     request = dict(level="admin", required=[state], optional=[operation("settings")])
     args = sign("counter", request)
+    # Publishing is exclusive. A failed publication must neither replace a
+    # signed package nor leave a partial image behind.
+    cli("package-worker", worker, "./counter", ok=False)
+    assert not list(directory.glob(".vibeshine-package-*"))
+    (directory / "manifest").write_text('{"version":3,"version":3,"drivers":[]}')
+    cli("package-worker", worker, "manifest", "./bad", ok=False)
+    assert not (directory / "bad").exists()
     info = json.loads(cli("inspect-worker", *args))
     assert info["artifact"] == hashlib.sha256((directory / "counter").read_bytes()).hexdigest()
     assert info["requires_approval"] and not (directory / "db").exists()
+    # Inputs that fail before authentication must not create operator state.
+    wrong_key = [args[0], "other.pub", *args[2:]]
+    for command in ("review-worker", "purge"):
+        cli(command, "db", *wrong_key, ok=False)
+    put("graph", dict(providers=[], consumers=[]))
+    assert json.loads(cli("lock-interfaces", "graph")) == {}
+    cli("run-interfaces", "db", "graph", "--trust-root-plugin", "bad", ok=False)
+    cli("run-interfaces", "db", "graph", "--unknown", ok=False)
+    assert not (directory / "db").exists() and not (directory / "db.logs").exists()
     pending = json.loads(cli("review-worker", "db", *args))
     assert pending["status"] == "pending" and count() == []
+    # Pass malformed and oversized choices as raw files so the binding
+    # cannot normalize duplicate JSON fields or discard trailing bytes.
+    fields = {k: pending[k] for k in ("owner", "artifact", "scope", "revision")}
+    valid = json.dumps(dict(fields, action="approve", optional=[]))
+    for invalid in ('{"action":"revoke",' + valid[1:], valid + " " * (128 * 1024)):
+        (directory / "choice").write_text(invalid)
+        cli("decide-permissions", "new.db", "choice", ok=False)
+        assert not (directory / "new.db").exists()
+        cli("decide-permissions", "db", "choice", ok=False)
     cli("run", "db", *args, ok=False)
     decide(pending, optional=[operation("protected")], ok=False)
     decide(pending, optional=[operation("settings")] * 2, ok=False)
@@ -75,6 +104,8 @@ def exercise(directory, broker, worker):
     protected = json.loads(cli("review-protected", "db", *args))
     assert protected["status"] == "unsupported"
     decide(protected, ok=False)
+    cli("run-protected", "db", *args, ok=False)
+    assert count() == [1]
     revoked = decide(approved, "revoke")
     cli("run", "db", *args, ok=False)
     assert revoked["approved"] == [] and count() == [1]
@@ -142,7 +173,13 @@ def exercise(directory, broker, worker):
     assert read in decide(review)["approved"]
     cli("run-interfaces", "db", "graph")
     assert sorted(count()) == [1, 2, 5]
-    print("Standard storage, named read review, graph approvals, updates and revocation passed.")
+    cli("purge", "db", *wrong_key, ok=False)
+    assert sorted(count()) == [1, 2, 5]
+    cli("purge", "db", *standard)
+    assert sorted(count()) == [1, 5]
+    cli("run", "db", *standard)
+    assert sorted(count()) == [1, 1, 5]
+    print("Worker signing, storage, named reads, graph approvals, updates, revocation and purge passed.")
 
 
 if __name__ == "__main__":

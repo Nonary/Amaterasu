@@ -130,7 +130,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
         data_encoding::HEXLOWER.encode(&nonce)
     ));
     fs::create_dir(&directory)?;
-    let diagnostics = vibeshine_module_state::logging::diagnostics::Diagnostics::start(&directory)?;
+    streaming_sdk::logs::start_diagnostics(&directory)?;
     let pinned_key = directory.join("observer.pub");
     let signature_file = directory.join("observer.sig");
     let package = directory.join("observer.worker");
@@ -251,7 +251,9 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
         });
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let snapshot = serde_json::to_value(&*diagnostics.snapshot()).unwrap();
+            let snapshot = streaming_sdk::logs::diagnostics()
+                .unwrap()
+                .expect("the diagnostic collector was started");
             let action = snapshot["active"].as_array().unwrap().iter().find(|row| {
                 row["plugin"]
                     .as_str()

@@ -151,7 +151,7 @@ fn decoded_video() {
         _ => panic!("unexpected playback fixture"),
     };
     if let Some(dir) = env::var_os("VIBESHINE_TEST_VIDEO_TRACE_DIR") {
-        crate::logging::diagnostics::Diagnostics::start(Path::new(&dir)).unwrap();
+        crate::logging::start_diagnostics(Path::new(&dir)).unwrap();
     }
     let db = Database::new();
     let files = Packages(db.0.with_extension("packages"));

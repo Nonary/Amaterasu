@@ -1,11 +1,13 @@
 //! Local HTTPS management service. Its exact bind and peer grant are independent
 //! of the Moonlight listeners. The browser and JSON API share one origin.
+mod assets;
 mod auth;
 mod core_updates;
 pub use core_updates::CoreUpdates;
 mod display_layout;
 mod library;
 mod phone;
+mod plugins;
 #[cfg(target_os = "linux")]
 pub(crate) use library::lutris_install_directory;
 mod logs;
@@ -33,28 +35,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
-use vibeshine_module_state::permissions;
+use vibeshine_module_state::SettingsUpdate;
 use vibeshine_sdk::{
     logging::{FailureAction, Logger, Warning},
     network::{Purpose, TcpConnection, TcpServiceNetwork},
     outcome::Decision,
-    settings::Error as SettingsError,
     state::ProtectedStateStore,
 };
-
-use vibeshine_module_state::SettingsUpdate;
-
-impl From<SettingsError> for Fault {
-    fn from(error: SettingsError) -> Self {
-        match error {
-            SettingsError::InvalidSchema | SettingsError::InvalidValue => Self::Invalid,
-            SettingsError::UnknownPlugin => Self::NotFound,
-            SettingsError::AlreadyRegistered | SettingsError::Conflict => Self::Conflict,
-            SettingsError::LimitExceeded => Self::SettingsLimit,
-            SettingsError::Unavailable => Self::Unavailable,
-        }
-    }
-}
 
 pub struct AdminService {
     addr: SocketAddr,
@@ -110,6 +97,7 @@ impl AdminService {
         let listener = network.listen_tcp(bind, &Purpose::new("Local HTTPS host management")?)?;
         let addr = listener.local_addr();
         let console = Arc::new(Console {
+            plugins: plugins::Plugins::new(pairing.plugin_manager()),
             library: library::Library::new(
                 pairing.host.records.clone(),
                 pairing.host.database.clone(),
@@ -121,7 +109,7 @@ impl AdminService {
             auth: Auth::open(protected, &pairing.host.id)?,
             pairing,
             assets,
-            updated_ui: streaming_web_console::Console::selected().unwrap_or_else(|_| {
+            updated_ui: assets::Assets::selected().unwrap_or_else(|_| {
                 let _ = vibeshine_module_state::diagnostic_logger("host.ui").log_warning(
                     "Web console update unavailable",
                     "The pinned source or selected web package failed verification",
@@ -193,6 +181,7 @@ pub struct AdminRuntime {
 }
 
 struct Console {
+    plugins: plugins::Plugins,
     library: library::Library,
     steam_sync: Mutex<()>,
     telemetry: telemetry::Telemetry,
@@ -200,7 +189,7 @@ struct Console {
     pairing: Arc<Pairing>,
     auth: Auth,
     assets: PathBuf,
-    updated_ui: Option<streaming_web_console::Console>,
+    updated_ui: Option<assets::Assets>,
     addr: SocketAddr,
     running_port: u16,
     tls: Arc<ServerConfig>,
@@ -452,7 +441,8 @@ impl Console {
                         .config
                         .save(&req.json()?, method == "POST", revision)?;
                 if let Some(logs) = &self.runtime.logs {
-                    logs.set_minimum_level(saved.revision, saved.value.minimum_log_level());
+                    logs.set_minimum_level(saved.revision, saved.value.minimum_log_level())
+                        .map_err(|_| Fault::Unavailable)?;
                 }
                 json!({"status":true, "revision":saved.revision, "appliedNow":live_changed, "deferred":deferred, "restartRequired":saved.value.port != self.running_port})
             }
@@ -492,22 +482,11 @@ impl Console {
                 return Err(Fault::Forbidden);
             }
             ("GET", "/api/plugins/permissions") => {
-                let reviews = permissions::list(&self.pairing.host.database)
-                    .map_err(|_| Fault::Unavailable)?;
-                json!({"reviews": reviews})
+                json!({"reviews": self.plugins.reviews()?})
             }
-            ("PUT", "/api/plugins/permissions") => {
-                let saved = permissions::decide(&self.pairing.host.database, req.json_as()?)
-                    .map_err(|error| {
-                        match error.downcast::<vibeshine_sdk::state::StateError>() {
-                            Ok(state) => Fault::from(*state),
-                            Err(_) => Fault::Unavailable,
-                        }
-                    })?;
-                serde_json::to_value(saved).map_err(|_| Fault::Unavailable)?
-            }
+            ("PUT", "/api/plugins/permissions") => self.plugins.decide(req.json_as()?)?,
             ("GET", "/api/plugins/settings") => {
-                let entries = self.pairing.plugin_manager().catalog()?;
+                let entries = self.plugins.catalog()?;
                 json!({"plugins": entries, "client":self.pairing.protocol.console()})
             }
             ("PUT", p) if p.starts_with("/api/plugins/settings/") => {
@@ -518,14 +497,11 @@ impl Console {
                     return Err(Fault::Invalid);
                 }
                 let disable_pairing = self.pairing.protocol.stops_pairing(id, &update.values);
-                let saved =
-                    self.pairing
-                        .plugin_manager()
-                        .save(id, update.revision, update.values)?;
+                let saved = self.plugins.save(id, update)?;
                 if disable_pairing {
                     self.pairing.stop_pairing();
                 }
-                serde_json::to_value(saved).map_err(|_| Fault::Unavailable)?
+                saved
             }
             _ => return self.service(req),
         };
@@ -612,7 +588,7 @@ impl Console {
             _ => return Err(Fault::NotFound),
         };
         let bytes = match &self.updated_ui {
-            Some(ui) => ui.get(name).ok_or(Fault::NotFound)?.to_vec(),
+            Some(ui) => ui.get(name)?,
             None => fs::read(file).map_err(|_| Fault::NotFound)?,
         };
         Ok(Response::bytes(mime, bytes))

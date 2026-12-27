@@ -15,7 +15,7 @@ members = [
     "crates/vibeshine-host",
     "crates/module-state",
 ]
-exclude = ["sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]
+exclude = ["sdk/abi", "sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]
 resolver = "3"
 
 [workspace.dependencies]

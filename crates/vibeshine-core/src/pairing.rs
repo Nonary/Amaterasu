@@ -342,7 +342,7 @@ impl Pairing {
     /// Apply the committed diagnostic threshold to the shared host log.
     pub fn apply_log_settings(&self, logs: &crate::logging::LogStore) -> Result<(), Error> {
         let snapshot = self.config.snapshot()?;
-        logs.set_minimum_level(snapshot.revision, snapshot.value.minimum_log_level());
+        logs.set_minimum_level(snapshot.revision, snapshot.value.minimum_log_level())?;
         Ok(())
     }
 

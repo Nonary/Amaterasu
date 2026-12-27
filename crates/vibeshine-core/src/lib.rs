@@ -1,4 +1,6 @@
 //! Built-in Moonlight Gen 7 pairing over host-granted HTTP and HTTPS listeners.
+// Pull the C symbol provider into the embedded host.
+extern crate streaming_abi as _;
 mod admin;
 mod artwork;
 #[cfg(target_os = "linux")]
@@ -32,7 +34,7 @@ mod moonlight;
 pub use moonlight::extensions::ClientFeature;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use moonlight::worker::{DesktopChannel, run_desktop_worker};
-pub use vibeshine_module_state::logging;
+pub use streaming_sdk::logs as logging;
 mod pairing;
 mod steam_artwork_broker;
 mod tls;
@@ -54,9 +56,9 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Describe a network denial without exposing request or peer data.
 pub fn network_denial_message(code: &str) -> String {
-    match vibeshine_network_reporting::ReasonCode::from_code(code) {
-        Some(reason) => format!("{} ({code})", reason.summary()),
-        None => "Network policy denied the operation".into(),
+    match streaming_sdk::reporting::reason(code) {
+        Ok(Some(reason)) => format!("{} ({code})", reason.summary),
+        Ok(None) | Err(_) => "Network policy denied the operation".into(),
     }
 }
 

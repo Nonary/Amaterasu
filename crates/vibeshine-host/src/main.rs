@@ -197,7 +197,7 @@ fn main() -> Result<(), Error> {
         };
         let logs = init_logs(Path::new(database))?;
         let db = vibeshine_module_state::Database::open(Path::new(database))?;
-        vibeshine_module_state::apply_saved_log_level(&db, &logs);
+        vibeshine_module_state::apply_saved_log_level(Path::new(database), &logs);
         let settings = vibeshine_module_state::PluginSettings::new(db);
         let module = vibeshine_core::capture::VirtualScreenModule::register(&settings)?;
         let frame = module.check(observers);
@@ -280,12 +280,8 @@ fn main() -> Result<(), Error> {
 }
 
 fn init_logs(database: &Path) -> Result<Arc<vibeshine_core::logging::LogStore>, Error> {
-    let logs = Arc::new(vibeshine_core::logging::LogStore::new(
-        vibeshine_module_state::log_directory(database),
-    )?);
-    let sink = logs.clone();
-    vibeshine_module_state::set_diagnostic_factory(move |owner| sink.logger(owner))
-        .map_err(io::Error::other)?;
+    let logs = Arc::new(vibeshine_core::logging::LogStore::for_database(database)?);
+    logs.install_factory()?;
     Ok(logs)
 }
 
@@ -352,7 +348,7 @@ fn encode_check(database: &Path, mut options: &[String]) -> Result<(), Error> {
     }
     let logs = init_logs(database)?;
     let db = vibeshine_module_state::Database::open(database)?;
-    vibeshine_module_state::apply_saved_log_level(&db, &logs);
+    vibeshine_module_state::apply_saved_log_level(database, &logs);
     let module = EncoderModule::open(&db)?;
     let audit = Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(64).unwrap()));
     let authority = NetworkHost::new(audit, Arc::new(StderrEmergencyLog));
@@ -441,8 +437,7 @@ fn encode_check(database: &Path, mut options: &[String]) -> Result<(), Error> {
 /// The original executable remains the service entry point. A repository
 /// cannot request activation, change the arguments, or redirect the launcher.
 fn start_installed_bundle(config: &Path) -> Result<(), Error> {
-    let package = vibeshine_module_state::updates::Package::bundle(config)?;
-    let Some(path) = package.installed_bundle()? else {
+    let Some(path) = modules::installed_bundle(config)? else {
         return Ok(());
     };
     let original = std::env::current_exe()?.canonicalize()?;
@@ -535,12 +530,10 @@ fn serve_with_operator(
         );
     }
     let logs = init_logs(database)?;
-    if let Err(error) = vibeshine_core::logging::diagnostics::Diagnostics::start(
-        &vibeshine_module_state::log_directory(database),
-    ) {
+    if let Err(error) = logs.start_diagnostics() {
         let _ = vibeshine_module_state::diagnostic_logger("vibeshine-core").log_warning(
             "Plugin diagnostics unavailable",
-            &format!("The diagnostics collector could not start ({})", error.kind()),
+            &error.message,
             "The console cannot show live plugin timings. Streaming and ordinary logs remain available.",
         );
     }

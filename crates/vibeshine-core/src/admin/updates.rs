@@ -1,36 +1,24 @@
-//! The console and the host timer share the SDK queue and the host's
-//! audited HTTPS transport.
+//! The console and the host timer share one update queue through the C API.
+mod provider;
+
 use super::{Pairing, wire::Fault};
-use crate::{Error, https};
+use crate::{Error, logging};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
+use streaming_sdk::{Endpoint, Shared, catalog as api, sys};
 use vibeshine::NetworkHost;
-use vibeshine_module_state::{
-    diagnostic_logger,
-    queue::{self, Action, Inventory, Mode, Notices, Status},
-};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Policy {
-    revision: u64,
-    mode: Mode,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Command {
-    action: Action,
-    id: Option<String>,
+#[derive(Deserialize, Default)]
+pub(super) struct Notices {
+    pub(super) available: usize,
+    pub(super) failed: bool,
+    pub(super) restart: bool,
 }
 
 /// A process-wide queue shared across management listener rebinds.
 #[derive(Clone)]
-pub struct PackageUpdates(queue::PackageUpdates);
+pub struct PackageUpdates(Shared);
 
 impl PackageUpdates {
     pub fn new(
@@ -40,90 +28,84 @@ impl PackageUpdates {
         sessions: &[PathBuf],
         capture: Option<&Path>,
     ) -> Result<Self, Error> {
-        let inventory = Inventory::distribution(bundle, env!("CARGO_PKG_VERSION"));
-        #[cfg(any(target_os = "linux", windows))]
-        let inventory = {
-            let mut inventory = inventory;
-            for path in sessions {
-                inventory.add_session(path);
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(path) = capture {
-                inventory.add_observers(path);
-            }
-            #[cfg(target_os = "linux")]
-            if let Some(path) = pairing.encoder().playback_source() {
-                inventory.add_encoder(path);
-            }
-            inventory
-        };
-        #[cfg(not(target_os = "linux"))]
-        let _ = capture;
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let _ = sessions;
-        let queue = queue::PackageUpdates::with_https(
-            pairing.host.records.clone(),
-            inventory,
-            move |request| {
-                https::get(
-                    &host,
-                    https::Request {
-                        owner: "package-updates",
-                        purpose: "Fetch signed plugin releases",
-                        origin: request.origin,
-                        path: request.path,
-                        accept: "application/octet-stream, application/json",
-                        limit: request.limit,
-                        timeout: Duration::from_secs(120),
-                        progress: request.progress,
-                    },
-                    Ok,
-                )
-                .map_err(|error| {
-                    // The broker reports only fixed diagnostics and host audit IDs.
-                    let _ = diagnostic_logger("package-updates").log_warning(
-                        "Package repository request failed",
-                        &error.to_string(),
-                        "The host did not retrieve the release file.",
-                    );
-                    error.into()
-                })
-            },
-        )?;
-        Ok(Self(queue.with_permissions(
-            pairing.plugin_settings().database().clone(),
-        )))
+        provider::publish(pairing, host, bundle, sessions, capture).map(Self)
+    }
+
+    // Endpoints are thread-affine. The grant keeps the same queue and active
+    // job alive between opens on the console and timer threads.
+    fn endpoint(&self) -> Result<Endpoint, Fault> {
+        Endpoint::open_shared(api::DOMAIN_MANAGERS, br#"{"kind":"queue"}"#, &[&self.0])
+            .map_err(|_| Fault::Unavailable)
     }
 
     pub(super) fn notices(&self) -> Notices {
-        self.0.notices()
+        self.endpoint()
+            .and_then(|mut queue| {
+                queue
+                    .call_json_empty(api::METHOD_MANAGERS_UPDATES_NOTICES)
+                    .map_err(fault)
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn status(&self) -> Result<Value, Fault> {
-        response(self.0.status()?)
+        self.endpoint()?
+            .call_json_empty(api::METHOD_MANAGERS_UPDATES_STATUS)
+            .map_err(fault)
     }
 
     pub(super) fn save(&self, body: Value) -> Result<Value, Fault> {
-        let policy: Policy = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
-        response(self.0.save(policy.revision, policy.mode)?)
+        self.endpoint()?
+            .call_json(api::METHOD_MANAGERS_UPDATES_SET_MODE, &body)
+            .map_err(fault)
     }
 
     pub(super) fn request(&self, body: Value) -> Result<Value, Fault> {
-        let command: Command = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
-        response(self.0.request(command.action, command.id.as_deref())?)
+        self.endpoint()?
+            .call_json(api::METHOD_MANAGERS_UPDATES_REQUEST, &body)
+            .map_err(fault)
     }
 
     /// Called from the distribution's existing one-minute service tick.
     pub fn tick(&self) {
-        self.0.tick();
+        if self
+            .endpoint()
+            .and_then(|mut queue| {
+                queue
+                    .call(api::METHOD_MANAGERS_UPDATES_TICK, b"")
+                    .map_err(fault)
+            })
+            .is_err()
+            && let Ok(logger) = logging::diagnostic_logger("package-updates")
+        {
+            let _ = logger.log_warning(
+                "Could not confirm the automatic update status",
+                "The package update queue is unavailable",
+                "The host will check again at the next service tick.",
+            );
+        }
     }
 
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn tick_at(&self, time: u64) {
-        self.0.tick_at(time);
+        self.endpoint()
+            .unwrap()
+            .call_json::<Value>(api::METHOD_MANAGERS_UPDATES_TICK_AT, &time)
+            .unwrap();
     }
 }
 
-fn response(status: Status) -> Result<Value, Fault> {
-    serde_json::to_value(status).map_err(|_| Fault::Unavailable)
+// Translate only documented categories. Never echo SDK diagnostics to HTTP.
+fn fault(error: streaming_sdk::Error) -> Fault {
+    if error.code == sys::STREAMING_INVALID as i32 {
+        return Fault::Invalid;
+    }
+    if error.code == sys::STREAMING_FAILED as i32 {
+        match error.message.split_once(':') {
+            Some(("conflict", _)) => return Fault::Conflict,
+            Some(("invalid_value" | "invalid_argument", _)) => return Fault::Invalid,
+            _ => {}
+        }
+    }
+    Fault::Unavailable
 }

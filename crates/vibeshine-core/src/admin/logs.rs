@@ -171,14 +171,14 @@ impl Console {
             ordered.drain(..ordered.len() - limit);
         }
         let records = ordered;
-        let is_writer = store.is_writer();
+        let status = store.status().map_err(|_| Fault::Unavailable)?;
         Ok(Response::json(json!({
             "records": records,
             "plugins": plugins,
             "truncated": truncated,
-            "healthy": is_writer.then(|| store.healthy()),
-            "dropped": store.dropped(),
-            "drop_scope": if is_writer { "writer" } else { "local" },
+            "healthy": status.is_writer.then_some(status.healthy),
+            "dropped": status.dropped,
+            "drop_scope": if status.is_writer { "writer" } else { "local" },
         })))
     }
 }

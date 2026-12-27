@@ -229,12 +229,7 @@ impl Console {
                 }
             }
             ("GET", "/api/drivers") => {
-                let claims = self
-                    .pairing
-                    .plugin_settings()
-                    .database()
-                    .driver_dependencies()
-                    .map_err(|_| Fault::Unavailable)?;
+                let claims = self.plugins.driver_claims()?;
                 json!({"drivers": crate::drivers::inventory_with_claims(claims)})
             }
             ("GET", "/api/session/status") => {
@@ -275,10 +270,9 @@ impl Console {
                 }
             }
             ("GET", "/api/diagnostics") => {
-                let diagnostics = crate::logging::diagnostics::Diagnostics::current()
+                let data = crate::logging::diagnostics_json()
+                    .map_err(|_| Fault::Unavailable)?
                     .ok_or(Fault::Unavailable)?;
-                let snapshot = diagnostics.snapshot();
-                let data = serde_json::to_vec(&*snapshot).map_err(|_| Fault::Unavailable)?;
                 return Ok(Response::bytes("application/json; charset=utf-8", data));
             }
             ("GET", "/api/logs") if args.get("format").map(String::as_str) == Some("json") => {
