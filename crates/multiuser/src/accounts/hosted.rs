@@ -404,8 +404,8 @@ fn host(request: &Request) -> Result<(), Stage> {
         return Err(Stage::Token);
     }
     let exe = std::env::current_exe()
-        .map_err(|_| Stage::Worker)?
-        .with_file_name("vibeshine-core.exe");
+        .and_then(|path| streaming_seat_helpers::worker_for_helper(&path))
+        .map_err(|_| Stage::Worker)?;
     let exe = exe.to_str().ok_or(Stage::Worker)?;
     let command = if request.vhf {
         "managed-worker-vhf"

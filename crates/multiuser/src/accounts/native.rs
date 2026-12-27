@@ -300,9 +300,9 @@ impl Player {
         if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(NO_WORKER);
         }
-        let path = std::env::current_exe()
+        let path = super::helper_directory()
             .map_err(|_| NO_WORKER)?
-            .with_file_name("Amaterasu-Worker.ps1");
+            .join("Amaterasu-Worker.ps1");
         if !path.is_file() {
             return Err("Install the matching Amaterasu desktop worker beside the Windows host");
         }

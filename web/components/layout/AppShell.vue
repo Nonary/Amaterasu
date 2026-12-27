@@ -20,7 +20,15 @@ const isCompact = ref(compactQuery.matches);
 const compactNavigation = computed(
   () => !isMobile.value && (isCompact.value || system.navCollapsed),
 );
-const notices = computed(() => system.pluginNotices ?? system.metadata);
+const notices = computed(() => {
+  const packages = system.pluginNotices ?? system.metadata;
+  const core = system.coreNotices ?? system.metadata;
+  return {
+    pluginUpdates: (packages?.pluginUpdates ?? 0) + (core?.coreUpdates ?? 0),
+    pluginUpdateIssue: packages?.pluginUpdateIssue || core?.coreUpdateIssue,
+    pluginRestartRequired: packages?.pluginRestartRequired,
+  };
+});
 const packageNotice = computed(() => {
   const summary = notices.value;
   return [

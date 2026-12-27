@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn signed_pacing_parameters_tune_response_without_reassigning_work() {
+    let mut c = Controller::new(120., 50, false);
+    c.policy = PacingPolicy::decode(&[1, 3, 4, 75, 85, 15]).unwrap();
+    let high = Load {
+        game: 90.,
+        seat: 90.,
+        total: 95.,
+    };
+    assert_eq!(c.update(high, 120.), 90.);
+    let low = Load {
+        game: 25.,
+        seat: 25.,
+        total: 35.,
+    };
+    for _ in 0..3 {
+        assert_eq!(c.update(low, 90.), 90.);
+    }
+    assert!((c.update(low, 90.) - 91.35).abs() < 1e-6);
+    for _ in 0..200 {
+        c.update(low, 120.);
+    }
+    assert_eq!(c.cap, 120.);
+    assert_eq!(c.budget, 50.);
+    assert!(!c.borrow);
+}
+
 fn trace(primary: f64, own: f64, fps: f64, borrow: bool) -> Vec<f64> {
     let mut controller = Controller::new(120., 60, borrow);
     controller.cap = 100.;

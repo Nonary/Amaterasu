@@ -1313,10 +1313,43 @@
       "stats": "Statistics",
       "settings": "Settings"
     },
+    "core_updates": {
+      "title": "Core module updates",
+      "managed": "{count} module connected | {count} modules connected",
+      "unavailable": "Module status unavailable",
+      "busy": "The host is processing module updates…",
+      "check_all": "Check all",
+      "changed": "Selection updated",
+      "bulk": "Update all checks every connected module again and installs the latest verified releases.",
+      "automatic": "Automatic module updates",
+      "schedule": {
+        "check": "The host checks for new versions and shows updates here.",
+        "install": "The host checks for new versions and installs them without restarting."
+      },
+      "channel": "Module release channel",
+      "channels": {
+        "stable": "Stable",
+        "pre-release": "Pre-release",
+        "canary": "Canary"
+      },
+      "cadence": "Canary builds run every 4 hours. Pre-release follows Canary by 7 days and Stable by 14 days.",
+      "scope": "Switching channels keeps your automatic update setting. Each channel remembers its selected versions.",
+      "activation": "Selected versions load when the component starts again. Updates leave active streams running.",
+      "selected": "Selected {version}",
+      "bundled": "Bundled {version}",
+      "check": "Check",
+      "check_one": "Check {name}",
+      "rollback": "Roll back",
+      "rollback_one": "Roll back {name}",
+      "confirm": "Roll back {name}?",
+      "restore": "The previous verified version will load next time. If it is unavailable, the host will use the bundled version. To update again, you’ll need a newer release.",
+      "no_sources": "{count} module without a source | {count} modules without a source",
+      "setup": "Set STREAMING_MODULES on the host to the absolute path of a configuration file with a trusted publisher key and repository for each module."
+    },
     "packages": {
       "title": "Package updates",
       "bundle": "Built-in plugins",
-      "bundle_hint": "The built-in plugins and the host executable update together.",
+      "bundle_hint": "This package updates the host executable and its bundled plugins. Core modules have separate update controls below.",
       "includes": "Includes {names}.",
       "check": "Check for updates",
       "recheck": "Check again",

@@ -1,5 +1,62 @@
 # Plugin package updates
 
+## Core modules
+
+In the local management console, open **Plugins → Core module updates**.
+Check or update all configured modules or choose one to update or roll back.
+The host remembers the automatic mode independently from worker and bundle
+updates. It defaults to off. Choose Stable (default), Pre-Release or Canary here or with
+`vibeshine-core modules updater channel canary`. Canary checks main every
+four hours. Pre-Release follows by seven days and Stable by fourteen.
+Each channel has separate selections and rollback history. A change applies
+when a component next loads. Notify-only and install modes check every four
+hours while the service runs. Custom `STREAMING_MODULES` sources override
+GitHub channels and retain a six-hour interval.
+The browser cannot change feed URLs or signing keys. See the
+[shared updater guide](../sdk/modules/README.md#core-module-self-updater)
+for provisioning, scheduling and the JSON command interface.
+
+```sh
+vibeshine-core modules updater status
+vibeshine-core modules updater check
+vibeshine-core modules updater update host.ui
+vibeshine-core modules updater policy check
+```
+
+Run `vibeshine-core modules list` to see the components supported by this build.
+The [Streaming SDK module guide](../sdk/modules/README.md) describes the
+publisher pins in `STREAMING_MODULES`, provider builds and rollback. Both the CLI and the console use this store. Worker packages and the
+distribution bundle keep their own update settings. For example, to change only the [web console](../sdk/modules/web-console/README.md)
+after configuring its trusted publisher, run
+
+```sh
+vibeshine-core modules check host.ui
+vibeshine-core modules update host.ui
+vibeshine-core modules status host.ui
+```
+
+Restart the management listener and reload the browser to see the new build.
+Use `vibeshine-core modules rollback host.ui` and restart the listener to undo it.
+Keep the original web directory installed. A running listener holds one verified
+asset set. Incompatible API changes require a matching host release.
+
+On Linux, the regular `host.input` feed updates the keyboard map. To update
+the native input stack, audio, display, encoder and other linked providers
+independently, build the modular distribution from the host checkout.
+
+```sh
+python3 -B sdk/modules/distribution.py build host . out/host --target-dir target/modular
+out/host/vibeshine-core modules list
+```
+
+On Windows x64, build the capture provider with
+`cargo build --release --locked -p vibeshine-windows-capture --example windows_capture`.
+The signed capture, VHF, pointer, keyboard and mouse providers use separate
+release IDs. The [managed seat package](../sdk/modules/seat-helpers/README.md)
+has its own machine-wide approval and installation requirements.
+
+## Worker and distribution packages
+
 Amaterasu uses the [Streaming-SDK update queue](../sdk/host-plugins/src/queue.rs) and keeps the existing management routes, timer, settings namespace and network broker. The [publisher command](../scripts/publish_plugin_update.py) forwards to the SDK. Other hosts can use the [standalone manager](../sdk/host-plugins/README.md) with their own bundle IDs and storage.
 
 For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).

@@ -139,9 +139,8 @@ fn remote_output(size: (u32, u32), logger: &Logger) -> Result<CaptureOutput, cra
     if !active_rdp() {
         return Err("An active non-console RDP desktop is required".into());
     }
-    let _dpi = DpiScope::enter(logger)?;
-    let monitor = gdi::sole_monitor()?.output();
-    if (monitor.width, monitor.height) != size || monitor.devices.len() > 1 {
+    let monitor = CaptureOutput::sole_monitor(logger)?;
+    if (monitor.width, monitor.height) != size || monitor.devices().len() > 1 {
         return Err("The remote output does not match the requested single display".into());
     }
     Ok(monitor)
@@ -171,7 +170,7 @@ pub(crate) fn verify_remote_output(
     // GDI reports name, size and devices. A prepared HDR output also
     // pins a DXGI adapter, which must be checked against DXGI itself.
     let current = remote_output((output.width, output.height), logger)?;
-    if current.name != output.name || current.devices != output.devices {
+    if current.name != output.name || current.devices() != output.devices() {
         return Err("The isolated display changed".into());
     }
     if output.adapter.is_some() {
@@ -189,8 +188,7 @@ pub(crate) fn prepare_remote_output(
     // An RDS IDD starts at its own default mode. The display engine
     // applies the negotiated size after PLAY, using this same monitor.
     let size = if display::remote_snapshot().is_ok() {
-        let _dpi = DpiScope::enter(&logger)?;
-        let current = gdi::sole_monitor()?.output();
+        let current = CaptureOutput::sole_monitor(&logger)?;
         (current.width, current.height)
     } else {
         size

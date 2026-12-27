@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 };
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Observation {
+pub struct Observation {
     pub switched: bool,
     pub secure: Option<bool>,
     pub saver: Option<bool>,
@@ -93,7 +93,7 @@ impl Input {
     }
 }
 
-pub(crate) fn observe() -> Observation {
+pub fn observe() -> Observation {
     let secure = match Input::open() {
         Ok(input) => input.secure(),
         Err(ERROR_ACCESS_DENIED) => Some(true),
@@ -181,14 +181,14 @@ unsafe extern "system" fn switched(
     SWITCHED.set(true);
 }
 
-pub(crate) struct SwitchMonitor {
+pub struct SwitchMonitor {
     hook: HWINEVENTHOOK,
     next: Instant,
     logger: Logger,
 }
 
 impl SwitchMonitor {
-    pub(crate) fn start(logger: &Logger) -> Option<Self> {
+    pub fn start(logger: &Logger) -> Option<Self> {
         SWITCHED.set(false);
         // SAFETY: a static callback in this process, restricted to desktop
         // transitions. No window data or foreign process memory is accessed.
@@ -218,7 +218,7 @@ impl SwitchMonitor {
         })
     }
 
-    pub(crate) fn changed(&mut self, now: Instant) -> bool {
+    pub fn changed(&mut self, now: Instant) -> bool {
         if now < self.next {
             return false;
         }

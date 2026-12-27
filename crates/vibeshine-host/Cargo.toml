@@ -17,8 +17,10 @@ desktop-text = ["dep:streaming-redirection"]
 bundled = ["dep:vibeshine-apollo"]
 
 [dependencies]
+streaming-web-console = { path = "../../sdk/modules/web-console" }
+streaming-device-output = { path = "../../sdk/modules/device-output" }
 streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }
-streaming-updates = { path = "../../sdk/modules/updates" }
+streaming-updates.workspace = true
 vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions", optional = true }
 vibeshine = { path = "../.." }
 vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat", optional = true }
@@ -34,7 +36,11 @@ zeroize = "1"
 [target.'cfg(any(target_os = "linux", target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
 ctrlc = { version = "3.5", features = ["termination"] }
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+vibeshine-windows-capture = { path = "../windows-capture" }
+
 [target.'cfg(windows)'.dependencies]
+streaming-seat-helpers = { path = "../../sdk/modules/seat-helpers" }
 vibeshine-multiuser = { path = "../multiuser", optional = true }
 
 vibeshine-sdk-security = { workspace = true, optional = true }

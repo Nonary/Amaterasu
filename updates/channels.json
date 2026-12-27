@@ -1,0 +1,53 @@
+{
+  "repository": "Nonary/Amaterasu",
+  "keys": {
+    "canary": "5d5de6a9bb3487c017968f9cb1c200ac1c08c6eeaeb21c85917920c47045d5b4",
+    "pre-release": "e4485a305979f2a0ecd4a7ff788c0cc429a6b7cb233ec5d59b604a9f88852c02",
+    "stable": "715b52962bfd6524f18ba3e3abc619897ae3e1f564d2dfe45c182f9f4f76f1ea"
+  },
+  "modules": [
+    {
+      "id": "host.ui",
+      "contract": "web-console/1",
+      "targets": [
+        "any"
+      ]
+    },
+    {
+      "id": "host.input",
+      "contract": "vk-hid-evdev/1",
+      "targets": [
+        "any"
+      ]
+    },
+    {
+      "id": "host.pointer",
+      "contract": "pointer-output/1",
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    {
+      "id": "host.desktop-input",
+      "contract": "desktop-input/1",
+      "targets": [
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    {
+      "id": "host.vhf",
+      "contract": "vhf-port/1",
+      "targets": [
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    {
+      "id": "host.capture",
+      "contract": "windows-capture/1",
+      "targets": [
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  ]
+}

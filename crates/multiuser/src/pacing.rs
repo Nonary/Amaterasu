@@ -1,5 +1,6 @@
 //! Soft execution-time budget for one presenting Windows game.
 use std::collections::BTreeMap;
+use streaming_seat_helpers::PacingPolicy;
 
 #[cfg(windows)]
 mod channel;
@@ -103,6 +104,7 @@ fn measure(
 
 #[derive(Clone)]
 struct Controller {
+    policy: PacingPolicy,
     budget: f64,
     borrow: bool,
     ceiling: f64,
@@ -118,6 +120,11 @@ struct Controller {
 impl Controller {
     fn new(ceiling: f64, budget: u8, borrow: bool) -> Self {
         Self {
+            #[cfg(all(windows, not(test)))]
+            policy: super::accounts::seat_release()
+                .map_or(PacingPolicy::BUNDLED, |release| release.pacing),
+            #[cfg(any(not(windows), test))]
+            policy: PacingPolicy::BUNDLED,
             budget: budget.into(),
             borrow,
             ceiling,
@@ -162,12 +169,13 @@ impl Controller {
             self.spare = 0;
             self.starved = 0;
             self.overloaded += 1;
-            if self.overloaded >= 2 {
+            if self.overloaded >= self.policy.overload_samples {
                 // game / fps is measured GPU execution per delivered frame.
                 // Only other work in this seat consumes the same allocation.
                 let available = (target - (load.seat - load.game)).max(0.);
                 let affordable = fps * available / load.game;
-                self.cap = affordable.clamp((self.cap * 0.65).max(floor), self.cap);
+                self.cap =
+                    affordable.clamp((self.cap * self.policy.overload_floor).max(floor), self.cap);
                 self.reset_trend();
             }
         } else if load.total >= 98.5
@@ -180,16 +188,18 @@ impl Controller {
             self.starved = self.starved.saturating_add(1);
             // A brief recovery between bursts of contention must not let
             // another desktop ratchet this seat down to the minimum.
-            if self.starved >= 3 && self.recover_to.is_none() {
+            if self.starved >= self.policy.contention_samples && self.recover_to.is_none() {
                 self.recover_to = Some(self.cap);
-                self.cap = (fps * 0.98).max(self.cap * 0.85).max(floor);
+                self.cap = (fps * 0.98)
+                    .max(self.cap * self.policy.contention_floor)
+                    .max(floor);
             }
         } else if load.total < 93. && load.seat < target - 3. && fps >= self.cap * 0.94 {
             self.overloaded = 0;
             self.starved = 0;
             self.spare += 1;
-            if self.spare >= 3 {
-                self.cap = (self.cap * 1.025).min(self.ceiling);
+            if self.spare >= self.policy.recovery_samples {
+                self.cap = (self.cap * self.policy.recovery_multiplier).min(self.ceiling);
                 if self.recover_to.is_some_and(|prior| self.cap >= prior) {
                     self.recover_to = None;
                 }

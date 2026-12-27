@@ -17,7 +17,12 @@ export interface PluginNotices {
   pluginRestartRequired?: boolean;
 }
 
-export interface HostMetadata extends ReadinessMetadata, PluginNotices {
+export interface CoreNotices {
+  coreUpdates?: number;
+  coreUpdateIssue?: boolean;
+}
+
+export interface HostMetadata extends ReadinessMetadata, PluginNotices, CoreNotices {
   client?: import('@/services/clientConsole').ClientConsole;
   gpus?: Array<{
     description?: string;
@@ -59,6 +64,7 @@ export const useSystemStore = defineStore('system', () => {
   const metadata = ref<HostMetadata | null>(null);
   // The Plugins page polls the queue more often than the general host status.
   const pluginNotices = ref<PluginNotices>();
+  const coreNotices = ref<CoreNotices>();
   const session = ref<SessionStatus | null>(null);
   const loadingHost = ref(false);
   const error = ref('');
@@ -213,6 +219,7 @@ export const useSystemStore = defineStore('system', () => {
     needsLogin,
     needsSetup,
     pluginNotices,
+    coreNotices,
     refreshHost,
     restartRequired,
     session,

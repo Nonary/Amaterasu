@@ -4,6 +4,59 @@ use std::{fs, path::Path, process::Command};
 use vibeshine_module_state::updates::Package;
 
 #[test]
+fn host_channels_persist_across_processes_and_respect_custom_sources() {
+    let root = std::env::temp_dir().join(format!("vibeshine-channels-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let custom = root.join("custom.json");
+    fs::write(&custom, "{}").unwrap();
+    let run = |args: &[&str], external: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vibeshine-core"));
+        cmd.current_dir(&root)
+            .env("HOME", &root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env_remove("STREAMING_MODULES")
+            .env_remove("STREAMING_MODULAR_HOST")
+            .args(["modules", "updater"])
+            .args(args);
+        if external {
+            cmd.env("STREAMING_MODULES", &custom);
+        }
+        cmd.output().unwrap()
+    };
+    let report = |args: &[&str], external| -> serde_json::Value {
+        let output = run(args, external);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let initial = report(&["status"], false);
+    assert_eq!(initial["channel"], "stable");
+    assert!(
+        initial["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == "host.ui" && entry["configured"] == true)
+    );
+    for channel in ["pre-release", "canary", "stable"] {
+        assert_eq!(report(&["channel", channel], false)["channel"], channel);
+        assert_eq!(report(&["status"], false)["channel"], channel);
+    }
+    assert!(!run(&["channel", "nightly"], false).status.success());
+    assert!(report(&["status"], true)["channel"].is_null());
+    assert!(!run(&["channel", "canary"], true).status.success());
+    assert_eq!(report(&["status"], false)["channel"], "stable");
+    let path = root.join("state/vibeshine2/module-channels.json");
+    assert!(path.with_extension("installed").is_dir());
+    assert!(!path.exists());
+    assert_eq!(fs::read(custom).unwrap(), b"{}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn launcher_selects_only_the_installed_verified_bundle() {
     let root = std::env::temp_dir().join(format!("vibeshine-startup-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

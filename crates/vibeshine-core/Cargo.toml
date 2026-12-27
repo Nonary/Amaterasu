@@ -6,6 +6,8 @@ publish = false
 build = "../host-platform.rs"
 
 [dependencies]
+streaming-web-console = { path = "../../sdk/modules/web-console" }
+streaming-device-output = { path = "../../sdk/modules/device-output" }
 vibeshine-sdk-security.workspace = true
 vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices" }
 vibeshine = { path = "../.." }
@@ -47,6 +49,7 @@ mdns-sd = { version = "0.21", default-features = false }
 socket2 = "0.6"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+vibeshine-windows-capture = { path = "../windows-capture" }
 vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["software-av1"] }
 vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
 vibeshine-audio = { path = "../../sdk/modules/host/audio" }
@@ -58,6 +61,7 @@ vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["pyrowa
 vibeshine-encode-pyrowave = { path = "../../sdk/modules/host/encode-pyrowave" }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
+vibeshine-windows-capture = { path = "../windows-capture", features = ["test-devices"] }
 vibeshine-multiuser = { path = "../multiuser" }
 
 [dev-dependencies]

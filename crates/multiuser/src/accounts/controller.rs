@@ -33,7 +33,7 @@ fn unavailable() -> io::Error {
 pub fn enabled() -> bool {
     std::env::var_os("VIBESHINE_MULTIUSER_RDP").as_deref() == Some("1".as_ref())
         && crate::seat_capability() == Some("console")
-        && std::env::current_exe().is_ok_and(|exe| {
+        && super::helper_directory().is_ok_and(|directory| {
             [
                 "ManagedSeatController.ps1",
                 "ManagedSeatController.cs",
@@ -41,7 +41,7 @@ pub fn enabled() -> bool {
                 "ChildDesktop.cs",
             ]
             .iter()
-            .all(|file| exe.with_file_name(file).is_file())
+            .all(|file| directory.join(file).is_file())
         })
 }
 
@@ -170,7 +170,7 @@ impl Controller {
         frame.extend_from_slice(&user.sid);
         let size = (frame.len() - 2) as u16;
         frame[..2].copy_from_slice(&size.to_le_bytes());
-        let exe = std::env::current_exe()?;
+        let directory = super::helper_directory()?;
         let shell =
             std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(unavailable)?)
                 .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -188,7 +188,7 @@ impl Controller {
         };
         let mut child = Command::new(shell)
             .args(["-STA", "-NoProfile", "-NonInteractive", "-File"])
-            .arg(exe.with_file_name("ManagedSeatController.ps1"))
+            .arg(directory.join("ManagedSeatController.ps1"))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

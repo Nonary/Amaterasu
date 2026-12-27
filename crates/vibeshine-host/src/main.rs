@@ -11,6 +11,7 @@ use vibeshine_sdk::{
 };
 use zeroize::Zeroizing;
 
+mod modules;
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 mod portable;
 #[path = "../session-providers.rs"]
@@ -138,33 +139,18 @@ fn desktop_grants(
 fn main() -> Result<(), Error> {
     // Confine an inherited capability before any other thread can copy it.
     let elevated = vibeshine_priority::adopt()?;
+    if modules::register_channels().is_err() {
+        let _ = vibeshine_module_state::diagnostic_logger("core-updates").log_warning(
+            "Built-in update channels are unavailable",
+            "The host could not register its bundled publishers or locate account state",
+            "The host can still use its bundled modules.",
+        );
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if matches!(args.as_slice(), [command, action] if command == "modules" && action == "list") {
-        // The distribution bootstrap already listed the combined libraries.
-        if std::env::var_os("STREAMING_MODULAR_HOST").is_some() {
-            return Ok(());
-        }
-        streaming_updates::describe(&streaming_input::HOST);
-        if let Some(module) = vibeshine_core::encoder_module() {
-            streaming_updates::describe(&module);
-        }
-        return Ok(());
-    }
-    if let [command, action, id] = args.as_slice()
+    if let [command, rest @ ..] = args.as_slice()
         && command == "modules"
-        && id == streaming_input::HOST.id
     {
-        return streaming_updates::command(&streaming_input::HOST, action);
-    }
-    if let [command, action, id] = args.as_slice()
-        && command == "modules"
-        && let Some(module) = vibeshine_core::encoder_module()
-        && id == module.id
-    {
-        return streaming_updates::command(&module, action);
-    }
-    if args.first().is_some_and(|command| command == "modules") {
-        return Err("usage: modules list | modules status|check|update|rollback ID".into());
+        return modules::command(rest);
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let [command, w, h] = args.as_slice()
@@ -629,6 +615,7 @@ fn serve_with_operator(
     if let Some(port) = init_port {
         pairing.initialize_port(port)?;
     }
+    let core_updates = vibeshine_core::CoreUpdates::new(modules::updater);
     let port_logger = vibeshine_module_state::diagnostic_logger("vibeshine-core");
     #[cfg(moonlight_host)]
     let discovery_logger = vibeshine_module_state::diagnostic_logger("moonlight-discovery");
@@ -719,6 +706,7 @@ fn serve_with_operator(
                         moonlight_http_port: Some(moonlight.http_addr().port()),
                         audit: Some(audit.clone()),
                         updates: Some(updates.clone()),
+                        core_updates: Some(core_updates.clone()),
                         restart: Some(restart.clone()),
                         logs: Some(logs.clone()),
                     },
@@ -787,6 +775,7 @@ fn serve_with_operator(
                 discovery_failed = result.is_err();
             }
             updates.tick();
+            core_updates.tick();
             if let Err(error) = console.sync_game_libraries() {
                 eprintln!("Could not read game integration settings: {error}");
             }

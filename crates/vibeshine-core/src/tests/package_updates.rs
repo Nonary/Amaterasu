@@ -168,6 +168,165 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn core_updates_share_one_authenticated_background_job_and_recover() {
+    const ROUTE: &str = "/api/core-updates";
+    let fixture = Fixture::new();
+    let pairing = Arc::new(
+        Pairing::open_with_protected(&fixture.db.0, fixture.vault.as_ref(), |_| {}).unwrap(),
+    );
+    let (send, receive) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let updates = CoreUpdates::new(move |action, argument| {
+        send.send((action.to_owned(), argument.map(str::to_owned)))
+            .unwrap();
+        match action {
+            "check" => wait
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            "update" => return Err("private directory and feed URL".into()),
+            _ => (),
+        }
+        Ok(json!({
+            "mode":argument.filter(|_| action == "policy").unwrap_or("off"),
+            "channel":argument.filter(|_| action == "channel").unwrap_or("stable"),
+            "modules":[{"id":"host.ui","configured":true,"available":(action == "check").then_some("1.2.3"),"error":null}]
+        }))
+    });
+    let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut grants = PluginNetworkGrants::default();
+    grants.allow_tcp_listen(bind, [Ipv4Addr::LOCALHOST.into()]);
+    let network = fixture.host.plugin_network("core-update-test", grants);
+    let admin = AdminService::start_managed(
+        pairing.clone(),
+        fixture.vault.clone(),
+        &network,
+        bind,
+        &fixture.root,
+        0,
+        AdminRuntime {
+            core_updates: Some(updates.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut client = Client {
+        addr: admin.local_addr(),
+        pin: pairing.host.cert.clone(),
+        cookie: String::new(),
+        csrf: String::new(),
+    };
+    let settled = |client: &Client| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let snapshot = client.json("GET", ROUTE, None);
+            if snapshot["busy"] == false {
+                break snapshot;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        client
+            .call("GET", ROUTE, None)
+            .0
+            .starts_with("HTTP/1.1 401")
+    );
+    updates.tick();
+    assert_eq!(next(), ("tick".into(), None));
+    fixture.login(&mut client);
+    assert_eq!(settled(&client)["report"]["mode"], "off");
+    let check = Some(json!({"action":"check"}));
+    let token = std::mem::take(&mut client.csrf);
+    assert!(
+        client
+            .call("POST", ROUTE, check.clone())
+            .0
+            .starts_with("HTTP/1.1 400")
+    );
+    client.csrf = token;
+    for invalid in [
+        json!({"action":"check","repository":"https://untrusted.example"}),
+        json!({"action":"policy","mode":"install","id":"host.ui"}),
+        json!({"action":"policy","mode":"unsupported"}),
+        json!({"action":"channel","channel":"nightly"}),
+        json!({"action":"channel","channel":"stable","repository":"https://untrusted.example"}),
+        json!({"action":"channel","channel":"canary","id":"host.ui"}),
+        json!({"action":"channel","channel":null}),
+        json!({"action":"tick"}),
+        json!({"action":"rollback"}),
+        json!({"action":"update","id":null}),
+        json!({"action":"update","id":"unknown"}),
+    ] {
+        assert!(
+            client
+                .call("POST", ROUTE, Some(invalid))
+                .0
+                .starts_with("HTTP/1.1 400")
+        );
+    }
+    for channel in ["pre-release", "canary", "stable"] {
+        client.json(
+            "POST",
+            ROUTE,
+            Some(json!({"action":"channel","channel":channel})),
+        );
+        assert_eq!(next(), ("channel".into(), Some(channel.into())));
+        assert_eq!(settled(&client)["report"]["channel"], channel);
+    }
+    assert_eq!(client.json("POST", ROUTE, check.clone())["busy"], true);
+    assert_eq!(next(), ("check".into(), None));
+    // The task deliberately waits for us while the listener remains usable.
+    updates.tick();
+    assert!(
+        client
+            .call("POST", ROUTE, check)
+            .0
+            .starts_with("HTTP/1.1 409")
+    );
+    assert_eq!(client.json("GET", ROUTE, None)["busy"], true);
+    release.send(()).unwrap();
+    assert_eq!(
+        settled(&client)["report"]["modules"][0]["available"],
+        "1.2.3"
+    );
+    assert_eq!(client.json("GET", "/api/metadata", None)["coreUpdates"], 1);
+    client.json(
+        "POST",
+        ROUTE,
+        Some(json!({"action":"update","id":"host.ui"})),
+    );
+    assert_eq!(next(), ("update".into(), Some("host.ui".into())));
+    let failed = settled(&client);
+    assert!(failed["error"].is_string());
+    assert!(!failed.to_string().contains("private directory"));
+    assert_eq!(
+        client.json("GET", "/api/metadata", None)["coreUpdateIssue"],
+        true
+    );
+    client.json(
+        "POST",
+        ROUTE,
+        Some(json!({"action":"policy","mode":"check"})),
+    );
+    assert_eq!(next(), ("policy".into(), Some("check".into())));
+    let recovered = settled(&client);
+    assert_eq!(recovered["report"]["mode"], "check");
+    assert!(recovered["error"].is_null());
+    client.json(
+        "POST",
+        ROUTE,
+        Some(json!({"action":"rollback","id":"host.ui"})),
+    );
+    assert_eq!(next(), ("rollback".into(), Some("host.ui".into())));
+    assert!(settled(&client)["error"].is_null());
+}
+
 fn settled(client: &Client) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

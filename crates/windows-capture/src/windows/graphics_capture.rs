@@ -355,7 +355,9 @@ impl Session {
         Ok(Some(Picture {
             replay: false,
             frame,
-            degraded: copy.degraded,
+            degraded: copy
+                .degraded
+                .map(|(reason, effect)| (reason.into(), effect.into())),
         }))
     }
 

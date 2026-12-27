@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 
 import { useI18n } from 'vue-i18n';
 import CommandList from '@/components/plugins/CommandList.vue';
 import { validCommands } from '@/components/plugins/commands';
+import CoreUpdates from '@/components/plugins/CoreUpdates.vue';
 import PackageUpdates from '@/components/plugins/PackageUpdates.vue';
 import PluginPermissions from '@/components/plugins/PluginPermissions.vue';
 import PluginDriverList from '@/components/plugins/PluginDriverList.vue';
@@ -109,6 +110,7 @@ onBeforeUnmount(() => lifetime.abort());
       </template>
     </PageHeader>
     <PackageUpdates :plugins="catalog?.plugins" @permissions-changed="permissions?.refresh()" />
+    <CoreUpdates />
     <PluginPermissions ref="permissions" />
     <PluginDriverList />
     <LoadingSkeleton v-if="loading" :lines="4" :label="t('ui.plugins.loading')" />

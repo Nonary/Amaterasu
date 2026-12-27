@@ -34,7 +34,7 @@ use vibeshine_sdk::{
 /// Query the same v2 endpoint used for input, without creating a controller.
 #[cfg(windows)]
 pub(crate) fn inspect_driver() -> io::Result<String> {
-    native::connect().map(|driver| driver.description())
+    native::connect(&Logger::stderr("vhf-inspect")).map(|driver| driver.description())
 }
 
 #[cfg(windows)]
@@ -47,10 +47,13 @@ pub(in crate::moonlight) fn install(
 ) {
     let backend = match player_one {
         Some(route) => Backend::Retained(route),
-        None => Backend::session(
-            context,
-            Pads::new(mode, context.logger().clone(), native::connect),
-        ),
+        None => {
+            let logger = context.logger().clone();
+            Backend::session(
+                context,
+                Pads::new(mode, logger.clone(), move || native::connect(&logger)),
+            )
+        }
     };
     bind(context, backend, input, feedback);
 }

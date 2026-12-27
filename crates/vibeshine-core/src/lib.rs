@@ -40,7 +40,7 @@ mod web;
 #[cfg(any(all(windows, target_arch = "x86_64"), all(test, target_os = "linux")))]
 pub mod windows_providers;
 
-pub use admin::{AdminRuntime, AdminService, PackageUpdates};
+pub use admin::{AdminRuntime, AdminService, CoreUpdates, PackageUpdates};
 #[cfg(target_os = "linux")]
 pub use capture_plugins::CapturePlugins;
 pub use http::PairingService;

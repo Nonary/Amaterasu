@@ -41,7 +41,7 @@ namespace Amaterasu {
         Stopwatch deadline;
         SecurityIdentifier owner;
         NamedPipeServerStream pipe;
-        string worker, taskName;
+        string worker, helper, taskName;
         dynamic taskFolder;
         Stream input;
         bool connecting, hosted;
@@ -122,7 +122,7 @@ namespace Amaterasu {
             // Task Scheduler's Hidden flag only hides the task listing. Launch
             // the console binary without a console, preserving the worker PID
             // and executable checks on the pipe below.
-            action.Path = Path.Combine(Path.GetDirectoryName(worker), "amaterasu-seat.exe");
+            action.Path = helper;
             action.WorkingDirectory = Path.GetDirectoryName(worker);
             bool nativePad = Environment.GetEnvironmentVariable("VIBESHINE_MANAGED_VHF") == "1";
             action.Arguments = hosted
@@ -358,7 +358,7 @@ namespace Amaterasu {
                         (mode != 1 && !(user.StartsWith("svc-amaterasu-") || user.StartsWith("svc-ama-"))) ||
                         owner.Equals(WindowsIdentity.GetCurrent().User) ||
                         !owner.Equals(new NTAccount(domain, user).Translate(typeof(SecurityIdentifier))) ||
-                        !File.Exists(worker) || !File.Exists(Path.Combine(Path.GetDirectoryName(worker), "amaterasu-seat.exe"))) throw new InvalidDataException();
+                        !File.Exists(worker) || !File.Exists(helper)) throw new InvalidDataException();
                     if (memory.Position != memory.Length || width < 640 || height < 480 ||
                         user.Length > 20 || user.Contains("\"") || domain.Length > 64 ||
                         user.IndexOf('\0') >= 0 || domain.IndexOf('\0') >= 0 ||
@@ -410,7 +410,7 @@ namespace Amaterasu {
                 }
             } finally { password = null; Array.Clear(frame, 0, frame.Length); }
         }
-        public static int Run(string executable) {
+        public static int Run(string executable, string seatHelper) {
             if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA ||
                 !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
             uint console = WTSGetActiveConsoleSessionId();
@@ -425,7 +425,7 @@ namespace Amaterasu {
                 StartPosition = FormStartPosition.Manual, Left = -32000, Top = -32000,
                 Width = 64, Height = 64 };
             var controller = new ManagedSeatController { Dock = DockStyle.Fill,
-                console = console, form = form, worker = executable, input = input, deadline = Stopwatch.StartNew() };
+                console = console, form = form, worker = executable, helper = seatHelper, input = input, deadline = Stopwatch.StartNew() };
             form.Controls.Add(controller);
             form.Shown += (sender, e) => {
                 try {

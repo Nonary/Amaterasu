@@ -165,3 +165,37 @@ impl Route {
         }
     }
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+fn converter(logger: &Logger) -> streaming_device_output::Pointer {
+    streaming_device_output::Pointer::selected().unwrap_or_else(|_| {
+        let _ = logger.log_warning(
+            "Pointer provider update unavailable",
+            "The selected host.pointer release could not be verified or loaded",
+            "The session uses the bundled mouse, touch and pen conversion",
+        );
+        streaming_device_output::Pointer::default()
+    })
+}
+
+/// Converters perform no writes. It is safe to replace a broken converter
+/// before submission, never after a partial or unacknowledged OS write.
+#[cfg(any(windows, target_os = "linux"))]
+fn convert(
+    provider: &mut streaming_device_output::Pointer,
+    request: &streaming_device_output::Request,
+    logger: &Logger,
+) -> std::io::Result<streaming_device_output::platform::Response> {
+    match provider.convert(request) {
+        Err(_) if provider.is_updated() => {
+            let _ = logger.log_warning(
+                "Pointer conversion update rejected",
+                "The selected converter did not produce a valid device record",
+                "The current pointer helper switches to the bundled converter before delivery",
+            );
+            *provider = streaming_device_output::Pointer::default();
+            provider.convert(request)
+        }
+        result => result,
+    }
+}

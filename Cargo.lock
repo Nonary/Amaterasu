@@ -1237,6 +1237,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-device-output"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "streaming-updates",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "streaming-host-plugins"
 version = "0.1.0"
 dependencies = [
@@ -1275,6 +1285,7 @@ dependencies = [
 name = "streaming-input"
 version = "0.1.0"
 dependencies = [
+ "libloading",
  "serde_json",
  "streaming-updates",
 ]
@@ -1291,6 +1302,15 @@ name = "streaming-redirection"
 version = "0.1.0"
 dependencies = [
  "vibeshine-desktop-clipboard",
+]
+
+[[package]]
+name = "streaming-seat-helpers"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "streaming-updates",
+ "tempfile",
 ]
 
 [[package]]
@@ -1312,6 +1332,13 @@ name = "streaming-usbip"
 version = "0.1.0"
 dependencies = [
  "rustix",
+]
+
+[[package]]
+name = "streaming-web-console"
+version = "0.1.0"
+dependencies = [
+ "streaming-updates",
 ]
 
 [[package]]
@@ -1566,8 +1593,10 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "streaming-device-output",
  "streaming-redirection",
  "streaming-usbip",
+ "streaming-web-console",
  "subtle",
  "vibeshine",
  "vibeshine-apollo",
@@ -1586,6 +1615,7 @@ dependencies = [
  "vibeshine-sdk",
  "vibeshine-sdk-security",
  "vibeshine-steam-library",
+ "vibeshine-windows-capture",
  "webpki-roots",
  "windows",
  "windows-sys 0.61.2",
@@ -1668,9 +1698,12 @@ dependencies = [
  "ctrlc",
  "rustix",
  "serde_json",
+ "streaming-device-output",
  "streaming-input",
  "streaming-redirection",
+ "streaming-seat-helpers",
  "streaming-updates",
+ "streaming-web-console",
  "vibeshine",
  "vibeshine-apollo",
  "vibeshine-core",
@@ -1682,6 +1715,7 @@ dependencies = [
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "vibeshine-sdk-security",
+ "vibeshine-windows-capture",
  "zeroize",
 ]
 
@@ -1692,6 +1726,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "rustix",
+ "streaming-device-output",
  "streaming-input",
  "streaming-layers",
  "streaming-usbip",
@@ -1726,6 +1761,7 @@ name = "vibeshine-multiuser"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "streaming-seat-helpers",
  "vibeshine",
  "vibeshine-gamepad-reports",
  "vibeshine-sdk",
@@ -1815,6 +1851,20 @@ dependencies = [
  "serde",
  "serde_json",
  "vibeshine-sdk",
+]
+
+[[package]]
+name = "vibeshine-windows-capture"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "serde",
+ "serde_json",
+ "streaming-updates",
+ "vibeshine",
+ "vibeshine-sdk",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -8,6 +8,34 @@ pub mod hosted;
 #[cfg(windows)]
 pub(crate) mod native;
 
+#[cfg(windows)]
+pub(crate) fn seat_release() -> Option<&'static streaming_seat_helpers::Selection> {
+    use std::sync::LazyLock;
+    // Hold one complete release through process exit, including across
+    // simultaneous controller starts. Never mix files from two selections.
+    static RELEASE: LazyLock<Option<streaming_seat_helpers::Selection>> = LazyLock::new(|| {
+        streaming_seat_helpers::selected().unwrap_or_else(|_| {
+            let _ = vibeshine_sdk::logging::Logger::stderr(crate::MODULE_ID).log_warning(
+                "Managed seat update unavailable",
+                "The pinned helper package or its installation could not be verified",
+                "All managed sessions keep the bundled helpers until the next host start",
+            );
+            None
+        })
+    });
+    RELEASE.as_ref()
+}
+
+#[cfg(windows)]
+fn helper_directory() -> std::io::Result<std::path::PathBuf> {
+    if let Some(release) = seat_release() {
+        return Ok(release.directory().to_owned());
+    }
+    let mut path = std::env::current_exe()?;
+    path.pop();
+    Ok(path)
+}
+
 const PREFIX: &str = "svc-amaterasu-";
 const SHORT: &str = "svc-ama-";
 const BAD: &str = "The saved player binding is invalid or the local account changed";

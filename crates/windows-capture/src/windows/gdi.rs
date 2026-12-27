@@ -432,7 +432,7 @@ impl GdiCapture {
                     stride: width as usize * 4,
                 }],
             }),
-            degraded,
+            degraded: degraded.map(|(reason, effect)| (reason.into(), effect.into())),
         })
     }
 

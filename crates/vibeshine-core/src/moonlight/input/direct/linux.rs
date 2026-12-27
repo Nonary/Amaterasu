@@ -3,6 +3,7 @@
 use super::super::uinput::Device;
 use crate::client::pointer::{CONTACTS, Contact, Output, Phase, Tool};
 use std::io;
+use streaming_device_output::{Pointer, Request, platform::Response};
 use vibeshine_sdk::logging::Logger;
 
 const TOUCH: u16 = 0x14a;
@@ -32,6 +33,7 @@ pub(super) fn available() -> bool {
 }
 
 pub(super) struct Desktop {
+    converter: Pointer,
     mouse: Option<Device>,
     screen: Option<Device>,
     tablet: Option<Device>,
@@ -43,6 +45,7 @@ pub(super) struct Desktop {
 impl Desktop {
     pub(super) fn new(logger: Logger) -> Self {
         Self {
+            converter: super::converter(&logger),
             mouse: None,
             screen: None,
             tablet: None,
@@ -83,11 +86,16 @@ fn device<'a>(
     Ok(slot.as_mut().expect("initialized pointer device"))
 }
 
-fn coordinates(device: &mut Device, x: u16, y: u16) -> io::Result<()> {
-    device.absolute(X, i32::from(x))?;
-    device.absolute(Y, i32::from(y))
+fn submit(device: &mut Device, plan: Response) -> io::Result<()> {
+    for event in plan.events() {
+        match event.kind {
+            1 => device.key(event.code, event.value != 0)?,
+            3 => device.absolute(event.code, event.value)?,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    device.sync()
 }
-
 impl Output for Desktop {
     fn position(&mut self, x: u16, y: u16) -> io::Result<()> {
         let mouse = device(
@@ -97,10 +105,12 @@ impl Output for Desktop {
             &[(X, 0, MAX), (Y, 0, MAX)],
             false,
         )?;
-        coordinates(mouse, x, y)?;
-        mouse.sync()
-    }
 
+        submit(
+            mouse,
+            super::convert(&mut self.converter, &Request::mouse(x, y), &self.logger)?,
+        )
+    }
     fn frame(
         &mut self,
         contacts: &[Option<Contact>],
@@ -108,20 +118,7 @@ impl Output for Desktop {
         phase: Phase,
     ) -> io::Result<()> {
         let c = contacts[changed].expect("changed contact");
-        let sample = c.sample;
-        let touching = c.touching && !phase.ends();
-        let pressure = if !touching {
-            0
-        } else if sample.pressure == 0 {
-            MAX / 2
-        } else {
-            i32::from(sample.pressure)
-        };
-        let distance = if touching || phase.ends() {
-            0
-        } else {
-            i32::from(sample.pressure.max(1))
-        };
+        let mut request = Request::contact(changed, c, phase);
         match c.tool {
             Tool::Touch(_) => {
                 let screen = device(
@@ -148,31 +145,26 @@ impl Output for Desktop {
                     .enumerate()
                     .filter(|(i, _)| *i != changed || !phase.ends())
                     .find_map(|(_, c)| c.filter(|c| c.touching));
-                // Linux requires BTN_TOUCH to be the first event of a frame.
-                screen.key(TOUCH, primary.is_some())?;
-                screen.absolute(SLOT, changed as i32)?;
-                if phase.ends() {
-                    screen.absolute(TRACKING, -1)?;
-                } else {
-                    if self.tracking[changed].is_none() {
-                        while self.tracking.contains(&Some(self.next)) {
-                            self.next = self.next.wrapping_add(1);
-                        }
-                        screen.absolute(TRACKING, i32::from(self.next))?;
-                    }
-                    screen.absolute(MT_X, i32::from(sample.x))?;
-                    screen.absolute(MT_Y, i32::from(sample.y))?;
-                    screen.absolute(MT_PRESSURE, pressure)?;
-                    screen.absolute(MT_DISTANCE, distance)?;
-                    screen.absolute(MAJOR, i32::from(sample.major))?;
-                    screen.absolute(MINOR, i32::from(sample.minor))?;
-                    let orientation = (i32::from(sample.rotation.unwrap_or(0)) + 90) % 180 - 90;
-                    screen.absolute(ORIENTATION, orientation)?;
-                }
+
                 if let Some(primary) = primary {
-                    coordinates(screen, primary.sample.x, primary.sample.y)?;
+                    request.primary = 1;
+                    request.primary_x = primary.sample.x;
+                    request.primary_y = primary.sample.y;
                 }
-                screen.sync()?;
+                request.tracking = if phase.ends() {
+                    -1
+                } else if self.tracking[changed].is_none() {
+                    while self.tracking.contains(&Some(self.next)) {
+                        self.next = self.next.wrapping_add(1);
+                    }
+                    i32::from(self.next)
+                } else {
+                    -2
+                };
+                submit(
+                    screen,
+                    super::convert(&mut self.converter, &request, &self.logger)?,
+                )?;
                 if phase.ends() {
                     self.tracking[changed] = None;
                 } else if self.tracking[changed].is_none() {
@@ -181,7 +173,7 @@ impl Output for Desktop {
                 }
                 Ok(())
             }
-            Tool::Pen { eraser, buttons } => {
+            Tool::Pen { .. } => {
                 let tablet = device(
                     &mut self.tablet,
                     "Amaterasu Pen",
@@ -196,19 +188,11 @@ impl Output for Desktop {
                     ],
                     true,
                 )?;
-                tablet.key(TOUCH, touching)?;
-                tablet.key(PEN, !phase.ends() && !eraser)?;
-                tablet.key(ERASER, !phase.ends() && eraser)?;
-                for (index, key) in STYLUS.into_iter().enumerate() {
-                    tablet.key(key, !phase.ends() && buttons & (1 << index) != 0)?;
-                }
-                coordinates(tablet, sample.x, sample.y)?;
-                tablet.absolute(PRESSURE, pressure)?;
-                tablet.absolute(DISTANCE, distance)?;
-                let [x, y] = sample.tilt_axes().unwrap_or([0, 0]);
-                tablet.absolute(TILT_X, x)?;
-                tablet.absolute(TILT_Y, y)?;
-                tablet.sync()
+
+                submit(
+                    tablet,
+                    super::convert(&mut self.converter, &request, &self.logger)?,
+                )
             }
         }
     }

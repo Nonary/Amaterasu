@@ -1,6 +1,8 @@
 //! Local HTTPS management service. Its exact bind and peer grant are independent
 //! of the Moonlight listeners. The browser and JSON API share one origin.
 mod auth;
+mod core_updates;
+pub use core_updates::CoreUpdates;
 mod display_layout;
 mod library;
 mod phone;
@@ -119,6 +121,14 @@ impl AdminService {
             auth: Auth::open(protected, &pairing.host.id)?,
             pairing,
             assets,
+            updated_ui: streaming_web_console::Console::selected().unwrap_or_else(|_| {
+                let _ = vibeshine_module_state::diagnostic_logger("host.ui").log_warning(
+                    "Web console update unavailable",
+                    "The pinned source or selected web package failed verification",
+                    "The bundled web console remains available.",
+                );
+                None
+            }),
             addr,
             running_port,
             tls: Arc::new(tls),
@@ -177,6 +187,7 @@ pub struct AdminRuntime {
     pub moonlight_http_port: Option<u16>,
     pub audit: Option<Arc<vibeshine::MemoryAuditRecorder>>,
     pub updates: Option<PackageUpdates>,
+    pub core_updates: Option<CoreUpdates>,
     pub restart: Option<std::sync::mpsc::SyncSender<()>>,
     pub logs: Option<Arc<crate::logging::LogStore>>,
 }
@@ -189,6 +200,7 @@ struct Console {
     pairing: Arc<Pairing>,
     auth: Auth,
     assets: PathBuf,
+    updated_ui: Option<streaming_web_console::Console>,
     addr: SocketAddr,
     running_port: u16,
     tls: Arc<ServerConfig>,
@@ -324,6 +336,12 @@ impl Console {
                 json!({"status":true})
             }
             ("GET", "/api/metadata") => {
+                let (core_available, core_failed) = self
+                    .runtime
+                    .core_updates
+                    .as_ref()
+                    .map(CoreUpdates::notices)
+                    .unwrap_or_default();
                 let notices = self
                     .runtime
                     .updates
@@ -337,6 +355,7 @@ impl Console {
                     "pairedDevices": self.pairing.host.records.list("devices/")?.len(),
                     "pluginUpdates":notices.available, "pluginUpdateIssue":notices.failed,
                     "pluginRestartRequired":notices.restart,
+                    "coreUpdates":core_available, "coreUpdateIssue":core_failed,
                     "status":true, "release_updates":false, "gpus":telemetry::gpus()
                 })
             }
@@ -437,6 +456,20 @@ impl Console {
                 }
                 json!({"status":true, "revision":saved.revision, "appliedNow":live_changed, "deferred":deferred, "restartRequired":saved.value.port != self.running_port})
             }
+            // Native module selection belongs to the local operator session.
+            (_, "/api/core-updates") if !session || bearer.is_some() || phone_port.is_some() => {
+                return Err(Fault::Forbidden);
+            }
+            ("GET", "/api/core-updates") => match &self.runtime.core_updates {
+                Some(updates) => updates.status()?,
+                None => json!({"busy":false, "report":null, "error":null}),
+            },
+            ("POST", "/api/core-updates") => self
+                .runtime
+                .core_updates
+                .as_ref()
+                .ok_or(Fault::Unavailable)?
+                .request(req)?,
             ("GET", "/api/plugins/updates") => match &self.runtime.updates {
                 Some(updates) => updates.status()?,
                 None => json!({"packages": [], "mode":"off", "revision":0}),
@@ -550,14 +583,21 @@ impl Console {
         }) {
             return Err(Fault::NotFound);
         }
-        let file = self
-            .assets
-            .join(name)
-            .canonicalize()
-            .map_err(|_| Fault::NotFound)?;
-        if !file.starts_with(&self.assets) {
-            return Err(Fault::NotFound);
-        }
+        // Resolve one complete release per listener, including phone approval.
+        // Never fill a missing updated resource from a different build.
+        let file = if self.updated_ui.is_some() {
+            PathBuf::from(name)
+        } else {
+            let path = self
+                .assets
+                .join(name)
+                .canonicalize()
+                .map_err(|_| Fault::NotFound)?;
+            if !path.starts_with(&self.assets) {
+                return Err(Fault::NotFound);
+            }
+            path
+        };
         let mime = match file.extension().and_then(|s| s.to_str()) {
             Some("html") => "text/html; charset=utf-8",
             Some("js") => "text/javascript",
@@ -571,10 +611,11 @@ impl Console {
             Some("json") => "application/json",
             _ => return Err(Fault::NotFound),
         };
-        Ok(Response::bytes(
-            mime,
-            fs::read(file).map_err(|_| Fault::NotFound)?,
-        ))
+        let bytes = match &self.updated_ui {
+            Some(ui) => ui.get(name).ok_or(Fault::NotFound)?.to_vec(),
+            None => fs::read(file).map_err(|_| Fault::NotFound)?,
+        };
+        Ok(Response::bytes(mime, bytes))
     }
 }
 

@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let worker = env::current_exe()?.with_file_name("vibeshine-core.exe");
+    let worker = streaming_seat_helpers::worker_for_helper(&env::current_exe()?)?;
     let status = Command::new(worker)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)

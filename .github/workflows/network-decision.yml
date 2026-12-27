@@ -145,6 +145,12 @@ jobs:
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins
       - run: npm ci --prefix web && npm run build --prefix web
       - run: python3 scripts/check_client_sdk.py --console-only web/dist
+      - name: Verify signed console selection and rollback over HTTPS
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          python3 -B sdk/modules/web-console/test-host.py target/debug/vibeshine-module-state target/debug/vibeshine-core --dist web/dist
+          python3 -B sdk/modules/test-updater.py target/debug/vibeshine-core
+          python3 -B sdk/modules/test-feed.py target/debug/vibeshine-core
       - working-directory: web
         run: npx playwright install --with-deps chromium
       - name: Check client permissions, settings and invitation QR in Chromium

@@ -289,7 +289,8 @@ const plugin = {
   components: [{ kind: 'field', key: 'name' }], values: { name: 'Monitor' },
 };
 
-async function openPackages(page: Page, updates: (route: Route) => Promise<void>, active = false, plugins = [plugin]) {
+async function openPackages(page: Page, updates: (route: Route) => Promise<void>, active = false, plugins = [plugin],
+    coreUpdates?: (route: Route) => Promise<void>) {
   await page.route('**/api/**', (route) => {
     switch (new URL(route.request().url()).pathname) {
       case '/api/auth/status':
@@ -298,6 +299,8 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
       case '/api/plugins/permissions':
         return route.fulfill({ json: { reviews: [] } });
+      case '/api/core-updates':
+        return coreUpdates ? coreUpdates(route) : route.fulfill({ json: { busy: false, report: null, error: null } });
       case '/api/plugins/updates':
         return updates(route);
       case '/api/metadata':
@@ -315,6 +318,177 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
   await page.goto(origin + '/plugins');
   return page.getByRole('region', { name: 'Package updates' });
 }
+
+test('core modules check, update and roll back independently of worker updates', async ({ page }) => {
+  const module = { id: 'host.ui', configured: true, bundled: '1.0.0', selected: '1.0.0',
+    available: null as string | null, can_rollback: false, error: null as string | null, changed: false };
+  const other = { ...module, id: 'host.input' };
+  const report = { mode: 'off', last_check: null as number | null, next_check: null as number | null,
+    modules: [module, other, { ...module, id: 'host.pointer', configured: false }] };
+  const changes: unknown[] = [];
+  const errors: Error[] = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await openPackages(page, (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { ...checked, packages: [{ ...bundle, available: '3.1.0' }] } });
+  }, false, [plugin], async (route) => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      expect(request.headers()['x-csrf-token']).toBe('authorized-operator');
+      const body = request.postDataJSON();
+      changes.push(body);
+      const previous = JSON.parse(JSON.stringify(report));
+      module.changed = false;
+      if (body.action === 'policy') {
+        report.mode = body.mode;
+        report.next_check = body.mode === 'off' ? null : 2000000000;
+      } else if (body.action === 'check') {
+        module.available = '1.1.0';
+        if (!body.id) other.available = '1.1.0';
+        report.last_check = 1800000000;
+      } else if (body.action === 'update') {
+        Object.assign(module, { selected: '1.1.0', available: null, can_rollback: true, changed: true });
+        if (!body.id) Object.assign(other, { available: null, error: 'Signed release failed verification.' });
+      } else if (body.action === 'rollback') {
+        Object.assign(module, { selected: '1.0.0', can_rollback: false, changed: true });
+      }
+      return route.fulfill({ json: { busy: true, report: previous, error: null } });
+    }
+    return route.fulfill({ json: { busy: false, report, error: null } });
+  });
+  const panel = page.getByRole('region', { name: 'Core module updates' });
+  const check = panel.getByRole('button', { name: 'Check host.ui' });
+  const mode = panel.getByLabel('Automatic module updates');
+  await expect(mode).toHaveValue('off');
+  await mode.selectOption('check');
+  await expect(panel.getByText(/Next check/)).toBeVisible();
+  await expect(mode).toHaveValue('check');
+  await check.click();
+  await expect(mode).toBeDisabled();
+  await expect(panel.getByText('Selected 1.0.0 → 1.1.0')).toHaveCount(1);
+  await expect(page.locator('.package-count')).toHaveText('2');
+  await panel.getByRole('button', { name: 'Update host.ui' }).click();
+  const rollback = panel.getByRole('button', { name: 'Roll back host.ui' });
+  await expect(rollback).toBeVisible();
+  await expect(panel.getByText("Selection updated")).toBeVisible();
+  await expect(page.locator('.package-count')).toHaveText('1');
+  await rollback.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await rollback.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Roll back' }).click();
+  await expect(rollback).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Check all' }).click();
+  await expect(panel.getByText('2 updates available')).toBeVisible();
+  await panel.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'core-modules');
+  await panel.getByRole('button', { name: 'Update all' }).click();
+  await expect(panel.getByText('Signed release failed verification.')).toBeVisible();
+  await expect(rollback).toBeEnabled();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await panel.getByText('1 module without a source').click();
+  await expect(panel.getByText('host.pointer')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Check host.pointer' })).toHaveCount(0);
+  await packageLayout(page, 'core-modules-mobile');
+  await mode.selectOption('install');
+  await expect(mode).toBeEnabled();
+  await expect(mode).toHaveValue('install');
+  await mode.selectOption('off');
+  await expect(mode).toBeEnabled();
+  await expect(mode).toHaveValue('off');
+  expect(changes).toEqual([
+    { action: 'policy', mode: 'check' }, { action: 'check', id: 'host.ui' },
+    { action: 'update', id: 'host.ui' }, { action: 'rollback', id: 'host.ui' },
+    { action: 'check' }, { action: 'update' }, { action: 'policy', mode: 'install' }, { action: 'policy', mode: 'off' },
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test('core module channels preserve the automatic policy and show independent version selections', async ({ page }) => {
+  const versions = { stable: '1.0.0', 'pre-release': '1.1.0', canary: '1.2.0' };
+  let channel: keyof typeof versions = 'stable';
+  const changes: unknown[] = [];
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
+    false, [plugin], async (route) => {
+      const request = route.request();
+      const report = { channel, mode: 'check', last_check: null, next_check: null,
+        modules: [{ id: 'host.ui', configured: true, bundled: '1.0.0', selected: versions[channel],
+          available: null, can_rollback: channel !== 'stable', changed: false, error: null }] };
+      if (request.method() === 'POST') {
+        expect(request.headers()['x-csrf-token']).toBe('authorized-operator');
+        const body = request.postDataJSON();
+        changes.push(body);
+        channel = body.channel;
+        return route.fulfill({ json: { busy: true, report, error: null } });
+      }
+      return route.fulfill({ json: { busy: false, report, error: null } });
+    });
+  const panel = page.getByRole('region', { name: 'Core module updates' });
+  const select = panel.getByLabel('Module release channel');
+  await expect(select).toHaveValue('stable');
+  await expect(select.locator('option')).toHaveText(['Stable', 'Pre-release', 'Canary']);
+  await expect(panel.getByText(/every 4 hours.*7 days.*14 days/)).toBeVisible();
+  await panel.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'core-channels');
+  for (const next of ['pre-release', 'canary', 'stable'] as const) {
+    await select.selectOption(next);
+    await expect(select).toBeEnabled();
+    await expect(select).toHaveValue(next);
+    await expect(panel.getByText('Selected ' + versions[next], { exact: false })).toBeVisible();
+    await expect(panel.getByLabel('Automatic module updates')).toHaveValue('check');
+    if (next === 'canary') {
+      await page.reload();
+      await expect(select).toHaveValue('canary');
+      await page.setViewportSize({ width: 320, height: 720 });
+      await select.scrollIntoViewIfNeeded();
+      await packageLayout(page, 'core-channels-mobile');
+    }
+  }
+  expect(changes).toEqual(['pre-release', 'canary', 'stable'].map((channel) => ({ action: 'channel', channel })));
+});
+
+test('uncertain core module requests refresh status without retrying a selection', async ({ page }) => {
+  const report = { mode: 'off', channel: null, last_check: null, next_check: null,
+    modules: [{ id: 'host.ui', configured: true, selected: '1.0.0', bundled: '1.0.0', available: '1.1.0',
+      can_rollback: false, error: null }] };
+  let posts = 0;
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
+    false, [plugin], async (route) => {
+      if (route.request().method() === 'POST') {
+        posts += 1;
+        if (posts === 1) return route.fulfill({ status: 409, json: {} });
+        Object.assign(report.modules[0], { available: null, selected: '1.1.0', can_rollback: true });
+        return route.abort();
+      }
+      return route.fulfill({ json: { report, busy: false, error: null } });
+    });
+  const panel = page.getByRole('region', { name: 'Core module updates' });
+  const update = panel.getByRole('button', { name: 'Update host.ui' });
+  await expect(update).toBeEnabled();
+  await expect(panel.getByLabel('Module release channel')).toHaveCount(0);
+  await update.click();
+  await expect(panel.getByText(/Another update or settings change/)).toBeVisible();
+  await update.click();
+  await expect(panel.getByText(/could not confirm/)).toBeVisible();
+  await expect(panel.getByText(/Selected 1.1.0/)).toBeVisible();
+  expect(posts).toEqual(2);
+});
+
+test('core modules without pins show the bundled inventory without update controls', async ({ page }) => {
+  const report = { mode: 'off', last_check: null, next_check: null,
+    modules: [{ id: 'host.ui', configured: false, selected: '1.0.0', bundled: '1.0.0', available: null,
+      can_rollback: false, changed: false, error: null }] };
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
+    false, [plugin], async (route) => {
+      expect(route.request().method()).toBe('GET');
+      return route.fulfill({ json: { report, busy: false, error: null } });
+    });
+  const panel = page.getByRole('region', { name: 'Core module updates' });
+  await panel.getByText('1 module without a source').click();
+  await expect(panel.getByText(/STREAMING_MODULES/)).toBeVisible();
+  await expect(panel.getByText('Bundled 1.0.0')).toBeVisible();
+  await expect(panel.getByRole('button')).toHaveCount(0);
+  await expect(panel.getByRole('combobox')).toHaveCount(0);
+});
 
 test('an unconfigured host explains setup without enabling an update or hiding plugin settings', async ({ page }) => {
   await page.addInitScript(() => {

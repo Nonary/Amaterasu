@@ -32,7 +32,17 @@ class Probe {
         (Get-Content -LiteralPath $result -Raw) -ne "0 $arguments") {
         throw 'Worker must start without a console and receive all arguments.'
     }
-    'Passed managed worker console and argument check.'
+    # A separately selected seat helper must start that same verified worker.
+    $release = New-Item -ItemType Directory -Path (Join-Path $folder.FullName ('AmaterasuSeat-' + ('a' * 64)))
+    $start.FileName = Join-Path $release.FullName 'amaterasu-seat.exe'
+    Copy-Item -LiteralPath (Join-Path $Package 'amaterasu-seat.exe') -Destination $start.FileName
+    $start.Arguments = $arguments.Replace('1234','5678')
+    $child = [Diagnostics.Process]::Start($start)
+    if (!$child.WaitForExit(15000) -or $child.ExitCode -ne 0 -or
+        (Get-Content -LiteralPath $result -Raw) -ne "0 $($start.Arguments)") {
+        throw 'A staged seat helper must launch the original worker with all arguments.'
+    }
+    'Passed bundled and staged managed worker console and argument checks.'
 } finally {
     Remove-Item -LiteralPath $folder.FullName -Recurse -Force
 }

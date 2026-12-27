@@ -13,4 +13,9 @@ foreach ($path in $sources) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The managed seat controller package is incomplete.' }
 }
 Add-Type -Path $sources -ReferencedAssemblies System.Windows.Forms,System.Drawing,Microsoft.CSharp,System.Core,System.Security
-exit [Amaterasu.ManagedSeatController]::Run((Join-Path $PSScriptRoot 'vibeshine-core.exe'))
+# A signed seat release keeps the verified core in the installation directory.
+$hostRoot = $PSScriptRoot
+if ((Split-Path -Leaf $PSScriptRoot) -cmatch '^AmaterasuSeat-[0-9a-f]{64}$') {
+    $hostRoot = Split-Path -Parent $PSScriptRoot
+}
+exit [Amaterasu.ManagedSeatController]::Run((Join-Path $hostRoot 'vibeshine-core.exe'), (Join-Path $PSScriptRoot 'amaterasu-seat.exe'))

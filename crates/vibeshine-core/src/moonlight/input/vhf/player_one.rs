@@ -58,7 +58,8 @@ struct RouteState {
 impl PlayerOneRoute {
     #[cfg(windows)]
     pub(crate) fn open(pad: PlayerOne, logger: &Logger) -> Option<Self> {
-        Self::open_with(pad, logger, super::native::connect)
+        let diagnostics = logger.clone();
+        Self::open_with(pad, logger, move || super::native::connect(&diagnostics))
     }
 
     pub(super) fn open_with(
