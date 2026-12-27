@@ -125,6 +125,12 @@ fn validate_option(key: &str, value: &Value) -> bool {
         "dd_snapshot_exclude_devices" | "keybindings" | "global_prep_cmd" => {
             return value.is_array();
         }
+        "dd_virtual_display_rotation" => {
+            return matches!(
+                value.as_i64().or_else(|| value.as_str()?.parse().ok()),
+                Some(-1 | 0 | 90 | 180 | 270)
+            );
+        }
         "dd_mode_remapping" => return value.is_object(),
         "session_token_ttl_seconds" | "remember_me_refresh_token_ttl_seconds" => {
             let minimum = field["min"].as_u64().unwrap_or(1);
@@ -150,7 +156,8 @@ use vibeshine_module_state::parse_log_level;
 
 impl Settings {
     pub fn option(&self, key: &str) -> Option<&Value> {
-        self.options.get(key).or_else(|| default_setting(key))
+        let default = default_setting(key)?;
+        Some(self.options.get(key).unwrap_or(default))
     }
 
     pub(crate) fn encoder_options(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -180,6 +187,9 @@ impl Settings {
                 .unwrap()
                 .clone(),
         );
+        // Preserve retired options for imports even when their owner is disabled.
+        // They are never rendered or accepted as new core settings.
+        result.retain(|key, _| catalog().contains_key(key));
         Value::Object(result)
     }
     fn validate(&self) -> StateResult<()> {
@@ -191,7 +201,10 @@ impl Settings {
                 .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
             || !(15..=600).contains(&self.pairing_timeout_seconds)
             || !(1029..=65534).contains(&self.port)
-            || self.options.iter().any(|(k, v)| !validate_option(k, v))
+            || self
+                .options
+                .iter()
+                .any(|(k, v)| catalog().contains_key(k) && !validate_option(k, v))
         {
             return Err(StateError::InvalidValue);
         }
@@ -231,7 +244,14 @@ impl CoreConfig {
         let patch = body.as_object().ok_or(StateError::InvalidValue)?;
         let saved = self.0.update(revision, |current| {
             let mut fields = if replace {
-                serde_json::json!({})
+                Value::Object(
+                    current
+                        .options
+                        .iter()
+                        .filter(|(k, _)| !catalog().contains_key(*k))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                )
             } else {
                 serde_json::to_value(current).map_err(|_| StateError::InvalidValue)?
             };

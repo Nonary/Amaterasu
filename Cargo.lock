@@ -1574,9 +1574,14 @@ dependencies = [
  "vibeshine-audio",
  "vibeshine-display-engine",
  "vibeshine-encode",
+ "vibeshine-encode-pyrowave",
+ "vibeshine-gamepad-reports",
  "vibeshine-input-devices",
  "vibeshine-module-state",
+ "vibeshine-multiuser",
  "vibeshine-network-reporting",
+ "vibeshine-portable-session",
+ "vibeshine-priority",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
  "vibeshine-sdk-security",
@@ -1607,6 +1612,7 @@ dependencies = [
  "vibeshine-sdk",
  "vibeshine-virtual-screen",
  "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1621,6 +1627,7 @@ dependencies = [
  "streaming-updates",
  "vibeshine-encode-pyrowave",
  "vibeshine-encode-truehdr",
+ "vibeshine-priority",
  "vibeshine-sdk",
  "windows",
 ]
@@ -1632,6 +1639,7 @@ dependencies = [
  "libloading",
  "rustix",
  "vibeshine-encode-truehdr",
+ "vibeshine-priority",
  "vibeshine-sdk",
  "windows",
 ]
@@ -1647,10 +1655,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibeshine-gamepad-reports"
+version = "0.1.0"
+dependencies = [
+ "vibeshine-sdk",
+]
+
+[[package]]
 name = "vibeshine-host"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "rustix",
  "serde_json",
  "streaming-input",
  "streaming-redirection",
@@ -1659,9 +1675,13 @@ dependencies = [
  "vibeshine-apollo",
  "vibeshine-core",
  "vibeshine-module-state",
+ "vibeshine-multiuser",
  "vibeshine-network-reporting",
+ "vibeshine-portable-session",
+ "vibeshine-priority",
  "vibeshine-remote-sessions",
  "vibeshine-sdk",
+ "vibeshine-sdk-security",
  "zeroize",
 ]
 
@@ -1686,8 +1706,10 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "getrandom 0.3.4",
+ "rcgen",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -1696,11 +1718,44 @@ dependencies = [
  "vibeshine-sdk",
  "vibeshine-sdk-sandbox",
  "vibeshine-sdk-security",
+ "webpki-roots",
+]
+
+[[package]]
+name = "vibeshine-multiuser"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "vibeshine",
+ "vibeshine-gamepad-reports",
+ "vibeshine-sdk",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
 name = "vibeshine-network-reporting"
 version = "0.1.0"
+
+[[package]]
+name = "vibeshine-portable"
+version = "1.0.0"
+
+[[package]]
+name = "vibeshine-portable-session"
+version = "1.0.0"
+dependencies = [
+ "vibeshine-portable",
+ "vibeshine-sdk",
+]
+
+[[package]]
+name = "vibeshine-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
 
 [[package]]
 name = "vibeshine-remote-sessions"
@@ -1714,6 +1769,7 @@ name = "vibeshine-sdk"
 version = "0.7.0"
 dependencies = [
  "rustix",
+ "semver",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

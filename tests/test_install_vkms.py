@@ -16,8 +16,8 @@ import unittest
 
 INSTALLER = Path(__file__).resolve().parents[1] / "packaging/linux/install-vkms"
 REVISION = "40ae76f0bd2ee773379ee6c6bab2a29fa51b7933"
-OLD = "1.5.0.vibeshine2.40ae76f0.next-frame1"
-NEW = "1.5.0.vibeshine2.40ae76f0.next-frame2"
+OLD = "1.5.0.vibeshine2.40ae76f0.next-frame2"
+NEW = "1.5.0.vibeshine2.40ae76f0.next.frame3"
 
 
 class StandaloneUpgrade(unittest.TestCase):
@@ -56,6 +56,38 @@ class StandaloneUpgrade(unittest.TestCase):
         self.old_install()
         self.assertNotEqual(self.guard(0).returncode, 0)
         self.assertEqual(self.guard(1).returncode, 0)
+
+    def test_archive_only_when_previous_source_is_idle(self):
+        self.old_install()
+        registration = self.root / "dkms/vibeshine-drm" / OLD
+        (registration / "source").symlink_to(self.old_source)
+        expected = self.root / "work" / self.old_source.name
+        expected.mkdir(parents=True)
+        (expected / ".vibeshine2-source-commit").write_text(REVISION + "\n")
+        body = """
+dkms() {
+    case "$1" in
+        status) echo "vibeshine-drm/$previous_version, $STATUS" ;;
+        remove)
+            [[ $* == "remove -m vibeshine-drm -v $previous_version -k test-kernel" ]] || return 1
+            unlink "$FIXTURE/dkms/vibeshine-drm/$previous_version/source"
+            rmdir "$FIXTURE/dkms/vibeshine-drm/$previous_version"
+            ;;
+        *) return 1 ;;
+    esac
+}
+archive_idle_previous_source test-kernel "$FIXTURE/work" "$FIXTURE/src" "$FIXTURE/dkms"
+"""
+        active = self.invoke(body, STATUS=f"other, {os.uname().machine}: installed")
+        self.assertEqual(active.returncode, 0, active.stderr)
+        self.assertIn("retained", active.stderr)
+        self.assertTrue(self.old_source.is_dir())
+        idle = self.invoke(body, STATUS=f"test-kernel, {os.uname().machine}: built")
+        self.assertEqual(idle.returncode, 0, idle.stderr)
+        self.assertFalse(self.old_source.exists())
+        archived = list((self.root / "src").glob(f"vibeshine2.retired.*/{self.old_source.name}"))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual((archived[0] / ".vibeshine2-source-commit").read_text(), REVISION + "\n")
 
     def test_rejects_loaded_module_and_foreign_installation(self):
         self.old_install()
@@ -123,6 +155,9 @@ class StandaloneUpgrade(unittest.TestCase):
         (patches / "vkms-frame-gamma.patch").write_text(
             "--- a/driver.c\n+++ b/driver.c\n@@ -1 +1 @@\n-leased\n+calibrated\n"
         )
+        (patches / "vkms-drm-compat.patch").write_text(
+            "--- a/driver.c\n+++ b/driver.c\n@@ -1 +1 @@\n-calibrated\n+compatible\n"
+        )
         (patches / "vkms-managed-lease.patch").write_text(
             "--- a/vibeshine-vkms\n+++ b/vibeshine-vkms\n@@ -1 +1 @@\n-original\n+managed\n"
         )
@@ -141,6 +176,7 @@ class StandaloneUpgrade(unittest.TestCase):
 c++() { local last; for last in "$@"; do :; done; touch "$last"; }
 archive_sha=$(sha256sum "$FIXTURE/fixture.tar.gz" | cut -d' ' -f1)
 patch_sha=$(sha256sum "$FIXTURE/patches/vkms-next-frame.patch" | cut -d' ' -f1)
+drm_patch_sha=$(sha256sum "$FIXTURE/patches/vkms-drm-compat.patch" | cut -d' ' -f1)
 frame_gamma_patch_sha=$(sha256sum "$FIXTURE/patches/vkms-frame-gamma.patch" | cut -d' ' -f1)
 managed_lease_patch_sha=$(sha256sum "$FIXTURE/patches/vkms-managed-lease.patch" | cut -d' ' -f1)
 capture_epoch_patch_sha=$(sha256sum "$FIXTURE/patches/vkms-capture-epoch.patch" | cut -d' ' -f1)
@@ -150,8 +186,8 @@ stage "$FIXTURE/work" "$FIXTURE/patches" 1
         self.assertEqual(result.returncode, 0, result.stderr)
         old = work / f"vibeshine-drm-{OLD}"
         new = work / f"vibeshine-drm-{NEW}"
-        self.assertEqual((old / "driver.c").read_text(), "leased\n")
-        self.assertEqual((new / "driver.c").read_text(), "calibrated\n")
+        self.assertEqual((old / "driver.c").read_text(), "calibrated\n")
+        self.assertEqual((new / "driver.c").read_text(), "compatible\n")
         self.assertEqual(
             (work / "upstream/linux/packaging/vibeshine-vkms").read_text(), "stamped\n"
         )
@@ -229,7 +265,7 @@ modinfo() {
 dkms() {
     printf '%s\\n' "$*" >> "$FIXTURE/calls"
     local active="$FIXTURE/dkms/vibeshine-drm/kernel-test-kernel-$(uname -m)"
-    if [[ $* == *next-frame2* ]]; then
+    if [[ $* == *next.frame3* ]]; then
         case "$MODE" in
             unchanged) return 1 ;;
             installed_error|foreign_active|foreign_source|unsafe_dkms|success)
@@ -267,6 +303,8 @@ install_built_module test-kernel 1 "$FIXTURE/work" "$FIXTURE/src" "$FIXTURE/dkms
         self.assertNotIn("could not restore", result.stderr)
         calls = (self.root / "calls").read_text().splitlines()
         self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], f"install -m vibeshine-drm -v {NEW} -k test-kernel")
+        self.assertNotIn("-", NEW)
         self.assertIn(OLD, calls[1])
         self.assertIn("--force", calls[1])
         self.assertEqual((self.root / "installed-version").read_text(), OLD)
@@ -277,6 +315,8 @@ install_built_module test-kernel 1 "$FIXTURE/work" "$FIXTURE/src" "$FIXTURE/dkms
         self.assertNotEqual(result.returncode, 0)
         calls = (self.root / "calls").read_text().splitlines()
         self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], f"install -m vibeshine-drm -v {NEW} -k test-kernel")
+        self.assertNotIn("-", NEW)
         self.assertIn(OLD, calls[1])
         self.assertNotIn("--force", calls[1])
         self.assertEqual((self.root / "installed-version").read_text(), OLD)
@@ -362,6 +402,22 @@ class ManagedConnector(unittest.TestCase):
             self.command(uid), input=request + "\n", timeout=4, text=True,
             capture_output=True,
         ).stdout
+
+    def test_timing_is_published_before_ack_and_busy_claims_leave_it_alone(self):
+        mode = self.status.with_name("requested_mode")
+        mode.write_text("0 0 0\n")
+        with subprocess.Popen(
+            self.command(1000), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as held:
+            held.stdin.write("claim Virtual-8 2560 1440 138000\n")
+            held.stdin.flush()
+            self.assertEqual(held.stdout.readline(), "OK claimed Virtual-8\n")
+            self.assertEqual(self.status.read_text(), "1\n")
+            self.assertEqual(self.invoke("claim Virtual-8 1920 1080 60000"), "BUSY Virtual-8\n")
+            self.assertEqual(mode.read_text(), "2560 1440 138000\n")
+            held.stdin.close()
+            self.assertEqual(held.stdout.readline(), "OK retired Virtual-8\n")
+        self.assertEqual(self.status.read_text(), "2\n")
 
     def test_connection_retires_only_its_claim_and_allows_relaunch(self):
         for _ in range(2):

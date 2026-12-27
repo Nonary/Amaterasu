@@ -2,8 +2,8 @@
 use super::*;
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use vibeshine_apollo as compat;
 use streaming_redirection::clipboard::{Clipboard, TextAction, TextService};
+use vibeshine_apollo as compat;
 use vibeshine_sdk::{client::ServiceGrant, state::config::ConfigRecord, stream::ProviderResult};
 
 const ARTEMIS: &str =
@@ -1619,6 +1619,14 @@ fn monitor_identity_is_stable_across_reconnects_and_scoped_to_the_selected_devic
             .configure_monitor_fixture(&mut session, &facts, plan);
         let monitor = session.monitor().unwrap();
         assert_eq!(monitor.name, if app { "Game" } else { "Same name" });
+        let console_member = session.input_member();
+        session.parallel_display = true;
+        assert_ne!(session.input_member(), console_member);
+        let other = session.monitor().unwrap().display_id;
+        assert_ne!(other, monitor.display_id);
+        assert_eq!(other, session.monitor().unwrap().display_id);
+        session.parallel_display = false;
+        assert_eq!(monitor.display_id, session.monitor().unwrap().display_id);
         monitor.display_id
     };
     assert_eq!(
@@ -1806,4 +1814,41 @@ fn a_viewer_can_resume_remote_input_only_while_its_source_is_live() {
     assert_eq!(field(&tls(&s, &owner, &launch), "gamesession"), "1");
     sessions.pause_fixture(true);
     assert_eq!(sessions.current_app(), None);
+}
+
+#[test]
+fn multiseat_advertisement_and_launch_follow_device_permissions() {
+    let db = Database::new();
+    let service = service_with(&db, |p| {
+        p.with_client_feature(ClientFeature {
+            provider: "multiuser",
+            exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+                namespace: "seat-v1",
+                selector: "pairedSeatV1",
+            }),
+            feature: "multiseat",
+            client: "core.multiseat",
+            version: 1,
+            capability: || Some("console"),
+        })
+        .unwrap()
+    });
+    let device = Device::new();
+    let other = Device::new();
+    service.pairing.host.trust(&device.cert, None).unwrap();
+    settings(&service, json!({"mode":"enabled"}));
+    let path = format!("/seat-v1/console/launch?appid=1&mode=1280x720x60&{CREDENTIALS}");
+    policy(&service, &device, compat::SUPPORTED);
+    assert!(tls(&service, &device, "/serverinfo").contains("VibeshinePlugins"));
+    service.assert_denial(&tls(&service, &other, &path), ReasonCode::AuthInvalid);
+    policy(&service, &device, compat::LIST | compat::VIEW);
+    assert!(!tls(&service, &device, "/serverinfo").contains("VibeshinePlugins"));
+    assert_audited(
+        &service,
+        &tls(&service, &device, &path),
+        403,
+        ReasonCode::AuthorizationDenied,
+    );
+    policy(&service, &device, compat::SUPPORTED);
+    assert_eq!(field(&tls(&service, &device, &path), "gamesession"), "1");
 }

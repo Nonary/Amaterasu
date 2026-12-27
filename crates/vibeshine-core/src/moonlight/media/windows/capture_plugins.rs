@@ -214,6 +214,7 @@ fn windows_capture_plugins_keep_the_owner_and_outer_hooks_until_a_new_open() {
                 &retained,
                 &hooks,
                 pairing.desktop_capture(),
+                Arc::new(AtomicBool::new(false)),
                 move |request, _| {
                     events.record("owner");
                     assert_eq!(request.output, CaptureOutput::fixture());
@@ -266,7 +267,7 @@ fn windows_capture_plugins_preserve_typed_failures_and_reopen_only_the_selected_
     let pairing = plugins(database.capture_pairing(), &display, &events);
     let retained = VideoLayer::start(|| Ok(KeepFrame)).unwrap();
     let hooks = Default::default();
-    let mut route = WindowsRoute(CaptureRoute::WindowsGraphicsCaptureCpu);
+    let route = WindowsRoute(CaptureRoute::WindowsGraphicsCaptureCpu);
     let open = || {
         let events = events.clone();
         route.open_with(
@@ -275,6 +276,7 @@ fn windows_capture_plugins_preserve_typed_failures_and_reopen_only_the_selected_
             &retained,
             &hooks,
             pairing.desktop_capture(),
+            Arc::new(AtomicBool::new(false)),
             move |request, context| {
                 events.record("owner");
                 request.check_format(
@@ -299,19 +301,21 @@ fn windows_capture_plugins_preserve_typed_failures_and_reopen_only_the_selected_
     assert_eq!(events.count("owner"), 1);
     assert_eq!(events.count("source cleanup"), 1);
     enable(&pairing);
-    let layer = route
-        .reopen(
-            &logger,
-            &display,
-            &retained,
-            &hooks,
-            pairing.desktop_capture(),
-        )
-        .unwrap();
-    assert_eq!(route.0, CaptureRoute::Gdi);
-    assert_eq!(request(&layer).unwrap().unwrap().sequence, 33);
+    // The stream lost WGC. The plugin rejects DXGI too, then supplies
+    // the decorated GDI frame without opening another built-in provider.
+    let retained = Arc::new(retained);
+    let (layer, frame) = recovery::tests::recover_plugin(
+        route,
+        &logger,
+        &display,
+        &retained,
+        &hooks,
+        pairing.desktop_capture(),
+    );
+    assert_eq!(frame.sequence, 33);
     drop(layer);
-    assert_eq!(events.count("replacement"), 4);
+    assert_eq!(events.count("owner"), 1);
+    assert_eq!(events.count("replacement"), 3);
     assert_eq!(events.count("decorator cleanup"), 1);
     assert_eq!(events.count("source cleanup"), 2);
 }
@@ -334,6 +338,7 @@ fn windows_capture_plugins_discard_bad_cpu_dimensions_and_native_layout_mismatch
                 &retained,
                 &Default::default(),
                 pairing.desktop_capture(),
+                Arc::new(AtomicBool::new(false)),
                 move |request, _| {
                     let width = if route.cpu() {
                         request.width - 1
@@ -425,6 +430,7 @@ fn windows_capture_plugins_recover_without_replaying_a_failed_replacement() {
             &retained,
             &Default::default(),
             pairing.desktop_capture(),
+            Arc::new(AtomicBool::new(false)),
             |_, _| -> ProviderResult<(Source, Option<String>)> {
                 panic!("owner unexpectedly opened")
             },
@@ -472,7 +478,7 @@ fn windows_capture_plugins_live_desktop() {
     let events = Events::default();
     let pairing = plugins(database.capture_pairing(), &display, &events);
     let retained = VideoLayer::start(|| Ok(KeepFrame)).unwrap();
-    let mut route = WindowsRoute(CaptureRoute::Gdi);
+    let route = WindowsRoute(CaptureRoute::Gdi);
     enable(&pairing);
     for (provider, expected) in [
         ("capture.acquire", 10),
@@ -481,7 +487,7 @@ fn windows_capture_plugins_live_desktop() {
     ] {
         select(&pairing, provider);
         let layer = route
-            .reopen(
+            .open(
                 &logger,
                 &display,
                 &retained,

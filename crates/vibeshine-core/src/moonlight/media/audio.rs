@@ -458,6 +458,26 @@ impl Drop for AudioTransport {
     }
 }
 
+impl crate::moonlight::extensions::Bindings {
+    /// Bind the signed instruction to this stream. The capture thread runs
+    /// the host's transform and checks only its live lease once per packet.
+    pub(in crate::moonlight) fn audio_processing(
+        &self,
+        logger: &Logger,
+    ) -> Option<vibeshine_audio::AudioProcessing> {
+        let lease = self.audio_plan()?;
+        let plan = *lease.current()?;
+        if plan == vibeshine_sdk::session::processing::AudioPlan::IDENTITY {
+            return None;
+        }
+        Some(vibeshine_audio::AudioProcessing::new(
+            plan,
+            move || lease.current().is_some(),
+            logger.clone(),
+        ))
+    }
+}
+
 fn open_desktop_audio(
     logger: &Logger,
     duration_ms: u32,
@@ -468,8 +488,7 @@ fn open_desktop_audio(
     AudioLayer::start_on_background_thread(
         logger.clone(),
         move |context| {
-            #[cfg(target_os = "linux")]
-            use vibeshine_sdk::audio::AudioProvider;
+            vibeshine_priority::raise_current_thread();
             #[cfg(target_os = "linux")]
             let provider = vibeshine_audio::LinuxDesktopAudioProvider { duration_ms, sink };
             #[cfg(windows)]
@@ -477,10 +496,16 @@ fn open_desktop_audio(
             #[cfg(target_os = "macos")]
             let provider = vibeshine_audio::MacDesktopAudioProvider { duration_ms, sink };
             let mut decision = vibeshine_sdk::outcome::Decision::default();
+            let processing = hooks.audio_processing(context.logger());
             #[cfg(target_os = "linux")]
-            let result = provider.open(&mut decision);
+            let result = provider.open_with_processing(&mut decision, processing);
             #[cfg(windows)]
-            let result = provider.open_with_logger(context.logger(), &mut decision);
+            let result = provider.open_with_processing(
+                context.logger(),
+                &mut decision,
+                hooks.session_audio,
+                processing,
+            );
             #[cfg(target_os = "macos")]
             let result = provider.open_with_context(&context, &mut decision);
             if let Err(cause) = decision.check_result(result.is_ok()) {

@@ -61,6 +61,24 @@ The FFmpeg example also needs `media.encoder.libraries` in the operator configur
 
 On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
 
+### Enable playback
+
+On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
+
+```json
+{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"vibeshine.worker","major":1,"operation":"encoder"}]}}
+```
+
+The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
+
+1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
+2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
+3. Revoke from the same page to retire the worker. The host can recover through a compatible approved route. An explicit requirement can limit recovery. Verify the publisher and artifact before replacement. [Compatible signed updates](module-state.md#what-happens-on-update) keep their grants. Restart to pick up the new bytes. Unset the variable and restart to remove the route.
+
+### Qualify a custom GPU processor
+
+On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
+
 ## Run a general interface session
 
 For signed v2 and v3 packages, [review the complete graph](module-state.md#approve-a-signed-worker) before starting it. The host gives each new v3 Standard worker its own settings and ordinary state by default. Use the [private file API](module-state.md#private-files) for data, cache and temporary storage. Reading even one [named host file](module-state.md#grant-access-to-named-data-files) requires an explicit grant. An outbound call must be declared in the package, configured in the caller's grants and approved for that role. A missing required layer keeps its operations unavailable. A refused provider leaves independent providers available.
@@ -297,7 +315,7 @@ For per-frame capture and encoding, build a typed hook stack on the provider thr
 
 ## Supply an isolated encoder
 
-On Linux, enable the SDK's `worker` feature and call `vibeshine_sdk::encoder::worker::publish` with your `EncoderProvider`. Verify the package with the operator-pinned public key and construct `SignedEncoderProvider::with_network` with the intended worker account, `WorkerMedia`, and the embedding host's `NetworkHost`. Register the result as an encoder provider in the ordinary session registry. A worker receives media only on that encoder route. The `encoder` device grant below lets the operator authorize a specific GPU when required. [Encoder worker SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs) · [Host adapter](../crates/module-state/src/interfaces/encoder.rs)
+On Linux, enable the SDK's `worker` feature and call `vibeshine_sdk::encoder::worker::publish` with your `EncoderProvider`. Verify the package with the operator-pinned public key and construct `SignedEncoderProvider::with_network` with the intended worker account, `WorkerMedia`, and the embedding host's `NetworkHost`. Register the result as an encoder provider in the ordinary session registry. A worker receives media only on that encoder route. The `encoder` device grant below lets the operator authorize a specific GPU when required. [Encoder worker SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs) · [Host adapter](../sdk/host-plugins/src/interfaces/encoder.rs)
 
 The host checks the `vibeshine.encoder` interface and major version for each isolated process. Control messages carry operation settings and typed results. The private media channel carries CPU frame bytes, DMA-BUF descriptors and acquire fences, and encoded access-unit bytes. It bounds CPU frames at 128 MiB and access units at 64 MiB. The provider owns accepted frame references through its final read. A busy response leaves the submitting host with the original frame. A broken exchange retires only that worker and returns its local failure to the host's encoder selection policy.
 

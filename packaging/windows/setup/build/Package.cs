@@ -57,7 +57,7 @@ internal sealed class Package {
             if (Regex.IsMatch(lower, @"(^|/)(portable\.dat|data|logs?|profiles?|config|users?|cache|state)(/|$)|\.(sqlite.*|db|log|pair|pem|key|pfx|pending|ini|conf|dmp|bak|tmp|lnk|zip|pdb)$"))
                 throw new IOException("Unexpected runtime state: " + rel);
             bool expected = Host ?
-                Regex.IsMatch(lower, @"^(drivers/(display/sunshinevirtualdisplaydriver\.(cat|dll|inf)|usbip/(usbip2_(ude|filter)\.(cat|sys|inf)|release-lock\.json|license\.txt))|web/.+\.(js|json|css|ico|svg|webmanifest|png|webp|woff2|html|txt)|docs/.+\.(md|txt)|licenses/.+\.txt|addons/amaterasuseat\.addon64|amaterasu(-display|-remote-hdr)?\.exe|vibeshine-core\.exe|amaterasu\.cmd|start-multiuser\.ps1|childdesktop\.cs|install-displayservice\.ps1|getting started\.txt|readme\.txt|avcodec-63\.dll|avutil-61\.dll|swresample-7\.dll|swscale-10\.dll|libopus-0\.dll)$") :
+                Regex.IsMatch(lower, @"^(drivers/(display/sunshinevirtualdisplaydriver\.(cat|dll|inf)|usbip/(usbip2_(ude|filter)\.(cat|sys|inf)|release-lock\.json|license\.txt))|web/.+\.(js|json|css|ico|svg|webmanifest|png|webp|woff2|html|txt)|docs/.+\.(md|txt)|licenses/.+\.txt|addons/amaterasuseat\.addon64|amaterasu(-display|-remote-hdr)?\.exe|vibeshine-core\.exe|amaterasu\.cmd|start-multiuser\.ps1|start-profilegame\.ps1|childdesktop\.cs|install-displayservice\.ps1|getting started\.txt|readme\.txt|avcodec-63\.dll|avutil-61\.dll|swresample-7\.dll|swscale-10\.dll|libopus-0\.dll)$") :
                 Regex.IsMatch(lower, @"^(moonlight-7(-ui-backend)?\.exe|[^/]+\.dll|license[^/]*(/.*)?|core-plugins/[^/]+\.(json|dll)|ui/(moonlight7\.exe|license[^/]*|inter-ofl\.txt|[^/]+\.dll|core-plugins/[^/]+\.(json|rcc)|(generic|iconengines|imageformats|networkinformation|platforms|qml|qmltooling|tls|translations)/(.+\.(dll|png|qml|qm|qmltypes|js)|.+/qmldir)))$");
             if (!expected) throw new IOException("Unexpected file in stage: " + rel);
             if (lower.EndsWith(".sys") || lower.EndsWith(".exe") || lower.EndsWith(".dll") || lower.EndsWith(".addon64")) {
@@ -80,7 +80,7 @@ internal sealed class Package {
                 "drivers/Display/SunshineVirtualDisplayDriver.dll", "drivers/USBIP/usbip2_ude.cat",
                 "drivers/USBIP/usbip2_ude.inf", "drivers/USBIP/usbip2_ude.sys", "drivers/USBIP/usbip2_filter.cat",
                 "drivers/USBIP/usbip2_filter.inf", "drivers/USBIP/usbip2_filter.sys", "drivers/USBIP/release-lock.json",
-                "drivers/USBIP/LICENSE.txt", "Start-Multiuser.ps1", "ChildDesktop.cs", "Install-DisplayService.ps1", "addons/AmaterasuSeat.addon64",
+                "drivers/USBIP/LICENSE.txt", "Start-Multiuser.ps1", "Start-ProfileGame.ps1", "Amaterasu-Worker.ps1", "ChildDesktop.cs", "Install-DisplayService.ps1", "addons/AmaterasuSeat.addon64",
                 "web/index.html", "docs/multiuser.md", "docs/NOTICES.txt", "licenses/FFmpeg-LICENSE.txt",
                 "licenses/FFmpeg-README.txt", "licenses/Opus-COPYING.txt", "README.txt" } :
             new[] { "moonlight-7.exe", "moonlight-7-ui-backend.exe", "moonlight7-pyro.dll", "SDL2.dll",

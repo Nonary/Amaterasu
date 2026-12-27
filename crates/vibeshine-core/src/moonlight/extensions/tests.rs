@@ -1,9 +1,15 @@
+mod frame_plan;
+mod native;
+mod portable;
+mod processing;
+mod processing_perf;
 use super::*;
 use crate::moonlight::{
     Mode, PlayClaim, Sessions,
     media::DisplayHold,
     tests::{reserve_desktop, sessions_fixture},
 };
+use crate::windows_providers::{Conflict, Provider as DesktopProvider, Resource};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -15,7 +21,7 @@ use vibeshine_sdk::{
     lifecycle::ProviderScope,
     logging::Logger,
     outcome::Decision,
-    session::{Phase, SessionEvent, SessionHooks, StreamPlan},
+    session::{Phase, SessionEvent, SessionHooks},
     stream::{GamepadEffect, GamepadFeedback, InputEvent, InputProvider, ProviderResult},
 };
 
@@ -42,16 +48,16 @@ fn config() -> Config {
 
 fn settings() -> StreamSettings {
     StreamSettings {
-        #[cfg(target_os = "macos")]
-        macos_output: None,
         audio: true,
         controller: true,
         sink: None,
         local_audio: false,
+        #[cfg(target_os = "macos")]
+        macos_output: None,
     }
 }
 
-fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
+pub(super) fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
     extensions.begin(
         config(),
         &settings(),
@@ -59,13 +65,6 @@ fn bind(extensions: &Extensions, retained: Option<u64>) -> (Bindings, Watch) {
         retained,
         Instant::now() + Duration::from_secs(2),
     )
-}
-
-#[cfg(windows)]
-impl Extensions {
-    pub(in crate::moonlight) fn windows_test_bindings(&self) -> (Bindings, Watch) {
-        bind(self, None)
-    }
 }
 
 struct Record(mpsc::Sender<SessionEvent>);
@@ -97,6 +96,69 @@ fn claim(sessions: &Arc<Sessions>, pairing: &Pairing) -> PlayClaim {
         generation: launch.cancelled.clone(),
         sockets: launch.sockets.take(),
     }
+}
+
+#[test]
+fn plan_subject_uses_the_paired_device_and_assigned_channel() {
+    use crate::moonlight::{certificate_id, remote, tests::reserve_desktop_with};
+    use data_encoding::HEXLOWER;
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop_with(
+        &sessions,
+        &pairing,
+        &[("uniqueid", "claimed-device"), ("seat", "managed")],
+    )
+    .unwrap_or_else(|_| panic!("desktop refused"))
+    .sent();
+    let session = sessions.lock().as_ref().unwrap().extension.clone().unwrap();
+    let primary = pairing
+        .extensions
+        .for_connection(&pairing, Some(&session), true);
+    let expected = HEXLOWER.encode(&certificate_id(b"paired fixture certificate"));
+    assert_eq!(primary.listeners.subject.client.as_ref(), Some(&expected));
+    assert_eq!(primary.listeners.subject.seat.as_deref(), Some("primary"));
+    let viewer = pairing
+        .extensions
+        .for_connection(&pairing, Some(&session), false);
+    assert_eq!(viewer.listeners.subject.seat.as_deref(), Some("viewer"));
+    let detached = primary.for_connection(&pairing, None, true);
+    assert!(detached.listeners.subject.client.is_none());
+    assert!(detached.listeners.subject.seat.is_none());
+
+    let other = b"other paired device";
+    pairing.host.trust(other, None).unwrap();
+    let client = pairing
+        .client(Some(other), vibeshine_sdk::client::Signal::Ordinary)
+        .unwrap();
+    let mut second = crate::client::stream::Session::new(client, Default::default());
+    let mut host = pairing.extensions.clone();
+    let subject = host.subject(&second, true);
+    assert_ne!(subject.client, primary.listeners.subject.client);
+    host.managed_desktop = true;
+    assert_eq!(host.subject(&second, true).seat.as_deref(), Some("managed"));
+    host.managed_desktop = false;
+    second.parallel_display = true;
+    assert_eq!(
+        host.subject(&second, true).seat.as_deref(),
+        Some("parallel")
+    );
+    second.parallel_display = false;
+    second.remote = Some(remote::Role::Input);
+    assert_eq!(host.subject(&second, false).seat.as_deref(), Some("input"));
+    second.remote = Some(remote::Role::Monitor(remote::Monitor {
+        slot: 2,
+        #[cfg(target_os = "linux")]
+        source: crate::capture::VirtualScreenSource {
+            card: Some(0),
+            connector: 3,
+        },
+        policy: Default::default(),
+    }));
+    assert_eq!(
+        host.subject(&second, false).seat.as_deref(),
+        Some("monitor-2")
+    );
 }
 
 #[test]
@@ -146,15 +208,17 @@ fn first_play_for_the_same_device_gets_a_fresh_handle_after_restart() {
 fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
     let (tx, rx) = mpsc::channel();
-    let pairing = Arc::into_inner(pairing)
+    let mut pairing = Arc::into_inner(pairing)
         .unwrap()
         .with_session_hooks(Record(tx));
     let (sessions, _) = sessions_fixture();
-    #[cfg(target_os = "linux")]
-    let mut pairing = pairing;
-    #[cfg(target_os = "linux")]
     let snapshot = {
-        let monitor = pairing.extensions.registry.enable_monitor();
+        let monitor = pairing
+            .extensions
+            .listeners
+            .monitor
+            .get_or_insert_default()
+            .clone();
         move || monitor.snapshot()
     };
     let next = |phase| {
@@ -209,7 +273,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     }
 
     let interrupted = resume();
-    #[cfg(target_os = "linux")]
     {
         let state = snapshot();
         assert_eq!(state.paused, Some(first));
@@ -223,7 +286,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_ne!(second.generation, first.generation);
     assert_eq!(next(Phase::Activated), second);
     assert_eq!(next(Phase::Aborted), second);
-    #[cfg(target_os = "linux")]
     {
         assert_eq!(snapshot().paused, Some(first));
         assert!(snapshot().active.is_none());
@@ -238,7 +300,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_ne!(third.generation, second.generation);
     assert_eq!(next(Phase::Activated), third);
     assert_eq!(next(Phase::Connected), third);
-    #[cfg(target_os = "linux")]
     {
         assert!(snapshot().paused.is_none());
         assert_eq!(snapshot().active.unwrap().stream, third);
@@ -247,7 +308,6 @@ fn failed_play_interrupted_resume_reattach_and_quit_have_distinct_events() {
     assert_eq!(next(Phase::Paused), third);
     assert!(sessions.cancel_paired(Some(1)).is_ok());
     assert_eq!(next(Phase::Ended), third);
-    #[cfg(target_os = "linux")]
     {
         let state = snapshot();
         assert_eq!(state.revision, 14);
@@ -279,17 +339,17 @@ fn nearly_expired_play_keeps_notifications_but_skips_optional_planning() {
     let (tx, rx) = mpsc::channel();
     let mut extensions = Extensions::default();
     let logger = Logger::new(|_| Ok(()));
-    extensions.registry.add_session_hooks(
+    extensions.listeners.add(
         Plan(StreamPlan {
             rumble_percent: Some(57),
             ..Default::default()
         }),
         &logger,
     );
-    extensions.registry.add_session_hooks(Record(tx), &logger);
+    extensions.listeners.add(Record(tx), &logger);
     let until = Instant::now() + Duration::from_millis(50);
     let (hooks, watch) = extensions.begin(config(), &settings(), 1, None, until);
-    assert_eq!(hooks.sdk.plan().unwrap(), &StreamPlan::default());
+    assert_eq!(hooks.bound.unwrap().plan, StreamPlan::default());
     drop(watch);
     for expected in [Phase::Preparing, Phase::Aborted] {
         assert_eq!(
@@ -298,7 +358,7 @@ fn nearly_expired_play_keeps_notifications_but_skips_optional_planning() {
         );
     }
     let (hooks, _) = bind(&extensions, None);
-    assert_eq!(hooks.sdk.plan().unwrap().rumble_percent, Some(57));
+    assert_eq!(hooks.bound.unwrap().plan.rumble_percent, Some(57));
 }
 
 #[test]
@@ -321,10 +381,8 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
     let mut extensions = Extensions::default();
     let (release, stuck) = mpsc::channel();
     let logger = Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into()));
-    extensions
-        .registry
-        .add_session_hooks(Stalled(stuck), &logger);
-    extensions.registry.add_session_hooks(
+    extensions.listeners.add(Stalled(stuck), &logger);
+    extensions.listeners.add(
         Plan(StreamPlan {
             prefer_encoder: Some("bad\nidentifier".into()),
             rumble_percent: Some(150),
@@ -333,7 +391,7 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
         }),
         &logger,
     );
-    extensions.registry.add_session_hooks(
+    extensions.listeners.add(
         Plan(StreamPlan {
             prefer_encoder: Some("builtin/test".into()),
             rumble_percent: Some(30),
@@ -348,7 +406,7 @@ fn stalled_listener_shares_one_deadline_and_cannot_suppress_healthy_plans() {
     assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
     assert_eq!(hooks.prefer_encoder(), Some("builtin/test"));
     release.send(()).unwrap();
-    let plan = hooks.sdk.plan().unwrap();
+    let plan = &hooks.bound.as_ref().unwrap().plan;
     assert_eq!(plan.rumble_percent, Some(30));
     assert_eq!(plan.stick_deadzone, Some(600));
 }
@@ -509,6 +567,7 @@ fn application_callbacks_keep_original_generation_and_release_on_both_rollback_a
     use vibeshine_sdk::{
         application::{ApplicationExit, ApplicationProvider, LaunchRequest},
         lifecycle::{CleanupResult, ResourceReuse},
+        session::ApplicationPhase,
     };
     struct Game {
         fail_launch: bool,
@@ -649,20 +708,94 @@ fn application_callbacks_keep_original_generation_and_release_on_both_rollback_a
     }
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_signed_group_leaves_existing_hooks_and_later_plays_usable() {
+    use std::num::NonZeroUsize;
+    use vibeshine::{MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
+
+    let (db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let network = NetworkHost::new(
+        Arc::new(MemoryAuditRecorder::new(NonZeroUsize::new(8).unwrap())),
+        Arc::new(StderrEmergencyLog),
+    );
+    let (tx, rx) = mpsc::channel();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_session_hooks(Plan(StreamPlan {
+            rumble_percent: Some(39),
+            ..Default::default()
+        }))
+        .with_session_workers(&db.0.with_extension("missing.json"), network)
+        .with_session_hooks(Record(tx));
+    assert!(pairing.extensions.listeners.monitor.is_none());
+    for end in [Phase::Aborted, Phase::Ended] {
+        let (bindings, mut watch) = bind(&pairing.extensions, None);
+        assert_eq!(bindings.bound.unwrap().plan.rumble_percent, Some(39));
+        let id = watch.session_id().unwrap();
+        let expect = |phase| {
+            let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(event.stream.session_id, id);
+            assert_eq!(event.phase, phase);
+        };
+        expect(Phase::Preparing);
+        if end == Phase::Ended {
+            watch.activate();
+            expect(Phase::Activated);
+            watch.connected();
+            expect(Phase::Connected);
+        }
+        drop(watch);
+        expect(end);
+    }
+}
+
+fn session_interfaces() -> vibeshine_module_state::interfaces::SessionInterfaces {
+    #[cfg(target_os = "linux")]
+    let account = Some(vibeshine_module_state::interfaces::WorkerAccount {
+        uid: 65534,
+        gid: 65534,
+    });
+    #[cfg(windows)]
+    let account = None;
+    vibeshine_module_state::interfaces::SessionInterfaces::new(account).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn signed_client_request_hooks_alone_do_not_install_a_windows_session_monitor() {
+    use vibeshine_module_state::interfaces::{HookConfig, Participant};
+    use vibeshine_sdk::client::hooks::BEFORE_PAIR;
+
+    let mut graph = session_interfaces();
+    graph
+        .register_hook(HookConfig {
+            name: BEFORE_PAIR.name().into(),
+            participants: vec![Participant::method(BEFORE_PAIR.method(
+                "test.request",
+                1,
+                0,
+                "before_pair",
+            ))],
+            timeout_ms: 80,
+        })
+        .unwrap();
+    let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_session_interfaces(graph);
+    assert!(pairing.extensions.listeners.monitor.is_none());
+    assert!(bind(&pairing.extensions, None).1.session_id().is_none());
+}
+
 #[test]
 fn a_granted_snapshot_tracks_play_without_a_session_listener() {
-    use vibeshine_module_state::interfaces::{Grant, SessionInterfaces, WorkerAccount};
+    use vibeshine_module_state::interfaces::Grant;
     use vibeshine_sdk::{interfaces::InterfaceError, session::CURRENT};
 
     let (_db, pairing) = crate::tests::moonlight_pairing_fixture();
     let mut pairing = Arc::into_inner(pairing).unwrap();
     assert!(bind(&pairing.extensions, None).1.session_id().is_none());
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     // Client graphs can read the monitor with no PREPARE or EVENT hook.
     pairing.register_client_monitor(&mut graph).unwrap();
     let graph = Arc::new(graph);
@@ -690,8 +823,8 @@ fn a_granted_snapshot_tracks_play_without_a_session_listener() {
     let pairing = Arc::new(pairing);
     let mut side = pairing.extensions.for_connection(&pairing, None, false);
     let (tx, rx) = mpsc::channel();
-    side.registry
-        .add_session_hooks(Record(tx), &Logger::stderr("secondary-test"));
+    side.listeners
+        .add(Record(tx), &Logger::stderr("secondary-test"));
     let (_, mut additional) = bind(&side, None);
     additional.activate();
     additional.connected();
@@ -740,22 +873,15 @@ fn a_granted_snapshot_tracks_play_without_a_session_listener() {
     assert!(released.active.is_none() && released.paused.is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn composed_session_graph_can_read_its_own_generation_and_keep_independent_contributions() {
-    use vibeshine_module_state::interfaces::{
-        Grant, HookConfig, Participant, SessionInterfaces, WorkerAccount,
-    };
+    use vibeshine_module_state::interfaces::{Grant, HookConfig, Participant};
     use vibeshine_sdk::{
         interfaces::{InterfaceError, worker::Router},
         logging::{FailureAction, Warning},
         session::{CURRENT, PREPARE, worker::MOONLIGHT},
     };
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     let first = PREPARE.method("test.optional", 1, 0, "prepare");
     let second = PREPARE.method("test.local", 1, 0, "prepare");
     graph
@@ -820,34 +946,30 @@ fn composed_session_graph_can_read_its_own_generation_and_keep_independent_contr
     let pairing = Arc::into_inner(pairing)
         .unwrap()
         .with_session_interfaces(graph);
-    let monitor = pairing.extensions.registry.monitor().unwrap();
+    let monitor = pairing.extensions.listeners.monitor.as_ref().unwrap();
     for _ in 0..2 {
         let (bindings, watch) = bind(&pairing.extensions, None);
         let view = monitor.snapshot();
-        assert_eq!(view.active.unwrap().stream, *bindings.sdk.info().unwrap());
-        assert_eq!(bindings.sdk.plan().unwrap().rumble_percent, Some(42));
+        assert_eq!(
+            view.active.unwrap().stream,
+            bindings.bound.as_ref().unwrap().info
+        );
+        assert_eq!(bindings.bound.unwrap().plan.rumble_percent, Some(42));
         drop(watch);
         assert!(monitor.snapshot().active.is_none());
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn composed_plan_keeps_valid_fields_and_the_audit_of_a_correction_or_failure() {
-    use vibeshine_module_state::interfaces::{
-        HookConfig, Participant, SessionInterfaces, WorkerAccount,
-    };
+    use vibeshine_module_state::interfaces::{HookConfig, Participant};
     use vibeshine_sdk::{
         interfaces::{InterfaceError, worker::Router},
         logging::{FailureAction, Warning},
         outcome::Completion,
         session::PREPARE,
     };
-    let mut graph = SessionInterfaces::new(Some(WorkerAccount {
-        uid: 65534,
-        gid: 65534,
-    }))
-    .unwrap();
+    let mut graph = session_interfaces();
     let prepare = PREPARE.method("test.profile", 1, 0, "plan");
     graph
         .register_builtin("profile", prepare.interface, 1, &[], move |_, _| {
@@ -898,10 +1020,10 @@ fn composed_plan_keeps_valid_fields_and_the_audit_of_a_correction_or_failure() {
     let scope = ProviderScope::new(Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into())));
     let context = scope.context();
     extensions
-        .registry
-        .add_session_hooks(Plan(StreamPlan::default()), context.logger());
+        .listeners
+        .add(Plan(StreamPlan::default()), context.logger());
     let (bindings, _watch) = bind(&extensions, None);
-    let stream = *bindings.sdk.info().unwrap();
+    let stream = bindings.bound.unwrap().info;
     let mut call = || Completion::run(|decision| listener.prepare(&stream, &context, decision));
     let corrected = call();
     let plan = corrected.result.unwrap();
@@ -1007,4 +1129,483 @@ fn apollo_actions_are_scoped_to_connected_generations() {
     expect("disconnected", "PAUSING\nPAUSING\n");
     expect("state", "PAUSING\nRESUMING\nready\n");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replacement_owns_controller_lifetime_inside_live_grants() {
+    use crate::client::access::{CONTROLLER, Grants, VIEW};
+    use crate::moonlight::tests::reserve_desktop_with;
+
+    struct Replacement(mpsc::Sender<u8>);
+    impl StreamHooks for Replacement {
+        fn input(
+            &self,
+            _: &StreamInfo,
+            _: &ProviderContext,
+            input: &mut InputHooks,
+            feedback: &mut FeedbackHooks,
+        ) {
+            let writes = self.0.clone();
+            input.push(move |event, _, decision| {
+                writes.send(event.controller_slot().unwrap()).unwrap();
+                decision.fulfill(Ok(()))
+            });
+            feedback.push(|(), _, decision| {
+                decision.fulfill(Ok(vec![GamepadFeedback {
+                    pad: 0,
+                    effect: GamepadEffect::Lightbar([1, 2, 3]),
+                }]))
+            });
+        }
+    }
+
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let (tx, rx) = mpsc::channel();
+    let order = Arc::default();
+    let mut pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_stream_hooks(Native(Arc::clone(&order), "filter"));
+    assert!(pairing.windows_provider_owners().is_empty());
+    pairing
+        .register_windows_providers(
+            "player",
+            [DesktopProvider::Gamepads {
+                hooks: Arc::new(Replacement(tx)),
+                game_environment: &[("TEST_CONTROLLER", "1")],
+            }],
+        )
+        .unwrap();
+    // Neither a checked competitor nor an older embedder can redirect input.
+    let other = || Native(Arc::clone(&order), "other");
+    let conflict = pairing
+        .register_windows_providers(
+            "second",
+            [DesktopProvider::Gamepads {
+                hooks: Arc::new(other()),
+                game_environment: &[],
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(
+        conflict.downcast_ref::<Conflict>(),
+        Some(&Conflict {
+            resource: Resource::Gamepads,
+            selected: "player",
+            requested: "second",
+        })
+    );
+    let pairing = pairing.with_windows_gamepad_hooks(other(), &[]);
+    assert_eq!(
+        pairing.windows_provider_owners()[&Resource::Gamepads],
+        "player"
+    );
+    assert!(pairing.extensions.gamepad_environment(None).is_empty());
+    let (sessions, _) = sessions_fixture();
+    reserve_desktop_with(&sessions, &pairing, &[("gcpersist", "1")])
+        .unwrap_or_else(|_| panic!("desktop launch refused"))
+        .sent();
+    let session = {
+        let guard = sessions.lock();
+        let launch = guard.as_ref().unwrap();
+        assert!(launch.player_one(true, None).is_none());
+        launch.extension.clone().unwrap()
+    };
+    session.connected.store(true, Ordering::Release);
+    let (mut bindings, _watch) = bind(&pairing.extensions, None);
+    bindings.client = Some(session.clone());
+    let scope = ProviderScope::new(Logger::stderr("test"));
+    let (input, feedback) = bindings.input(
+        &scope.context(),
+        #[cfg(windows)]
+        None,
+    );
+    scope.started();
+    let mut provider = feedback.wrap(input.wrap(Device(None)));
+    for (grants, allowed) in [
+        (VIEW | CONTROLLER, true),
+        (VIEW, false),
+        (VIEW | CONTROLLER, true),
+    ] {
+        session.update(Grants(grants));
+        let settings = pairing.extensions.gamepad_environment(Some(&session));
+        assert_eq!(
+            settings.first().copied(),
+            allowed.then_some(("TEST_CONTROLLER", "1"))
+        );
+        let mut decision = Decision::default();
+        provider
+            .apply(InputEvent::GamepadArrival { pad: 0 }, &mut decision)
+            .unwrap();
+        assert_eq!(rx.try_recv().ok(), allowed.then_some(0));
+        let messages = provider.poll_feedback(&mut Decision::default()).unwrap();
+        assert_eq!(messages.len(), usize::from(allowed));
+    }
+    assert_eq!(*order.lock().unwrap(), ["filter"; 3]);
+}
+
+#[test]
+fn session_worker_requires_its_own_active_launch_family() -> Result<(), crate::Error> {
+    let feature = ClientFeature {
+        provider: "example",
+        feature: "room",
+        client: "example.client",
+        version: 3,
+        capability: || Some("primary"),
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "room-v3",
+            selector: "pairedRoomV3",
+        }),
+    };
+    let factory = || -> vibeshine_sdk::session::WorkerFactory {
+        Box::new(|_, _, _, _| panic!("registration or discovery started a worker"))
+    };
+    let host = || Pairing::temporary()?.with_client_feature(feature);
+    for (owner, namespace, capability) in [
+        ("foreign", "room-v3", "guest"),
+        ("example", "room-v2", "guest"),
+        ("example", "room-v3", "primary"),
+    ] {
+        assert!(
+            host()?
+                .with_session_worker(owner, namespace, capability, factory())
+                .is_err()
+        );
+    }
+    let grants = Callbacks::new(feature.provider, &[Callback::Capability])?;
+    let revoked = Pairing::temporary()?.with_mediated_client_feature(feature, grants.clone())?;
+    grants.revoke();
+    assert!(
+        revoked
+            .with_session_worker("example", "room-v3", "guest", factory())
+            .is_err()
+    );
+    let pairing = host()?.with_session_worker("example", "room-v3", "guest", factory())?;
+    assert!(pairing.windows_provider_owners().is_empty());
+    assert!(pairing.extensions.reserved_selector("pairedRoomV3"));
+    assert_eq!(
+        pairing.extensions.broker.as_ref().unwrap().capability,
+        "guest"
+    );
+    assert!(
+        pairing
+            .extensions
+            .suggestions(true, "known")
+            .contains("room")
+    );
+    assert!(
+        pairing
+            .with_session_worker("example", "room-v3", "other", factory())
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_registration_conflict_preserves_original_even_without_diagnostics() {
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let mut pairing = Arc::into_inner(pairing).unwrap();
+    let (sink, warnings) = mpsc::channel();
+    pairing.protocol.logger = Logger::with_diagnostics(move |record| {
+        if let vibeshine_sdk::logging::Diagnostic::Warning(w) = record {
+            sink.send(w.reason.clone()).unwrap();
+        }
+        Err(std::io::Error::other("unavailable"))
+    });
+    let native = || Native(Arc::default(), "backend");
+    let pads = || DesktopProvider::Gamepads {
+        hooks: Arc::new(native()),
+        game_environment: &[],
+    };
+    for (owner, group) in [("bad id", vec![pads()]), ("player", vec![pads(), pads()])] {
+        assert!(pairing.register_windows_providers(owner, group).is_err());
+        assert!(pairing.windows_provider_owners().is_empty());
+        assert!(!pairing.extensions.replaces_gamepads());
+    }
+    let mut pairing = pairing.with_windows_gamepad_hooks(native(), &[("A", "1")]);
+    assert!(
+        pairing
+            .register_windows_providers("second", [pads()])
+            .is_err()
+    );
+    assert_eq!(pairing.extensions.gamepad_environment, [("A", "1")]);
+    // Legacy-to-legacy keeps its historic behavior and reports the overlap.
+    let pairing = pairing.with_windows_gamepad_hooks(native(), &[("B", "2")]);
+    assert_eq!(pairing.extensions.gamepad_environment, [("B", "2")]);
+    let warnings: Vec<_> = warnings.try_iter().collect();
+    assert_eq!(warnings.len(), 4);
+    assert!(warnings[2].contains("gamepads") && warnings[2].contains("second"));
+    assert!(warnings[3].contains("gamepads"));
+}
+
+#[cfg(windows)]
+#[test]
+fn managed_desktop_owns_the_entire_group_and_binds_once_per_connection() {
+    use crate::client::stream::Session;
+    use std::sync::atomic::AtomicBool;
+    use vibeshine_sdk::{application::windows::ClientDesktop, client::Signal};
+
+    let calls = Arc::new(AtomicU64::new(0));
+    let factory: ClientDesktopFactory = {
+        let calls = calls.clone();
+        Arc::new(move |_, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            ClientDesktop {
+                worker: Arc::new(|_, _| panic!("registration cannot start a worker")),
+                preparation: Arc::new(Native(Arc::default(), "prep")),
+                gamepads: Arc::new(Native(Arc::default(), "pads")),
+                limiter: Arc::new(|_, _, _, _| panic!("no running game")),
+            }
+        })
+    };
+    let launch = DesktopLaunch {
+        handles: |_| false,
+        launch: |_, _, _, _| panic!("no command"),
+    };
+    let managed = || DesktopProvider::Managed {
+        launch,
+        desktops: factory.clone(),
+    };
+    let limiter = || DesktopProvider::JobLimiter(Arc::new(|_, _, _, _| panic!("no job")));
+    // Old factories also need an exclusive launch policy, in either order.
+    let (_legacy_db, legacy) = crate::tests::moonlight_pairing_fixture();
+    let mut legacy = Arc::into_inner(legacy)
+        .unwrap()
+        .with_windows_client_desktops(factory.clone());
+    assert!(
+        legacy
+            .register_windows_providers("unrelated", [DesktopProvider::DesktopLaunch(launch)])
+            .is_err()
+    );
+    let legacy = legacy.with_windows_desktop_launch(launch);
+    assert!(legacy.extensions.desktop_launch.is_some() && legacy.extensions.desktops.is_some());
+    let (_mixed_db, mixed) = crate::tests::moonlight_pairing_fixture();
+    let mut mixed = Arc::into_inner(mixed).unwrap();
+    mixed
+        .register_windows_providers("unrelated", [DesktopProvider::DesktopLaunch(launch)])
+        .unwrap();
+    let mixed = mixed.with_windows_client_desktops(factory.clone());
+    assert!(mixed.extensions.desktops.is_none());
+    assert_eq!(mixed.windows_provider_owners().len(), 1);
+
+    let (_first_db, first) = crate::tests::moonlight_pairing_fixture();
+    let mut first = Arc::into_inner(first).unwrap();
+    first
+        .register_windows_providers("limiter", [limiter()])
+        .unwrap();
+    let err = first
+        .register_windows_providers("managed", [managed()])
+        .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<Conflict>().unwrap().resource,
+        Resource::JobLimiter
+    );
+    assert_eq!(first.windows_provider_owners().len(), 1);
+    assert!(first.extensions.desktop_launch.is_none());
+    assert!(first.extensions.desktops.is_none());
+    assert!(!first.extensions.replaces_gamepads());
+    first
+        .register_windows_providers("launcher", [DesktopProvider::DesktopLaunch(launch)])
+        .unwrap();
+
+    let (_second_db, second) = crate::tests::moonlight_pairing_fixture();
+    let mut second = Arc::into_inner(second).unwrap();
+    use vibeshine_sdk::application::windows::{DesktopLaunchOptions, DesktopProfile};
+    let options = DesktopLaunchOptions {
+        profile: DesktopProfile::CurrentProcess {
+            defaults: &["EXAMPLE"],
+        },
+        ..Default::default()
+    };
+    // A worker alone never changes the launch policy. Neither a limiter
+    // nor a per-client factory may opt into inheriting the host identity.
+    second.extensions.managed_desktop = true;
+    for provider in [limiter(), managed()] {
+        assert!(
+            second
+                .register_windows_providers_with_options("other", [provider], options)
+                .is_err()
+        );
+        assert!(second.windows_provider_owners().is_empty());
+        assert_eq!(
+            second.extensions.launch_options,
+            DesktopLaunchOptions::default()
+        );
+    }
+    let (_third_db, third) = crate::tests::moonlight_pairing_fixture();
+    let mut third = Arc::into_inner(third).unwrap();
+    third
+        .register_windows_providers_with_options(
+            "example",
+            [DesktopProvider::DesktopLaunch(launch)],
+            options,
+        )
+        .unwrap();
+    assert!(
+        third
+            .register_windows_providers_with_options(
+                "other",
+                [DesktopProvider::DesktopLaunch(launch)],
+                Default::default(),
+            )
+            .is_err()
+    );
+    assert_eq!(third.extensions.launch_options, options);
+    second.extensions.managed_desktop = false;
+    second
+        .register_windows_providers("managed", [managed()])
+        .unwrap();
+    assert!(
+        second
+            .register_windows_providers("limiter", [limiter()])
+            .is_err()
+    );
+    for resource in Resource::MANAGED {
+        assert_eq!(second.windows_provider_owners()[resource], "managed");
+    }
+    let pairing = Arc::new(second);
+    let unbound = pairing.extensions.for_connection(&pairing, None, true);
+    assert!(unbound.gamepads.is_some() && unbound.worker.is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let seat = |cert: &[u8]| {
+        pairing.host.trust(cert, None).unwrap();
+        let client = pairing.client(Some(cert), Signal::Ordinary).unwrap();
+        Arc::new(Session::new(client, Arc::new(AtomicBool::new(false))))
+    };
+    let a = seat(b"desktop-a");
+    let b = seat(b"desktop-b");
+    let open = |session| {
+        pairing
+            .extensions
+            .for_connection(&pairing, Some(session), true)
+    };
+    let first = open(&a);
+    let resumed = open(&a);
+    let other = open(&b);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let desktop = a.desktop.get().unwrap();
+    assert!(Arc::ptr_eq(first.worker.as_ref().unwrap(), &desktop.worker));
+    assert!(Arc::ptr_eq(
+        first.job_limiter.as_ref().unwrap(),
+        &desktop.limiter
+    ));
+    assert!(Arc::ptr_eq(
+        resumed.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
+    assert!(Arc::ptr_eq(
+        &first.native.last().unwrap().factory,
+        &desktop.preparation
+    ));
+    assert!(!Arc::ptr_eq(
+        other.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
+    assert!(!Arc::ptr_eq(
+        unbound.gamepads.as_ref().unwrap(),
+        &desktop.gamepads
+    ));
+}
+
+#[test]
+fn mediated_callbacks_recheck_preparation_and_installed_media_on_revocation() {
+    struct Withdraw(Callbacks, mpsc::Sender<()>);
+    impl SessionHooks for Withdraw {
+        fn prepare(
+            &mut self,
+            _: &StreamInfo,
+            _: &ProviderContext,
+            decision: &mut Decision,
+        ) -> ProviderResult<StreamPlan> {
+            self.0.revoke();
+            decision.fulfill(Ok(StreamPlan {
+                prefer_encoder: Some("withdrawn".into()),
+                ..Default::default()
+            }))
+        }
+        fn event(
+            &mut self,
+            _: &SessionEvent,
+            _: &ProviderContext,
+            _: &mut Decision,
+        ) -> ProviderResult<()> {
+            panic!("no event subscription")
+        }
+        fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+            self.1.send(()).unwrap();
+            Ok(())
+        }
+    }
+
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let prepare = Callbacks::new("session.test", &[Callback::Prepare]).unwrap();
+    let audio_only = Callbacks::new("stream.test", &[Callback::Audio]).unwrap();
+    let (tx, cleaned) = mpsc::channel();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_mediated_session_hooks(Withdraw(prepare.clone(), tx), prepare.clone())
+        .with_session_hooks(Plan(StreamPlan {
+            prefer_encoder: Some("healthy".into()),
+            ..Default::default()
+        }))
+        .with_mediated_stream_hooks(Native(order.clone(), "optional"), audio_only.clone())
+        .with_stream_hooks(Native(order.clone(), "independent"));
+    let (hooks, watch) = bind(&pairing.extensions, None);
+    assert!(!prepare.permits(Callback::Prepare));
+    assert_eq!(hooks.prefer_encoder(), Some("healthy"));
+    let scope = ProviderScope::new(Logger::new(|_| Ok(())));
+    let ctx = scope.context();
+    assert_eq!(hooks.capture(&ctx).len(), 1);
+    assert_eq!(hooks.encoder(&ctx).len(), 1);
+    let mut audio = hooks.audio(&ctx).wrap(Device::default());
+    for expected in [vec!["independent", "optional"], vec!["independent"]] {
+        let mut decision = Decision::default();
+        let packet = audio
+            .next_packet(Duration::ZERO, &mut decision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.data, [1, 2]);
+        assert_eq!(decision, Decision::fulfilled());
+        assert_eq!(std::mem::take(&mut *order.lock().unwrap()), expected);
+        audio_only.revoke();
+    }
+    assert_eq!(hooks.audio(&ctx).len(), 1);
+    drop((watch, hooks, pairing));
+    cleaned.recv_timeout(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn withdrawn_feature_stops_advertising_and_keeps_its_selector_reserved() {
+    let (_database, pairing) = crate::tests::moonlight_pairing_fixture();
+    let callbacks = Callbacks::new("test.feature", &[Callback::Capability]).unwrap();
+    let feature = ClientFeature {
+        provider: "test.feature",
+        feature: "display",
+        client: "client",
+        version: 1,
+        capability: || Some("private"),
+        exclusive: Some(vibeshine_sdk::session::ExclusiveLaunch {
+            namespace: "display-v1",
+            selector: "pairedDisplayV1",
+        }),
+    };
+    let pairing = Arc::into_inner(pairing)
+        .unwrap()
+        .with_mediated_client_feature(feature, callbacks.clone())
+        .unwrap();
+    let ext = &pairing.extensions;
+    assert!(ext.suggestions(true, "device").contains("private"));
+    let fields = [("pairedDisplayV1".into(), "private".into())].into();
+    assert!(matches!(ext.exclusive(&fields), Ok(true)));
+    callbacks.revoke();
+    assert!(ext.suggestions(true, "device").is_empty());
+    assert!(ext.reserved_selector("pairedDisplayV1"));
+    assert!(ext.exclusive(&fields).is_err());
+}
+
+#[cfg(windows)]
+impl Extensions {
+    pub(in crate::moonlight) fn windows_test_bindings(&self) -> (Bindings, Watch) {
+        bind(self, None)
+    }
 }

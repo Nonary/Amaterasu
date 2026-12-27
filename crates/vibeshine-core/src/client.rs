@@ -472,6 +472,16 @@ impl Adapter {
         defaults
     }
 
+    // Only the registered provider's operator-edited fields. A request
+    // parameter or another extension cannot select a desktop identity.
+    #[cfg(any(windows, test))]
+    pub(crate) fn desktop_values(&self, provider: &str, record: &Value) -> Values {
+        self.installed()
+            .find(|p| p.id == provider)
+            .map(|p| p.attributes(record))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn device_keys(&self) -> impl Iterator<Item = &str> {
         self.installed()
             .flat_map(|p| p.keys.values().map(String::as_str))

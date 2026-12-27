@@ -176,6 +176,7 @@ impl Sessions {
         };
         let limiter = frame_limiter::Policy::read(&snapshot.value, app.limiter_overrides.as_ref());
         let limiter_backend = Arc::default();
+        let game = shared::Game::default();
         // The application worker retains this reservation until its provider
         // has actually released it. Never retry a command once started.
         let running = application::launch_for_play_with_hooks(
@@ -185,6 +186,8 @@ impl Sessions {
                         .with_limiter(limiter.clone(), mode.fps, Arc::clone(&limiter_backend));
                 #[cfg(not(target_os = "macos"))]
                 let provider = provider.with_pairing(pairing.clone());
+                #[cfg(windows)]
+                let provider = provider.with_activity(game.activity.clone());
                 provider
             },
             LaunchRequest::new(app.id, start.cancelled.clone())
@@ -200,7 +203,7 @@ impl Sessions {
             return Err(StartError::Busy);
         }
         *self.paused() = Some(Paused {
-            game: shared::Game::default(),
+            game,
             owner: None,
             watch: extensions::Watch::default(),
             running: Some(running),

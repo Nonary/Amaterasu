@@ -2,7 +2,7 @@
 #![allow(unsafe_code)]
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io,
     mem::size_of,
     num::NonZeroUsize,
@@ -12,7 +12,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vibeshine_sdk::{application::LaunchRequest, lifecycle::ProviderContext};
+use vibeshine_sdk::{
+    application::{LaunchRequest, windows::WindowPlacement},
+    lifecycle::ProviderContext,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext,
@@ -38,8 +41,20 @@ use windows_sys::Win32::{
     },
 };
 
-const WATCH_WINDOW: Duration = Duration::from_secs(8);
 const WATCH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// One window's bounded relocation requests.
+struct Moves {
+    count: u8,
+    last: Instant,
+}
+
+impl Moves {
+    fn due(&self, now: Instant, policy: WindowPlacement) -> bool {
+        self.count < policy.attempts.get()
+            && now.saturating_duration_since(self.last) >= policy.retry_interval
+    }
+}
 
 /// Identity of the verified capture route, independent of transient monitor handles.
 pub(in crate::moonlight) struct WindowsPlacement {
@@ -60,12 +75,15 @@ impl WindowsPlacement {
         context: &ProviderContext,
         request: LaunchRequest,
         job: OwnedHandle,
+        policy: WindowPlacement,
     ) -> io::Result<Receiver<Option<&'static str>>> {
         let (send, recv) = mpsc::sync_channel(1);
         let worker = context.spawn_helper(
             NonZeroUsize::MIN,
             move |(target, job): (Self, OwnedHandle), cancel| {
-                let reason = target.place(&job, || cancel.is_cancelled() || request.is_cancelled());
+                let reason = target.place(&job, policy, || {
+                    cancel.is_cancelled() || request.is_cancelled()
+                });
                 let _ = send.try_send(reason);
             },
         )?;
@@ -75,12 +93,18 @@ impl WindowsPlacement {
         Ok(recv)
     }
 
-    fn place(&self, job: &OwnedHandle, cancelled: impl Fn() -> bool) -> Option<&'static str> {
+    fn place(
+        &self,
+        job: &OwnedHandle,
+        policy: WindowPlacement,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<&'static str> {
         if !per_monitor_coordinates() {
             return Some("Windows did not confirm per-monitor DPI awareness for window placement");
         }
-        let limit = Instant::now() + WATCH_WINDOW;
-        let mut requested = BTreeSet::new();
+        // Do not let a provider keep moving windows indefinitely.
+        let limit = Instant::now() + policy.watch.min(Duration::from_secs(60));
+        let mut requested = BTreeMap::new();
         let mut confirmed = false;
         while !cancelled() && Instant::now() < limit {
             let Some(target) = self.monitor() else {
@@ -89,6 +113,7 @@ impl WindowsPlacement {
             let mut scan = Scan {
                 target: &target,
                 definition: self,
+                policy,
                 job: job.as_raw_handle(),
                 requested: &mut requested,
                 confirmed: &mut confirmed,
@@ -183,6 +208,7 @@ struct MonitorSearch<'a> {
 
 struct Monitor {
     handle: HMONITOR,
+    bounds: RECT,
     work: RECT,
 }
 
@@ -202,6 +228,7 @@ unsafe extern "system" fn find_monitor(
     {
         search.result = Some(Monitor {
             handle,
+            bounds: info.monitorInfo.rcMonitor,
             work: info.monitorInfo.rcWork,
         });
     }
@@ -232,8 +259,9 @@ fn per_monitor_coordinates() -> bool {
 struct Scan<'a> {
     target: &'a Monitor,
     definition: &'a WindowsPlacement,
+    policy: WindowPlacement,
     job: HANDLE,
-    requested: &'a mut BTreeSet<(usize, u32, u32)>,
+    requested: &'a mut BTreeMap<(usize, u32, u32), Moves>,
     confirmed: &'a mut bool,
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -258,8 +286,17 @@ impl Scan<'_> {
             *self.confirmed = true;
             return;
         }
+        // A game can undo an earlier move while it starts.
+        if self.policy.attempts.get() > 1 {
+            *self.confirmed = false;
+        }
         let key = (hwnd as usize, window.identity.0, window.identity.1);
-        if self.requested.contains(&key) {
+        let now = Instant::now();
+        if self
+            .requested
+            .get(&key)
+            .is_some_and(|moves| !moves.due(now, self.policy))
+        {
             return;
         }
         let mut rect = RECT::default();
@@ -274,11 +311,21 @@ impl Scan<'_> {
         else {
             return;
         };
-        let Some((left, top)) = centered(&rect, &target.work) else {
+        let current = if self.policy.fit_fullscreen {
+            monitor_bounds(hwnd)
+        } else {
+            None
+        };
+        let Some((left, top, size)) = destination(&rect, current.as_ref(), &target) else {
             return;
         };
-        if !(self.cancelled)() && window.move_to(self.job, left, top) {
-            self.requested.insert(key);
+        if !(self.cancelled)() && window.move_to(self.job, left, top, size) {
+            let moves = self.requested.entry(key).or_insert(Moves {
+                count: 0,
+                last: now,
+            });
+            moves.count += 1;
+            moves.last = now;
         }
     }
 }
@@ -317,7 +364,7 @@ impl OwnedWindow {
         )
     }
 
-    fn move_to(&self, job: HANDLE, left: i32, top: i32) -> bool {
+    fn move_to(&self, job: HANDLE, left: i32, top: i32, size: Option<(i32, i32)>) -> bool {
         if !owns_live_process(job, &self.process)
             || !eligible(self.hwnd)
             || window_identity(self.hwnd) != Some(self.identity)
@@ -325,17 +372,20 @@ impl OwnedWindow {
             return false;
         }
         // SAFETY: both job membership and the HWND owner have been rechecked.
-        // The owner thread handles this asynchronously. Preserve focus, z-order
-        // and size. A later scan verifies the observed monitor.
+        // The owner thread handles this asynchronously. Preserve focus and
+        // z-order, and size unless the window fills a monitor. A later scan
+        // verifies the observed monitor.
+        let (width, height) = size.unwrap_or_default();
+        let keep_size = if size.is_none() { SWP_NOSIZE } else { 0 };
         (unsafe {
             SetWindowPos(
                 self.hwnd,
                 null_mut(),
                 left,
                 top,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOSIZE | SWP_ASYNCWINDOWPOS,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_ASYNCWINDOWPOS | keep_size,
             )
         }) != 0
     }
@@ -368,6 +418,39 @@ fn owns_live_process(job: HANDLE, process: &OwnedHandle) -> bool {
             && member != 0
             && WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT
     }
+}
+
+fn monitor_bounds(hwnd: HWND) -> Option<RECT> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: cbSize advertises the complete writable structure. A stale
+    // window or monitor handle fails the query.
+    (unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL),
+            &mut info.monitorInfo,
+        )
+    } != 0)
+        .then_some(info.monitorInfo.rcMonitor)
+}
+
+/// A borderless full-screen window fills the prepared monitor. Every other
+/// window keeps its size and is centered in the work area.
+fn destination(
+    window: &RECT,
+    current: Option<&RECT>,
+    target: &Monitor,
+) -> Option<(i32, i32, Option<(i32, i32)>)> {
+    let (left, top) = centered(window, &target.work)?;
+    let fills = current.is_some_and(|m| {
+        (window.left, window.top, window.right, window.bottom) == (m.left, m.top, m.right, m.bottom)
+    });
+    if !fills {
+        return Some((left, top, None));
+    }
+    let b = &target.bounds;
+    let size = (b.right.checked_sub(b.left)?, b.bottom.checked_sub(b.top)?);
+    (size.0 > 0 && size.1 > 0).then_some((b.left, b.top, Some(size)))
 }
 
 fn centered(window: &RECT, work: &RECT) -> Option<(i32, i32)> {
@@ -476,9 +559,9 @@ mod tests {
         let original_foreground = unsafe { GetForegroundWindow() };
 
         assert!(OwnedWindow::bind(other_hwnd, job.as_raw_handle()).is_none());
-        assert!(!window.move_to(unrelated_job.as_raw_handle(), 300, 260));
+        assert!(!window.move_to(unrelated_job.as_raw_handle(), 300, 260, None));
         assert_eq!(window_rect(owned_hwnd), initial);
-        assert!(window.move_to(job.as_raw_handle(), 300, 260));
+        assert!(window.move_to(job.as_raw_handle(), 300, 260, None));
         let deadline = Instant::now() + Duration::from_secs(3);
         while window_rect(owned_hwnd) != (300, 260, initial.2, initial.3) {
             assert!(
@@ -557,6 +640,53 @@ mod tests {
         assert_eq!(centered(&window, &target), Some((-1920, -40)));
         window.right = window.left;
         assert_eq!(centered(&window, &target), None);
+    }
+
+    #[test]
+    fn full_screen_windows_fill_the_prepared_monitor_and_others_keep_their_size() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let target = Monitor {
+            handle: null_mut(),
+            bounds: rect(-1280, 0, 0, 720),
+            work: rect(-1280, 0, 0, 680),
+        };
+        let screen = rect(0, 0, 3840, 2160);
+        assert_eq!(
+            destination(&screen, Some(&screen), &target),
+            Some((-1280, 0, Some((1280, 720))))
+        );
+        assert_eq!(
+            destination(&rect(100, 100, 740, 580), Some(&screen), &target),
+            Some((-960, 100, None))
+        );
+        assert_eq!(destination(&screen, None, &target), Some((-1280, 0, None)));
+    }
+
+    #[test]
+    fn relocation_requests_are_spaced_and_bounded() {
+        let start = Instant::now();
+        let mut moves = Moves {
+            count: 1,
+            last: start,
+        };
+        let standard = WindowPlacement::default();
+        assert_eq!(standard.watch, Duration::from_secs(8));
+        assert!(!standard.fit_fullscreen);
+        assert!(!moves.due(start + standard.watch, standard));
+        let policy = WindowPlacement {
+            attempts: std::num::NonZeroU8::new(3).unwrap(),
+            retry_interval: Duration::from_millis(500),
+            ..standard
+        };
+        assert!(!moves.due(start, policy));
+        assert!(moves.due(start + policy.retry_interval, policy));
+        moves.count = policy.attempts.get();
+        assert!(!moves.due(start + policy.watch, policy));
     }
 
     #[test]

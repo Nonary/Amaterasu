@@ -658,7 +658,18 @@ fn input_checks_the_effective_operation_even_for_a_cached_id() {
     close_display(&s, &a);
 }
 
+#[cfg(target_os = "linux")]
+mod worker_playback;
+
 fn receiver_service(db: &Database, disposable: bool) -> Service {
+    configure_receiver(db, disposable, |p| p)
+}
+
+fn configure_receiver(
+    db: &Database,
+    disposable: bool,
+    configure: impl FnOnce(Pairing) -> Pairing,
+) -> Service {
     let mut s = Service::configure(db, |p| {
         let denied: &'static [&str] = if disposable {
             &[
@@ -675,8 +686,10 @@ fn receiver_service(db: &Database, disposable: bool) -> Service {
                 api::operations::PEN,
             ]
         };
-        p.with_client_extension("test.no-devices", Restricted(denied))
-            .unwrap()
+        configure(
+            p.with_client_extension("test.no-devices", Restricted(denied))
+                .unwrap(),
+        )
     });
     s.enable_streaming();
     s
@@ -685,13 +698,28 @@ fn receiver_service(db: &Database, disposable: bool) -> Service {
 #[test]
 #[ignore = "requires a Moonlight Common C receiver and FFmpeg"]
 fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
-    use std::process::Command;
+    // Opt-in loopback qualification of the real host recorder. Run this
+    // fixture alone because the SDK installs one collector per process.
+    if let Some(dir) = std::env::var_os("VIBESHINE_TEST_VIDEO_TRACE_DIR") {
+        crate::logging::diagnostics::Diagnostics::start(std::path::Path::new(&dir)).unwrap();
+    }
     let db = Database::new();
     // Only the opt-in private Windows desktop checks injected events. The
     // ordinary video test never grants any local device access.
     let disposable =
         cfg!(windows) && std::env::var("VIBESHINE_TEST_PRIVATE_DESKTOP").as_deref() == Ok("1");
     let s = receiver_service(&db, disposable);
+    let pixels = receive_input_video(&s, &db, disposable, |_| {});
+    assert!(pixels.iter().all(|v| *v <= 3));
+}
+
+fn receive_input_video(
+    s: &Service,
+    db: &Database,
+    disposable: bool,
+    observe: impl FnOnce(Duration),
+) -> Vec<u8> {
+    use std::process::Command;
     s.pairing
         .config
         .save(
@@ -703,7 +731,7 @@ fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
     let device = Device::new();
     s.pairing.host.trust(&device.cert, None).unwrap();
     let reply = get(
-        &s,
+        s,
         &device,
         &format!(
             "/launch?appid={}&mode=640x480x60&{KEYS}",
@@ -712,7 +740,8 @@ fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
     );
     assert!(reply.contains("<gamesession>1</gamesession>"), "{reply}");
     let path = db.0.with_extension("input.h264");
-    let status = Command::new(std::env::var_os("VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE").unwrap())
+    let start = Instant::now();
+    let process = Command::new(std::env::var_os("VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE").unwrap())
         .args([
             field(&reply, "sessionUrl0"),
             "640x480x60",
@@ -727,17 +756,23 @@ fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
             "2",
         ])
         .arg(&path)
-        .status()
+        .spawn()
         .unwrap();
-    assert!(status.success());
+    let mut receiver = ActiveReceiver {
+        device,
+        process,
+        path,
+    };
+    receiver.first_picture();
+    observe(start.elapsed());
+    receiver.stopped();
     let decoded =
         Command::new(std::env::var_os("VIBESHINE_TEST_FFMPEG").unwrap_or_else(|| "ffmpeg".into()))
             .args(["-v", "error", "-xerror", "-f", "h264", "-i"])
-            .arg(&path)
+            .arg(&receiver.path)
             .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
             .output()
             .unwrap();
-    std::fs::remove_file(path).unwrap();
     assert!(
         decoded.status.success(),
         "{}",
@@ -746,14 +781,12 @@ fn vibeshine_input_delivers_continuous_black_video_without_a_desktop() {
     const FRAME_BYTES: usize = 640 * 480 * 3;
     assert_eq!(decoded.stdout.len() % FRAME_BYTES, 0);
     let frames = decoded.stdout.len() / FRAME_BYTES;
-    assert!(
-        (10..=150).contains(&frames) && decoded.stdout.iter().all(|v| *v <= 3),
-        "{frames} frames"
-    );
+    assert!((10..=150).contains(&frames), "{frames} frames");
     assert_eq!(
         s.server.handler.sessions.as_ref().unwrap().current_app(),
         None
     );
+    decoded.stdout
 }
 
 struct ActiveReceiver {
@@ -813,17 +846,21 @@ impl ActiveReceiver {
                 .unwrap();
             assert_eq!(&ready, b"R");
         } else {
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while !receiver.path.metadata().is_ok_and(|m| m.len() > 0) {
-                assert!(
-                    receiver.process.try_wait().unwrap().is_none() && Instant::now() < deadline,
-                    "the game did not deliver its first picture"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+            receiver.first_picture();
         }
         assert!(s.pairing.connected(&receiver.device.cert));
         receiver
+    }
+
+    fn first_picture(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self.path.metadata().is_ok_and(|m| m.len() > 0) {
+            assert!(
+                self.process.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                "the receiver did not deliver its first picture"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn more_pictures(&self) {
@@ -1878,4 +1915,36 @@ fn live_private_connector() {
         connector_state() == "disconnected" && sessions.first_monitor_source(&device.cert).is_none()
     });
     eprintln!("Disconnect Monitor released {target}");
+}
+
+#[test]
+fn ordinary_resume_joins_a_live_desktop_without_displacing_its_owner() {
+    let db = Database::new();
+    let (s, owner, viewer) = fixture(&db);
+    let sessions = s.server.handler.sessions.as_ref().unwrap();
+    start(&s, &owner, 1);
+    let resume = format!("/resume?appid=1&mode=1920x1080x120&{KEYS}");
+    refused(
+        &s,
+        &get(&s, &viewer, &resume),
+        ReasonCode::StreamCapacityExhausted,
+    );
+    let primary = sessions.connect_fixture();
+    refused(
+        &s,
+        &get(&s, &owner, &resume),
+        ReasonCode::StreamCapacityExhausted,
+    );
+    for uri in [resume, format!("/resume?{KEYS}")] {
+        let reply = get(&s, &viewer, &uri);
+        assert_eq!(field(&reply, "resume"), "1", "{reply}");
+        assert!(field(&reply, "sessionUrl0").starts_with("rtspenc://"));
+        let guest = sessions.connect_fixture();
+        assert!(guest.reused_display);
+        assert!(sessions.connected(&viewer.cert).unwrap().source.is_some());
+        guest.pause();
+        assert!(sessions.connected(&owner.cert).unwrap().source.is_none());
+    }
+    primary.pause();
+    assert_eq!(sessions.current_app(), Some(1));
 }

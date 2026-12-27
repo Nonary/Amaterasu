@@ -44,6 +44,8 @@ fn capture(backend: BackendFixture, logger: Logger) -> WindowsCapture {
         },
         clock: PresentationClock(10_000_000),
         sequence: 0,
+        replay: None,
+        _desktop: None,
         _dpi: DpiScope {
             previous: None,
             logger: logger.clone(),
@@ -122,6 +124,7 @@ fn windows_desktop_capture_outcomes_keep_confirmed_frames_and_recover() {
         Err(io::Error::other("fixture warning destination unavailable"))
     });
     let frame = || Picture {
+        replay: false,
         frame: pixel(42),
         degraded: None,
     };
@@ -248,4 +251,22 @@ fn desktop_capture_takes_and_restores_thread_dpi_context() {
     assert!(
         unsafe { AreDpiAwarenessContextsEqual(previous, GetThreadDpiAwarenessContext()) }.as_bool()
     );
+}
+
+// Armed only by the single-process interactive receiver test after it decodes
+// the first IDR. The faulty worker stays idle until the host retires it.
+pub(crate) static STALL_NEXT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn simulate_stall(backend: &Backend) -> bool {
+    thread_local! { static STALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if matches!(backend, Backend::Fixture(_)) {
+        return false;
+    }
+    STALLED.with(|stalled| {
+        if STALL_NEXT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            stalled.set(true);
+        }
+        stalled.get()
+    })
 }

@@ -9,6 +9,9 @@ streaming-host-plugins = { path = "../../sdk/host-plugins", features = ["amatera
 serde_json = "1"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 vibeshine-sdk-security = { path = "../../sdk/host/security" }
 vibeshine = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
@@ -84,3 +87,7 @@ harness = false
 [[example]]
 name = "qualification_worker"
 path = "tests/fixtures/qualification_worker.rs"
+
+[[example]]
+name = "https_worker"
+path = "tests/fixtures/https_worker.rs"

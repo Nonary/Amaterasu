@@ -61,14 +61,17 @@ try {
     try {
         $hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($spec.NetworkProgram.ToLowerInvariant()))).Replace('-','').Substring(0,30)
     } finally { $sha.Dispose() }
+    $protocols = @{}
     foreach ($rule in $rules) {
         $cols=@{}
         foreach($data in $rule.Data) { $cols[$data.Column] = $data.Value }
         if ($cols.Program -ne "[#F$hash]" -or $cols.Profile -ne '2' -or $cols.Direction -ne '1' -or
             $cols.RemoteAddresses -ne 'LocalSubnet' -or $cols.Protocol -notin '6','17' -or
+            $protocols.ContainsKey($cols.Protocol) -or $cols.Port -or $cols.LocalPorts -or $cols.RemotePorts -or
             !$cols.Name.StartsWith("$($spec.DisplayName) LAN (") -or !([int]$cols.Attributes -band 1)) {
-            throw 'Firewall scope or ownership mismatch'
+            throw 'Firewall scope, port coverage or ownership mismatch'
         }
+        $protocols[$cols.Protocol] = $true
     }
     # WiX 5.0.2 decompiles sequence 1501 as afterInstallFinalize. Inspect
     # the real execution table through a read-only Windows Installer handle.

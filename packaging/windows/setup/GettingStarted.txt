@@ -7,14 +7,18 @@ Start streaming
 2. Open the local console link shown in the Amaterasu window.
    On first use, create your administrator account.
 3. Open Tsuki on a device connected to the same private network.
-   Select this PC and approve the pairing request in the local console.
+   Select this PC. Enter its PIN in the local console or scan the QR
+   code from a phone on the same private subnet. Verify the host certificate
+   before signing in, enter a client name and approve the request.
 4. Leave the Amaterasu window open while streaming.
    Press Ctrl+C in that window when you want to stop.
 
 Network access
 
 The Start menu shortcut uses the Windows private network profile to
-identify the local IPv4 range. The web console stays on this PC.
+identify the local IPv4 range. Setup allows this app's TCP and UDP ports
+from the local subnet by default. The full console stays on this PC.
+Phone pairing requires no phone address configuration.
 Reopen Amaterasu after changing networks. Public profiles are excluded.
 If your device cannot find this PC, check Windows network settings,
 the private network option in Setup and the Windows Firewall rules.

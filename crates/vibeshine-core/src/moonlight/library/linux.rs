@@ -270,6 +270,7 @@ pub(super) struct Running {
     limiter: Option<Limiter>,
     #[cfg(target_os = "linux")]
     launch_color: Option<LaunchColor>,
+    launch_plan: Option<super::launch_plan::Plan>,
     #[cfg(target_os = "linux")]
     proton_policy: Option<frame_limiter::proton::Lease>,
 }
@@ -303,6 +304,7 @@ impl Running {
             limiter: None,
             #[cfg(target_os = "linux")]
             launch_color: None,
+            launch_plan: None,
             #[cfg(target_os = "linux")]
             proton_policy: None,
         }
@@ -313,7 +315,7 @@ impl Running {
         global: &[Prep],
         cancelled: &dyn Fn() -> bool,
         placement: &mut Option<Placement>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<vibeshine_sdk::outcome::Decision> {
         use vibeshine_sdk::lifecycle::ResourceReuse;
         #[cfg(target_os = "macos")]
         let _ = placement;
@@ -444,8 +446,14 @@ impl Running {
             });
         }
         check_cancelled()?;
-        if app.command.trim().is_empty() {
-            return Ok(());
+        if !app.has_command() {
+            return Ok(super::launch_plan::apply(
+                self.launch_plan.take(),
+                app,
+                self.external,
+                &self.logger,
+                |_| false,
+            ));
         }
         // Keep the group ID reserved even if the application leader exits first.
         // This prevents signalling an unrelated reused process group during cleanup.
@@ -509,6 +517,22 @@ impl Running {
             .take()
             .and_then(|directory| Tracker::begin(&directory, app.steam_id.as_deref()));
         check_cancelled()?;
+        let launch = super::launch_plan::apply(
+            self.launch_plan.take(),
+            app,
+            self.external,
+            &self.logger,
+            |key| {
+                if command.get_envs().any(|(name, _)| name == key)
+                    || std::env::var_os(key).is_some()
+                {
+                    return false;
+                }
+                command.env(key, "0");
+                true
+            },
+        );
+        check_cancelled()?;
         let child = command.spawn()?;
         #[cfg(target_os = "linux")]
         {
@@ -544,7 +568,7 @@ impl Running {
         if let Some((limiter, backend)) = limiter.zip(backend) {
             let _ = limiter.backend.set(backend);
         }
-        Ok(())
+        Ok(launch)
     }
     fn poll_exit(&mut self) -> std::io::Result<Option<ApplicationExit>> {
         #[cfg(target_os = "linux")]
@@ -780,6 +804,7 @@ pub(in crate::moonlight) struct Provider {
     limiter: Option<Limiter>,
     #[cfg(target_os = "linux")]
     launch_color: Option<LaunchColor>,
+    pub(super) launch_plan: Option<super::launch_plan::Plan>,
     placement: Option<Placement>,
     #[cfg(target_os = "linux")]
     pairing: Option<Arc<crate::pairing::Pairing>>,
@@ -795,6 +820,7 @@ impl Provider {
             limiter: None,
             #[cfg(target_os = "linux")]
             launch_color: None,
+            launch_plan: None,
             placement,
             #[cfg(target_os = "linux")]
             pairing: None,
@@ -873,6 +899,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
             running.limiter = self.limiter.take();
             running.launch_color = self.launch_color;
         }
+        running.launch_plan = self.launch_plan.take();
         #[cfg(target_os = "linux")]
         if let Some(pairing) = self.pairing.take().filter(|_| self.app.has_command()) {
             running.tracking_directory = if let Some(id) = &self.app.steam_id {
@@ -901,7 +928,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
         } else {
             Err(std::io::Error::other("Application ID did not match"))
         };
-        if let Err(error) = result {
+        let launch = result.inspect_err(|_| {
             *decision = vibeshine_sdk::outcome::Decision::explained(
                 &self.logger,
                 vibeshine_sdk::logging::Warning::new(
@@ -918,8 +945,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
                     vibeshine_sdk::logging::FailureAction::FailOperation,
                 ),
             );
-            return Err(error.into());
-        }
+        })?;
         *decision = if self.app.unsupported_options
             || self.app.output_requested
             || self.app.display_output_requested
@@ -954,7 +980,7 @@ impl vibeshine_sdk::application::ApplicationProvider for Provider {
                 ),
             )
         } else {
-            vibeshine_sdk::outcome::Decision::fulfilled()
+            launch
         };
         Ok(())
     }
@@ -1898,6 +1924,145 @@ mod tests {
         assert!(running.cleanup());
         assert_eq!(std::fs::read(dir.join("prepared")).unwrap(), b"before");
         assert_eq!(std::fs::read(dir.join("undone")).unwrap(), b"after");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn launch_plan_only_reaches_the_selected_main_process_and_rechecks_after_prep() {
+        use crate::moonlight::extensions::Leased;
+        use vibeshine_sdk::{
+            application::{ApplicationProvider, LaunchRequest},
+            lifecycle::ProviderScope,
+            outcome::Completion,
+            session::processing::LaunchPlan,
+        };
+
+        let _serial = lock_test_preparation();
+        let dir = std::env::temp_dir().join(format!(
+            "vibeshine-launch-plan-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let logger = Logger::stderr("game-launch-plan");
+        let inherited = || std::env::var("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS").ok();
+        let before = inherited();
+        let unchanged = format!("{},1", before.as_deref().unwrap_or_default());
+        let selected = format!("{},1", before.as_deref().unwrap_or("0"));
+        let action = |file: &str| {
+            format!(
+                r#"printf '%s,%s' "$SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS" "$SDL_RENDER_VSYNC" > {file}"#
+            )
+        };
+        let mut sessions = Vec::new();
+        for (name, revoke) in [("selected", false), ("revoked", true)] {
+            let path = dir.join(name);
+            std::fs::create_dir(&path).unwrap();
+            let mut app = catalog_records(&[json!({
+                "uuid":format!("launch-plan-{name}"), "name":"Game", "working-dir":path,
+                "cmd":format!("{}; exec sleep 30", action("game")),
+                "prep-cmd":[{"do":format!("{}; n=0; while [ ! -f release ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done; test -f release", action("prep")),
+                    "undo":action("undo"),"resource":format!("test.launch.{name}")}],
+                "detached":[action("detached")], "exit-timeout":0
+            })]).remove(0);
+            app.environment
+                .insert("SDL_RENDER_VSYNC".into(), "1".into());
+            let request = LaunchRequest::new(app.id, Arc::new(AtomicBool::new(false)));
+            let (lease, grant) = Leased::for_test(LaunchPlan::new(app.id, 9, true, true).unwrap());
+            let scope = ProviderScope::new(logger.clone());
+            scope.context().reserve(resource(&app)).unwrap();
+            let mut provider =
+                Provider::new(app, vec![], logger.clone(), None).with_launch_plan(Some(lease));
+            let outcome = thread::scope(|threads| {
+                threads.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    while !path.join("prep").exists() && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if revoke {
+                        grant.store(false, Ordering::Release);
+                    }
+                    std::fs::write(path.join("release"), "").unwrap();
+                    assert!(path.join("prep").exists());
+                });
+                Completion::run(|decision| provider.launch(&request, &scope.context(), decision))
+            });
+            outcome.result.unwrap();
+            outcome.decision.check_result(true).unwrap();
+            assert_eq!(
+                outcome
+                    .decision
+                    .explanation()
+                    .unwrap()
+                    .reason
+                    .contains("grant ended"),
+                revoke
+            );
+            scope.started();
+            sessions.push((name, path, revoke, provider, scope));
+        }
+        // Retiring the revoked session must leave the first game running.
+        for (name, path, revoke, mut provider, mut scope) in sessions.into_iter().rev() {
+            let exit = Completion::run(|decision| provider.poll_exit(decision));
+            assert_eq!(exit.result.unwrap(), None);
+            scope.finish_with(|| provider.cleanup());
+            scope.drop_owner(provider);
+            let expected = if revoke { &unchanged } else { &selected };
+            for (file, value) in [
+                ("prep", &unchanged),
+                ("detached", &unchanged),
+                ("game", expected),
+                ("undo", &unchanged),
+            ] {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while std::fs::read_to_string(path.join(file)).as_ref().ok() != Some(value) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "unexpected {name}/{file} settings"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            assert_eq!(before, inherited());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn launch_plan_does_not_bypass_request_checks_or_cleanup_after_failure() {
+        use crate::moonlight::extensions::Leased;
+        use vibeshine_sdk::{
+            application::{ApplicationProvider, LaunchRequest},
+            lifecycle::ProviderScope,
+            outcome::Completion,
+            session::processing::LaunchPlan,
+        };
+
+        let _serial = lock_test_preparation();
+        let dir =
+            std::env::temp_dir().join(format!("vibeshine-launch-failure-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let logger = Logger::stderr("game-launch-failure");
+        let app = catalog_records(&[json!({
+            "uuid":"launch-plan-failure", "name":"Game", "working-dir": dir,
+            "prep-cmd":[{"do":"echo prepared > prep","undo":"echo retired > undo","resource":"test.launch.failed"}],
+            "cmd":"exit 7", "exit-timeout":0
+        })]).remove(0);
+        for (target, cancelled) in [(1, false), (app.id, true), (app.id, false)] {
+            let (lease, _) = Leased::for_test(LaunchPlan::new(app.id, 9, true, true).unwrap());
+            let request = LaunchRequest::new(target, Arc::new(AtomicBool::new(cancelled)));
+            let mut provider = Provider::new(app.clone(), vec![], logger.clone(), None)
+                .with_launch_plan(Some(lease));
+            let scope = ProviderScope::new(logger.clone());
+            let outcome =
+                Completion::run(|decision| provider.launch(&request, &scope.context(), decision));
+            assert!(outcome.result.is_err());
+            outcome.decision.check_result(false).unwrap();
+            provider.cleanup().unwrap();
+            let prepared = target == app.id && !cancelled;
+            assert_eq!(dir.join("prep").exists(), prepared);
+            assert_eq!(dir.join("undo").exists(), prepared);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

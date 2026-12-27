@@ -52,6 +52,7 @@ impl Sessions {
         fields: &Fields<'_>,
         owner: [u8; 32],
         wire_resume: bool,
+        exclusive: bool,
     ) -> Result<Intent<Selection<'_>>, Failure> {
         if profile.participation == client::Participation::Invalid {
             return Err(Failure::InvalidLaunch(
@@ -180,6 +181,38 @@ impl Sessions {
                 "The operator removed this system application from the library",
             ));
         }
+        // Checked under the slot lock, both before hooks and at commit.
+        // No joins, control tiles, replacements or other owners' paused games.
+        if exclusive {
+            if !grants.catalog() || !grants.view() || !grants.allows(access::LAUNCH) {
+                return Err(Failure::Forbidden(
+                    "The device lacks exclusive launch access",
+                ));
+            }
+            if monitor
+                || control.is_some()
+                || profile.view_only()
+                || target
+                    .as_ref()
+                    .is_none_or(|t| t.special.is_some() || t.id == 0)
+            {
+                return Err(Failure::StreamTargetUnavailable(
+                    "This target cannot serve an exclusive application launch",
+                ));
+            }
+            if slot.is_some()
+                || state.any()
+                || if wire_resume {
+                    !owns_paused || !same_app
+                } else {
+                    current.is_some()
+                }
+            {
+                return Err(Failure::StreamCapacity(
+                    "The selected target is occupied or no longer resumable by this device",
+                ));
+            }
+        }
         let disconnect = matches!(
             control,
             Some(Control::DisconnectInput | Control::DisconnectMonitor)
@@ -215,10 +248,11 @@ impl Sessions {
             && !independent_input
             && !input_only
             && (wire_resume || resume_tile || matching_launch);
-        let joining =
-            (profile.selection.allow_viewers || resume_tile || !profile.active && matching_launch)
-                && resume
-                && slot.is_some();
+        // Stock Moonlight sends /resume for a running app even on a
+        // second device. It joins the same way as selecting the app tile.
+        let joining = resume
+            && slot.is_some()
+            && (!profile.active || profile.selection.allow_viewers || resume_tile);
         // A requested spectator must resolve to this live target before
         // cancellation, replacement, monitor or launch work can begin.
         if profile.view_only()
@@ -538,10 +572,11 @@ impl Sessions {
             paused_mode
         }
         .ok_or(Failure::InvalidLaunch(
-            "The stream requires a supported resolution and frame rate",
+            "The stream mode is missing, malformed or cannot be represented",
         ))?;
         // A shared capture retains its own original mode and display.
         if !monitor
+            && (!joining || profile.active)
             && !resume_tile
             && !matching_launch
             && !profile.selection.resize_stream

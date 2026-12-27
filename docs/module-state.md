@@ -55,6 +55,8 @@ The **Plugins** page shows settings declared by built-in plugins and signed work
 
 To share settings through a plugin's versioned interface, follow [Let plugins edit a setting](plugin-interfaces.md#let-plugins-edit-a-setting). Providers allow peer edits by default. Set `PeerEdits::Deny` to opt out or `PeerEdits::AdminOnly` to require elevation. A field declaration alone gives other plugins no permission to edit it. The administrative console retains its normal access checks.
 
+To share settings through a plugin's versioned interface, follow [Let plugins edit a setting](plugin-interfaces.md#let-plugins-edit-a-setting). Providers allow peer edits by default. Set `PeerEdits::Deny` to opt out or `PeerEdits::AdminOnly` to require elevation. A field declaration alone gives other plugins no permission to edit it. The administrative console retains its normal access checks.
+
 Use `Schema::from_fields` for a simple form in declaration order. The [controller example](session-hooks.md) reads edited values on the next launch or resume. A custom declaration supplies typed fields, bounds, defaults, and a component tree of groups, text, and field bindings. The console renders these through its own Vue components. Use the protected state SDK for credentials. A settings registration and edits survive worker and console restart when their host commands use the same SQLite database. The signed publisher and module ID determine the scope, and `purge` removes that scope's settings along with its ordinary records.
 
 The broker accepts up to 64 signed settings registrations. Republishing a schema preserves saved values for fields temporarily absent from it. The per-record quota bounds the schema and retained values together to at most 1 MiB. A change that exceeds the quota returns a limit error and preserves the committed record.
@@ -113,7 +115,7 @@ Use the packaged artifact as the executable path in interface and capture observ
 
 ### Host security and isolation
 
-Amaterasu uses both [optional SDK crates](https://github.com/Nonary/Streaming-SDK/blob/main/host/security/README.md). The host verifies the artifact, maps the configured account, role, graph and devices to a deployment, and stores the operator's decision. The [policy adapter](../crates/module-state/src/permissions.rs) classifies each offered operation. The SDK checks the signed request and selected grants before issuing a live activation.
+Amaterasu uses both [optional SDK crates](https://github.com/Nonary/Streaming-SDK/blob/main/host/security/README.md). The host verifies the artifact, maps the configured account, role, graph and devices to a deployment, and stores the operator's decision. The [policy adapter](../sdk/host-plugins/src/permissions.rs) classifies each offered operation. The SDK checks the signed request and selected grants before issuing a live activation.
 
 A reviewed worker's private broker and one-shot channel check the same activation. Service calls must also match the host-bound caller and route before any layer runs. State and settings remain scoped to the worker. A settings grant lets it register its own schema and read its snapshot. Display changes require an approved Admin operation and an assigned target. The host keeps capture ownership and supplies approved frame channels or selected Linux device access separately.
 

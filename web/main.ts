@@ -2,6 +2,7 @@ import { createPinia } from 'pinia';
 import { createApp } from 'vue';
 
 import App from '@/App.vue';
+import PhonePairView from '@/views/PhonePairView.vue';
 import { createAmaterasuI18n } from '@/i18n';
 import router from '@/router';
 import '@/styles/tokens.css';
@@ -11,6 +12,16 @@ import '@/styles/components.css';
 import '@/styles/ink-components.css';
 import '@/styles/shell.css';
 import '@/styles/views.css';
+
+// Read once before the router, translations or sign-in can record the URL.
+// No persistent storage, query parameters or return-URL redirects.
+const phonePairing = location.pathname === '/pair/qr';
+const request = phonePairing ? location.hash.slice(1) : '';
+if (phonePairing) {
+  history.replaceState(null, '', '/pair/qr');
+  // Scanning another code in the same tab can be a fragment-only navigation.
+  window.addEventListener('hashchange', () => location.reload());
+}
 
 const i18n = await createAmaterasuI18n();
 
@@ -23,4 +34,9 @@ router.afterEach((route) => {
       : `${title} · Amaterasu`;
 });
 
-createApp(App).use(createPinia()).use(router).use(i18n).mount('#app');
+if (phonePairing) {
+  document.title = 'Pair device · Amaterasu';
+  createApp(PhonePairView, { request }).use(i18n).mount('#app');
+} else {
+  createApp(App).use(createPinia()).use(router).use(i18n).mount('#app');
+}

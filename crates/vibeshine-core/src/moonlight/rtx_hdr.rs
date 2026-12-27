@@ -3,8 +3,9 @@ use super::{hdr::HdrState, library::App};
 use crate::capture::FrameColor;
 #[cfg(test)]
 use crate::config::Settings;
+use vibeshine_encode_pyrowave::PyroWaveProvider;
 use vibeshine_sdk::{
-    encoder::{ColorSpace, EncoderConfig, RtxHdrSettings},
+    encoder::{ColorSpace, EncoderConfig, RtxHdrSettings, TuningValue},
     logging::Logger,
 };
 
@@ -21,6 +22,10 @@ pub(super) fn configure(encoder: &mut EncoderConfig, settings: RtxHdrSettings) {
     settings
         .write_tuning(&mut encoder.tuning)
         .expect("validated RTX HDR settings");
+    encoder.tuning.insert(
+        PyroWaveProvider::PREPARE_RTX_HDR.into(),
+        TuningValue::Bool(true),
+    );
     encoder.color.space = ColorSpace::Bt2020Pq;
     encoder.color.hdr = Some(settings.mastering_metadata());
 }
@@ -265,6 +270,10 @@ mod tests {
             FrameKind::DmaBuf,
         );
         configure(&mut config, settings);
+        assert_eq!(
+            config.tuning.get(PyroWaveProvider::PREPARE_RTX_HDR),
+            Some(&TuningValue::Bool(true))
+        );
         assert_eq!(
             RtxHdrSettings::from_tuning(&config.tuning).unwrap(),
             RtxHdrSettings {

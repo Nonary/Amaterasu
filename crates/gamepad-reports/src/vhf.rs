@@ -1,15 +1,15 @@
 //! Vibeshine Virtual HID Framework gamepad protocol v2, from
 //! libvirtualgamepad 5a3e4d22, include/libvirtualgamepad/protocol.h.
 //! Encode the packed records explicitly, without native padding or pointers.
-use super::super::snapshot::Snapshot;
+use crate::snapshot::Snapshot;
 use std::io::{self, ErrorKind};
 use vibeshine_sdk::stream::{BatteryStatus, GamepadEffect, MotionSensor, TouchPhase};
 
-pub(super) const XBOX_ONE: u16 = 3;
-pub(super) const XBOX_SERIES: u16 = 4;
-pub(super) const DUALSHOCK: u16 = 5;
-pub(super) const DUALSENSE: u16 = 6;
-pub(super) const SWITCH: u16 = 7;
+pub const XBOX_ONE: u16 = 3;
+pub const XBOX_SERIES: u16 = 4;
+pub const DUALSHOCK: u16 = 5;
+pub const DUALSENSE: u16 = 6;
+pub const SWITCH: u16 = 7;
 const VERSION: u16 = 2;
 const INPUT: u32 = 1;
 const FEEDBACK: u32 = 2;
@@ -27,7 +27,7 @@ const POWER: u32 = 0x807;
 
 // Map the Win32 statuses in libvirtualgamepad's public client contract
 // explicitly. In particular, an idle feedback poll is not a broken slot.
-pub(super) fn driver_error(code: i32) -> io::Error {
+pub fn driver_error(code: i32) -> io::Error {
     match code {
         259 => ErrorKind::WouldBlock.into(), // ERROR_NO_MORE_ITEMS
         32 | 170 => ErrorKind::ResourceBusy.into(), // ERROR_SHARING_VIOLATION or ERROR_BUSY
@@ -37,15 +37,15 @@ pub(super) fn driver_error(code: i32) -> io::Error {
     }
 }
 
-pub(super) trait Port {
+pub trait Port {
     fn exchange(&self, function: u32, request: &[u8], reply: &mut [u8]) -> io::Result<usize>;
 }
 
-pub(super) struct Driver {
+pub struct Driver {
     port: Box<dyn Port>,
     profiles: u32,
     features: u32,
-    pub(super) capacity: u8,
+    pub capacity: u8,
 }
 
 fn packet<const N: usize>(id: u8) -> [u8; N] {
@@ -67,7 +67,7 @@ fn dword(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl Driver {
-    pub(super) fn query(port: Box<dyn Port>) -> io::Result<Self> {
+    pub fn query(port: Box<dyn Port>) -> io::Result<Self> {
         let mut info = [0; 28];
         if port.exchange(QUERY, &packet::<8>(0), &mut info)? != info.len()
             || info[..8] != packet::<28>(0)[..8]
@@ -90,11 +90,11 @@ impl Driver {
         Ok(driver)
     }
 
-    pub(super) fn supports(&self, profile: u16) -> bool {
+    pub fn supports(&self, profile: u16) -> bool {
         self.profiles & (1 << (profile - 1)) != 0
     }
 
-    pub(super) fn description(&self) -> String {
+    pub fn description(&self) -> String {
         let profiles = [
             (XBOX_ONE, "Xbox One"),
             (XBOX_SERIES, "Xbox Series"),
@@ -112,15 +112,15 @@ impl Driver {
         )
     }
 
-    pub(super) fn feedback_supported(&self) -> bool {
+    pub fn feedback_supported(&self) -> bool {
         self.features & FEEDBACK != 0
     }
 
-    pub(super) fn touch_supported(&self) -> bool {
+    pub fn touch_supported(&self) -> bool {
         self.features & TOUCH != 0
     }
 
-    pub(super) fn motion_supported(&self) -> bool {
+    pub fn motion_supported(&self) -> bool {
         self.features & MOTION != 0
     }
 
@@ -131,17 +131,17 @@ impl Driver {
         Ok(())
     }
 
-    pub(super) fn create(&self, id: u8, profile: u16) -> io::Result<()> {
+    pub fn create(&self, id: u8, profile: u16) -> io::Result<()> {
         let mut bytes = packet::<16>(id);
         bytes[12..14].copy_from_slice(&profile.to_le_bytes());
         self.submit(CREATE, &bytes)
     }
 
-    pub(super) fn destroy(&self, id: u8) -> io::Result<()> {
+    pub fn destroy(&self, id: u8) -> io::Result<()> {
         self.submit(DESTROY, &packet::<12>(id))
     }
 
-    pub(super) fn state(&self, id: u8, state: Snapshot) -> io::Result<()> {
+    pub fn state(&self, id: u8, state: Snapshot) -> io::Result<()> {
         let mut bytes = packet::<28>(id);
         // Only standard client buttons, paddles, touch click and misc.
         // Higher bits include producer-owned metadata for other profiles.
@@ -159,14 +159,7 @@ impl Driver {
         self.submit(STATE, &bytes)
     }
 
-    pub(super) fn touch(
-        &self,
-        id: u8,
-        index: u8,
-        phase: TouchPhase,
-        x: u16,
-        y: u16,
-    ) -> io::Result<()> {
+    pub fn touch(&self, id: u8, index: u8, phase: TouchPhase, x: u16, y: u16) -> io::Result<()> {
         if !self.touch_supported() {
             return Err(ErrorKind::Unsupported.into());
         }
@@ -186,7 +179,7 @@ impl Driver {
         self.submit(CONTACT, &bytes)
     }
 
-    pub(super) fn motion(&self, id: u8, sensor: MotionSensor, sample: [i32; 3]) -> io::Result<()> {
+    pub fn motion(&self, id: u8, sensor: MotionSensor, sample: [i32; 3]) -> io::Result<()> {
         if !self.motion_supported() {
             return Err(ErrorKind::Unsupported.into());
         }
@@ -201,12 +194,7 @@ impl Driver {
         self.submit(SENSOR, &bytes)
     }
 
-    pub(super) fn battery(
-        &self,
-        id: u8,
-        status: BatteryStatus,
-        percent: Option<u8>,
-    ) -> io::Result<()> {
+    pub fn battery(&self, id: u8, status: BatteryStatus, percent: Option<u8>) -> io::Result<()> {
         if self.features & BATTERY == 0 {
             return Err(ErrorKind::Unsupported.into());
         }
@@ -221,7 +209,7 @@ impl Driver {
         self.submit(POWER, &bytes)
     }
 
-    pub(super) fn poll(&self, id: u8, mut send: impl FnMut(GamepadEffect)) -> io::Result<()> {
+    pub fn poll(&self, id: u8, mut send: impl FnMut(GamepadEffect)) -> io::Result<()> {
         if !self.feedback_supported() {
             return Ok(());
         }

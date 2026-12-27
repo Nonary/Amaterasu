@@ -6,14 +6,243 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 
 | Extension point | What the plugin can do | Where it runs |
 | --- | --- | --- |
-| `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux provider |
+| `SessionHooks::prepare` | Read negotiated settings and propose a `StreamPlan` for this PLAY | A supervised listener or signed Linux or Windows provider |
+| `session::FRAME_PLAN` | Propose one bounded SDR color transform per PLAY | Signed User worker at setup, host conversion during encoding |
+| [`session::processing`](#configure-user-processing) | Propose separate audio, relative mouse, gamepad and game launch settings | Signed User worker at PLAY, host applies the accepted settings |
 | `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
+| [Portable session library](#load-a-trusted-portable-session-library) | Suggest settings and receive events through the SDK's C ABI | A trusted listener in the host process |
+| [Portable media observer](#grant-access-to-media) | Inspect selected encoder input, coded video or Opus packets | A synchronous callback on the provider thread |
 | `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
 | `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
 | `StreamHooks::{capture, encoder, input, audio}` | Inspect, transform or replace owned frames, input events, feedback and Opus packets | The trusted provider threads |
-| [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux registry assembled by the operator or embedder |
+| [Methods, layers, hooks and topics](plugin-interfaces.md#compose-services-hooks-and-events) | Add a plugin-defined API, wrap a service, request contributions or exchange notifications | A Linux or Windows registry assembled by the operator or embedder |
 
-An unconfigured host keeps its existing behavior. Enabling hooks grants no stream admission, network or device authority. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
+An unconfigured host keeps its existing behavior. The hook interfaces grant no stream admission, network or device authority. Trusted in-process code has the host's OS privileges. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
+
+A [third-party Root provider or layer](module-state.md#approve-a-third-party-root-plugin) can use the ordinary session interfaces. The [SDK fixture](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/native_provider.rs) proposes a stick deadzone at PLAY. Revoking the plugin excludes it from future callbacks. An already accepted `StreamPlan` stays fixed for that PLAY. The separately leased frame, audio, input, gamepad and launch plan hooks below remain User-only.
+
+## Load a trusted portable session library
+
+On Linux and Windows x64, the `serve` command can load a library exporting
+[`vibeshine_plugin_v1`](../sdk/host/portable/include/vibeshine.h).
+Choose any [SDK language binding](../sdk/host/portable/README.md#choose-a-binding).
+The C++ build of Vibeshine with portable plugin support can load the same
+binary on a matching OS, architecture and ABI. Both hosts need the plugin's
+runtime dependencies. Vibeshine 2 calls the plugin's session preparation
+and event callbacks. It supplies no broker services, device handles or
+client credentials. A preference applies only when the host supports it
+and the endpoint is enabled.
+
+**Loading a library gives it the host process's full authority.** Only load
+code you would ship inside the host executable. Check ABI compatibility,
+callback lifetimes and thread safety. Native constructors can run before ABI
+checks. Protect the service arguments, library, parent directories and all
+dependencies against untrusted writes. Use the signed worker route
+for packages that need approval, isolation or live revocation.
+
+Pass a separate `--trusted-session-library ABSOLUTE_PATH` for each installed
+library, after any `--trust-root-plugin` pins and before `--init-port` or
+peer arguments. The default loads none. For example, a Linux service can use
+
+```sh
+vibeshine-core serve /var/lib/vibeshine2/core.sqlite \
+  --trusted-session-library /usr/local/lib/vibeshine2/controller.so --lan
+```
+
+Use distinct paths without `..` components. Linux checks each component for
+ownership by root or the service account and rejects links and group or
+world write access. On Windows use a local drive and administrator-protected
+ACLs. The loader rejects UNC paths and reparse points. It does not inspect
+ACLs. Remove the argument and restart the host to retire the library.
+Stop the host before replacing the library or its dependencies.
+
+When packaging C++ Vibeshine with the [installed SDK](../sdk/host/portable/build.md),
+set `-DVIBESHINE_SESSION_PLUGIN=/usr/local/lib/vibeshine2/controller.so`.
+On Linux the C++ host requires root ownership of the library and every
+parent directory. Both hosts support stick deadzones, Y-axis inversion,
+rumble scaling and negotiated PCM haptics scaling. The C++ host keeps its
+own encoder selection.
+
+Vibeshine 2 registers these listeners after signed session workers, in argument
+order. Each listener has its own thread for startup, callbacks and cleanup.
+All listeners share a 100 ms PLAY budget. The first valid contribution per
+field wins. A load error, timeout or missing explanation skips that contribution
+and leaves the other listeners usable. Logs identify the registration order
+as `vibeshine-host.session.1`, `vibeshine-host.session.2` and so on.
+
+To check an SDK build on Linux without changing a running service, compile
+the [session fixture](../sdk/host/portable/tests/session_plugin.c)
+and [media fixture](../sdk/host/portable/tests/media_plugin.c) once.
+Pass their paths to the ignored integration tests from the host source tree.
+These environment variables select fixtures only in the test executable.
+
+```sh
+fixture=$(mktemp -d)
+cc -std=c11 -fPIC -shared -I sdk/host/portable/include \
+  sdk/host/portable/tests/session_plugin.c -o "$fixture/controller.so"
+cc -std=c11 -fPIC -shared -I sdk/host/portable/include \
+  sdk/host/portable/tests/media_plugin.c -o "$fixture/observer.so"
+VIBESHINE_TEST_PORTABLE_PLUGIN="$fixture/controller.so" \
+VIBESHINE_TEST_PORTABLE_MEDIA="$fixture/observer.so" \
+  cargo test --locked -p vibeshine-core --lib portable_plugin_ -- --ignored portable_media_
+```
+
+The tests read back the plugin's session phases and measure stick values and
+rumble at a simulated device behind the real Moonlight input hooks.
+They compare the software encoder's H.264 bytes with and without observers,
+check simulated audio packet delivery and verify a diagnostic from each source.
+
+Existing signed worker executables can keep their worker protocol and grants.
+The [signed worker bridge](portable-workers.md) demonstrates how to use
+the original SDK controller example through a portable session library.
+
+On Linux with Bubblewrap and unprivileged user namespaces, the optional
+[startup check](../crates/vibeshine-host/tests/portable-linux.sh) starts
+the production executable and its protected state broker in a disposable
+namespace. It checks default behavior, rejected installations, diagnostics,
+deferred media loading and loading a valid session library after one
+without session callbacks. The [rejected library](../sdk/host/portable/tests/rejected_plugin.c)
+reports a cleanup failure. The test checks that its audit ID stays
+separate from the cause of the startup failure.
+
+```sh
+cargo build --locked --bins -p vibeshine-host -p vibeshine-module-state
+cc -std=c11 -fPIC -shared -DVS_TEST_MEDIA_ONLY=1 -I sdk/host/portable/include \
+  sdk/host/portable/tests/rejected_plugin.c -o "$fixture/rejected.so"
+sh crates/vibeshine-host/tests/portable-linux.sh \
+  target/debug/vibeshine-module-state target/debug/vibeshine-core \
+  "$fixture/controller.so" "$fixture/rejected.so"
+```
+
+### Grant access to media
+
+Session registration alone delivers no media. To let a trusted observer
+inspect media, pass `--trusted-media-library SOURCES ABSOLUTE_PATH` in the
+same group of service arguments. For example,
+`--trusted-media-library coded-video,opus /usr/local/lib/vibeshine2/observer.so`
+selects encoded pictures and audio. Use a single comma-separated list per
+library. No sources are selected by default.
+
+| Source | Read-only callback data in Vibeshine 2 | C++ host CMake grant |
+| --- | --- | --- |
+| `raw-video` | Encoder input before encoding. The view may contain CPU pixels or a borrowed native surface. | Unavailable |
+| `coded-video` | Encoded access units before network packetization and encryption. | `-DVIBESHINE_MEDIA_VIDEO=ON` |
+| `opus` | Encoded Opus packets when the stream includes desktop audio. | `-DVIBESHINE_MEDIA_OPUS=ON` |
+
+The C++ host also requires `-DVIBESHINE_MEDIA_PLUGIN=ABSOLUTE_PATH`.
+It queues observations of sent packets and can drop observations under load.
+
+In Vibeshine 2 each source gets an independent instance. Its owner thread
+rechecks installation, opens the instance and handles cleanup. The
+[SDK observer](../sdk/host/portable/session/media.md) starts raw and
+coded video observers in parallel and allows 250 ms for startup. Retirement
+runs independently and reports a warning if it takes longer than 250 ms.
+Logs identify registration order, starting with `vibeshine-host.media.1`.
+Never retain borrowed data, close native handles or wait on other services
+inside a callback. Observations run synchronously on the provider thread.
+A stalled native library can stall the provider.
+Failure to open an observer or a failed callback preserves the original
+media path. A new provider can try again. These choices limit what the host
+passes to the library. In-process code still has the host's OS authority.
+
+## Configure User processing
+
+These optional hooks let a third-party worker propose settings at PLAY. The built-in audio, input, gamepad and launch providers continue running natively with the host's authority. They do not need a worker, a manifest or a package approval. When no extension is configured, they use their existing paths.
+
+1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_processing.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_processing`. [Package and sign](module-state.md#approve-a-signed-worker) it with the [v2 manifest](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_processing.manifest.json) as `example.processing`.
+2. Put the signed package, publisher pin and signature at the paths in [session_processing.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_processing.json). Merge the provider and chosen hooks into the operator's graph. Set the non-root worker account on an elevated Linux host. Replace example app ID 42 with the target catalog ID.
+3. Review the final graph using `vibeshine-module-state review-interfaces DATABASE session_processing.json`. In **Plugins → Permissions**, approve just the desired operations for the provider and each layer wrapping the method. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host.
+
+| User operation | Host effect | Example |
+| --- | --- | --- |
+| `audio_plan` | Scale left and right desktop PCM channels independently from 0 to 100% before Opus | 50% left, 100% right |
+| `input_plan` | Scale relative mouse deltas from 1 to 200%. Each provider keeps its own fractional motion. Keys, buttons, scrolling and absolute positions pass unchanged. | 75% |
+| `gamepad_plan` | Select local slots with a 16-bit mask, set a stick deadzone from 0 to 32767 and cap rumble and PCM haptics at 0 to 100%. Existing controller limits combine by largest deadzone and lowest amplitude. | Slot zero, 2400 deadzone, 60% rumble and 50% haptics |
+| `launch_plan` | Set either or both SDL defaults on the authorized direct game command for this app and generation. Explicit settings take precedence. | `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0` and `SDL_RENDER_VSYNC=0` |
+
+The graph's optional `processing.applications` list scopes all four hooks. An empty list disables them. `processing.gamepad_slots` limits the gamepad hook to a subset of slots in each stream. Bit 0 means local slot zero. A zero mask disables this hook. Omitted fields leave the corresponding scope unrestricted within existing authorizations. The review shows the configured app IDs and local gamepad slots. For more than 16 IDs, inspect the full list in the graph. Review again after changing the graph. These settings do not assign devices, change pairing permissions or restrict older `StreamPlan` and frame hooks.
+
+Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. The host keeps PCM, events, device handles, command lines and account details local. No worker request runs per sample, event or feedback poll.
+
+Pause, rollback, retirement, detected worker loss and [grant withdrawal](module-state.md#granted-resources-and-revocation) invalidate live settings. After invalidation the next PCM block, pointer or controller operation uses the original behavior. Previously queued data and codec history may persist. Avoid using this feature for privacy filtering. Resume asks for fresh settings and skips launch. Reapproval requires a fresh worker activation.
+
+The launch provider rechecks the grant after preparation. It skips external launchers, empty commands and private Windows environments it cannot inspect. Helpers, preparation and cleanup commands receive no defaults. Revocation leaves an already dispatched game and its environment alone. Games that ignore these SDL hints may behave exactly as before.
+
+### Limit a provider or layer to selected sessions
+
+Add `session_scope` beside `package` on a signed User v2 provider or layer in the [processing example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_processing.json). This example selects one device playing app 42 on the primary stream and limits gamepad changes to local slot zero. Replace the sample fingerprint with the exact 64-character lowercase `named_certs[].uuid` from authenticated `GET /api/clients/list`. Review and approve the changed graph.
+
+```json
+{
+  "session_scope": {
+    "clients": ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+    "seats": ["primary"],
+    "applications": [42],
+    "gamepad_slots": 1
+  }
+}
+```
+
+The host assigns a seat from the connection role. Combine it with `clients` to distinguish devices sharing that role.
+
+| Seat | Applies to |
+| --- | --- |
+| `primary`, `viewer` | Main stream or additional viewer |
+| `input` | Remote Input or an input-only connection |
+| `monitor-0` through `monitor-7` | Remote Monitor slot on the paired device |
+| `parallel` | Connection assigned a parallel display |
+| `managed` | Managed Windows desktop worker with its own configured graph. The default worker uses a temporary database and does not inherit the main host's graph or approvals. |
+
+Specify at least one selector. Use `gamepad_slots` only on registrations that participate in a gamepad plan hook. Each list accepts any listed value. All specified fields and every participating layer must agree. An omitted field adds no restriction. An empty list matches nothing. Missing client or seat identity fails the corresponding check. The host checks each PLAY, including resume, before calling the workers. Client and seat identifiers stay in the host.
+
+The four processing hooks also retain the graph's app and slot limits. Slot masks intersect and apply only to `gamepad_plan`. A reply selecting any unapproved slot is skipped. The [frame plan](#offer-a-cosmetic-frame-plan) uses its registration's selectors and retains its accepted matrix until the next PLAY.
+
+Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only the five plan hooks. File, network and other outbound permissions remain separate worker grants.
+
+## Offer a cosmetic frame plan
+
+1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan`. [Package and sign](module-state.md#approve-a-signed-worker) the executable and [manifest](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.manifest.json) as `example.color`.
+2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Approve the exact deployment under **Plugins → Permissions**.
+3. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host. If other hooks are enabled, merge the provider and hook into the existing graph and review the changed graph.
+
+Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. The host freezes the coefficients until the next PLAY. Revocation stops further worker use. A running stream can keep coefficients it already received. Resume requests a fresh plan.
+
+The example mixes each SDR picture halfway toward red. The CPU hook transforms owned RGBA8 or BGRA8 pixels once, preserving alpha, padding and timing. Linux can fuse the matrix into selected DMA-BUF conversions. See [encoder coverage](encode.md). Unsupported inputs keep their colors. Remote Input keeps its blank handshake. A cosmetic hook cannot enforce redaction.
+
+## Delegate an exclusive launch to a worker
+
+Declare a [`ClientFeature` with an `ExclusiveLaunch`](../sdk/host/src/session.rs) and supply a `session::WorkerFactory` with the SDK’s `json` feature. The [trusted distribution](../crates/vibeshine-host/session-providers.rs) installs the feature with `with_client_feature`, then calls `with_session_worker` with its verified module ID, the registered namespace, the worker capability and the factory. A second host with its own pairing can skip delegation entirely. See the [paired client tests](../crates/vibeshine-core/src/tests/tsuki.rs) for both cases.
+
+The host calls the factory after authorizing and reserving the target. It passes the opaque device ID, negotiated dimensions and validated device preferences. Return one `WorkerChannel` that exchanges opaque messages with that instance. Respect the supplied timeout and fill the host’s empty reply buffer. The host handles decoding, erasure, authorization, resume and cleanup. The [Multiuser plugin](../crates/multiuser/src/linked.rs) verifies its private pipe and supplies its controller. The worker has no access to the parent’s protected store.
+
+## Register a Windows desktop backend
+
+Launch policy, per-client bindings and job limits use the existing [Windows application interfaces](../sdk/host/src/application.rs). Use `StreamHooks` for preparation and input, `client::Protocol` for device fields and `with_device_status` for discovery. These are independent of worker delegation. Select the trusted implementation in the distribution manifest and bind its callbacks in the distribution when rebuilding the host.
+
+The distribution groups these callbacks with [host-owned provider slots](../crates/vibeshine-core/src/windows_providers.rs) and calls `Pairing::register_windows_providers`. Each launch policy, client factory, controller backend and job limiter has one owner per pairing configuration. `Provider::Managed` claims all four together. The factory binds the worker, pad and limiter to the verified client on each connection. The host retains an unbound controller guard until that succeeds.
+
+A trusted launch owner can supply SDK `DesktopLaunchOptions` through `register_windows_providers_with_options`. By default the host verifies the interactive profile and tries to center each owned window once during the first eight seconds. A provider can request bounded retries and fitting a fullscreen window to the verified monitor. A provider already running as the intended standard user can select `DesktopProfile::CurrentProcess` and name additional environment defaults. The host checks integrity and elevation before launching commands and rejects this selection alongside a per-client factory.
+
+Registration checks the entire group before installing callbacks. On a conflict the error identifies the resource, selected module and requester. The previous group stays intact. Resolve conflicts in the distribution before opening streams. Inspect the selection with `windows_provider_owners()`. Ordinary `with_stream_hooks` filters still wrap the selected provider in registration order.
+
+Older individual setters remain available. A legacy claim appears as `<legacy>` and prevents a conflicting named group from installing. A legacy setter cannot replace a named owner. Two legacy setters retain their historical precedence with a warning on competing registrations. Migrate the whole group together for atomic selection. A provider slot gives no extra OS privilege. See [performance checks](plugin-performance.md).
+
+## Review a signed v2 session hook
+
+Build `session_hooks` with the SDK's `worker` feature for the target OS. The controller example needs the following declaration in the [signed package](module-state.md). Keep the matching `access` block in [session_hooks.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.json).
+
+```json
+{
+  "version": 2, "drivers": [], "reuse": "after_process_exit",
+  "privileges": {"level": "user", "required": [
+    {"interface":"vibeshine.worker","major":1,"operation":"state"},
+    {"interface":"vibeshine.worker","major":1,"operation":"settings"},
+    {"interface":"vibeshine.session","major":1,"operation":"current"}
+  ]}
+}
+```
+
+Run `vibeshine-module-state review-interfaces DATABASE session.json` under the deployment account. Approve the exact worker in **Plugins → Permissions** and start the host with `VIBESHINE_SESSION_HOOKS` pointing to that same file. Windows requires this reviewed route. Omit `worker_account` and use a standalone Windows executable. To run the signed integration test, set `VIBESHINE_TEST_SESSION_WORKER` to the built SDK example's absolute path and run `cargo test --locked -p vibeshine-core --test session_worker`.
 
 ## Try the signed example on Linux
 
@@ -36,7 +265,7 @@ openssl pkeyutl -sign -rawin -inkey "$demo/development.key" -in "$demo/message" 
 
 The last command verifies the package and starts the configured providers. This example has no one-shot consumer. The command exits after startup and does not simulate a stream. To exercise the callbacks without a live desktop, run `cargo test --locked -p vibeshine-core --test session_worker`. The test signs the compiled example in a temporary directory, checks caller rejection and the proposed plan, reads the SQLite counter independently and verifies a new settings revision on the same process.
 
-For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
+For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A Linux root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
 
 The host reads up to 1 MiB of JSON and constructs the graph once at startup. The workers and topics persist across launches for the lifetime of that graph. The live configuration rejects one-shot `consumers`. Invalid signatures or invalid graph configuration disable this optional group and generate a warning. Missing driver dependencies use the existing provider and required-layer rules. The host continues to serve other requests.
 
@@ -62,8 +291,17 @@ A listener owns a 32-entry queue. Its callbacks execute serially outside session
 
 ## Embed trusted code
 
-Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#customize-a-moonlight-session). On Linux, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
+Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#customize-a-moonlight-session). On Linux or Windows, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
 
-A native factory receives the negotiated `StreamInfo` and scoped `ProviderContext`. It installs synchronous hooks on the provider thread. The application factory runs after the host reserves the target and retains the original scope across pauses. Device factories run again when their providers reopen. An initialization panic discards that factory's incomplete group. Register cleanup immediately when acquiring a resource. For capture and encode, honor frame ownership, acquire fences and the negotiated output format. For input and feedback, preserve controller identity. For audio, keep the Opus duration and capture clock. Never wait for network or disk on a media callback. Use [scoped helpers](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#provider-helpers-and-cleanup) for bounded background work.
+Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `vibeshine_sdk_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
+
+Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `vibeshine_sdk_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
+
+Use `with_session_hook_factory(&logger, factory)` when a listener must open
+on its callback thread. The factory receives a scoped `ProviderContext`.
+The [distribution loader](../crates/vibeshine-host/src/portable.rs) uses this
+entry point for trusted portable libraries.
+
+A native factory receives the negotiated `StreamInfo` and scoped `ProviderContext`. It installs synchronous hooks on the provider thread. The application factory runs after the host reserves the target and retains the original scope across pauses. Device factories run again when their providers reopen. An initialization panic discards that factory's incomplete group. Register cleanup immediately when acquiring a resource. For capture and encode, honor frame ownership, acquire fences and the negotiated output format. For input and feedback, preserve controller identity. For audio, keep the Opus duration and capture clock. Never wait for network or disk on a media callback. Use [scoped helpers](../sdk/host/README.md#provider-helpers-and-cleanup) for bounded background work.
 
 See the [session tests](../crates/vibeshine-core/src/moonlight/extensions/tests.rs) for a complete registration, pause and resume sequence, stalled callbacks, partial installation, controller effects and application rollback. The [encrypted PLAY test](../crates/vibeshine-core/src/tests.rs) verifies that an unconfirmed plan cannot replace the host's capture assessment or the response sent to the peer.

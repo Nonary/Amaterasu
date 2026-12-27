@@ -98,7 +98,7 @@ def _limiter_edits(policy, inherited):
             config.append(inherited["MANGOHUD_CONFIG"])
         if preset != "custom":
             config.append(f"preset={preset}")
-        if provider == "mangohud-proton" or preset != "custom" or graph:
+        if policy.get("automatic") is True or provider == "mangohud-proton" or preset != "custom" or graph:
             config.append("no_display=0")
         if graph:
             config.append("frame_timing=1")
@@ -203,11 +203,16 @@ def apply(namespace):
         inherited = dict(settings)
         inherited.update(environment)
         changes = _edits(policy, inherited)
+        automatic = policy.get("automatic") is True and policy.get("provider") == "mangohud"
         try:
             changes = _container_overlay(changes, inherited)
+            if automatic and Path("/run/host/usr").is_dir() and not any(
+                    key in changes for key in ("VK_ADD_IMPLICIT_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH")):
+                changes = _edits(dict(policy, provider="proton"), inherited)
         except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
             # A broken optional MangoHUD manifest must not lose HDR defaults.
-            changes = _color_edits(policy, inherited)
+            changes = (_edits(dict(policy, provider="proton"), inherited)
+                       if automatic else _color_edits(policy, inherited))
             if not changes:
                 return False
         for key, value in changes.items():

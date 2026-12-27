@@ -13,7 +13,7 @@ import tempfile
 
 
 _HELPER = "_vibeshine_frame_limiter_v1.py"
-# Only replace the exact, unmodified helper shipped before color support.
+# Upgrade only known, unmodified releases of the helper.
 _LIMITER_ONLY_SHA256 = "8388630d1ae0473f3b72f0782bd1e9bf814905ebfc3a6fe9d3bc3863d21301f2"
 _BEGIN = b"# BEGIN Vibeshine frame limiter v1"
 _END = b"# END Vibeshine frame limiter v1"
@@ -66,7 +66,12 @@ def _install_helper(tool, source):
         existing, original = _read_file(destination)
         if existing == source:
             return
-        if hashlib.sha256(existing).hexdigest() != _LIMITER_ONLY_SHA256:
+        if hashlib.sha256(existing).hexdigest() not in {
+            _LIMITER_ONLY_SHA256,
+            "10cbbb80744366d14cedab2e046983fe38fe124e104d749fc72ae6f8496d08bf",
+            "98a3c3d14abf632f944183463b883d9edff1386da634e16582a89c1bac0174a8",
+            "1182966ec2f602033f40d74f064c878a7cceaa4720ebc17fdefd2c9ee8f970f5",
+        }:
             raise ValueError("existing limiter helper differs")
         _replace_file(destination, original, existing, source)
         return

@@ -28,6 +28,7 @@ type Hooks = CaptureHooks<EncoderFrame>;
 #[derive(Clone, Default)]
 pub struct DesktopCapture {
     acquisition: Option<Arc<Acquisition>>,
+    startup_timeout: Option<std::time::Duration>,
 }
 
 impl DesktopCapture {
@@ -40,7 +41,16 @@ impl DesktopCapture {
         let operation = Pairing::register_capture_plugins(manager, configure)?;
         Ok(Self {
             acquisition: Some(Arc::new(operation)),
+            startup_timeout: None,
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_startup_timeout(&self, timeout: std::time::Duration) -> Self {
+        Self {
+            acquisition: self.acquisition.clone(),
+            startup_timeout: Some(timeout),
+        }
     }
 
     /// Deliver frames to an existing encoder worker.
@@ -118,11 +128,15 @@ impl DesktopCapture {
         O: Send + 'static,
         P: CaptureProvider<Frame = EncoderFrame> + 'static,
     {
+        let timeout = self
+            .startup_timeout
+            .unwrap_or(CaptureRequest::STARTUP_TIMEOUT);
         let Some(acquisition) = self.acquisition.clone() else {
-            return start_worker(logger, request, video, configure, open, map, false);
+            return start_worker(logger, timeout, request, video, configure, open, map, false);
         };
         start_worker(
             logger,
+            timeout,
             request,
             video,
             configure,
@@ -151,6 +165,7 @@ impl DesktopCapture {
 
 fn start_worker<F, O, P>(
     logger: Logger,
+    timeout: std::time::Duration,
     request: CaptureRequest,
     video: &VideoLayer<F, O>,
     configure: impl FnOnce(&ProviderContext, &CaptureRequest, Option<&str>, &mut Hooks) + Send + 'static,
@@ -167,7 +182,7 @@ where
 {
     CaptureLayer::start_with_context_mapped_bounded(
         logger,
-        Some(CaptureRequest::STARTUP_TIMEOUT),
+        Some(timeout),
         move |context| {
             let (provider, adapter) = open(&request, &context)?;
             let mut hooks = Hooks::default();

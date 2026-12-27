@@ -1,7 +1,7 @@
 //! Managed workers for the two SDK-granted Moonlight listeners.
 use crate::{Error, PairingService, http::PairingHandler};
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -13,6 +13,21 @@ use vibeshine_sdk::logging::{FailureAction, Logger, Warning};
 use vibeshine_sdk::network::{NetworkError, PollingTcpServer, TcpConnection};
 use vibeshine_sdk::outcome::{Decision, report_violation};
 use vibeshine_sdk::trace::Trace;
+
+/// Resolve the local endpoint of an accepted socket to its current LAN mask.
+/// A missing, ambiguous or inactive interface cannot authorize a connection.
+pub fn lan_netmask(local: Ipv4Addr) -> Option<Ipv4Addr> {
+    let mut masks = if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .filter(|interface| interface.is_oper_up() && !interface.is_p2p())
+        .filter_map(|interface| match interface.addr {
+            if_addrs::IfAddr::V4(v4) if v4.ip == local => Some(v4.netmask),
+            _ => None,
+        });
+    let mask = masks.next()?;
+    masks.all(|other| other == mask).then_some(mask)
+}
 
 const IDLE_WAIT: Duration = Duration::from_millis(20);
 
@@ -225,14 +240,19 @@ fn log_connection_error(logger: &Logger, error: &Error) {
             .map(|refusal| &refusal.denial)
     });
     let (cause, audit_id) = match network {
-        Some(NetworkError::Denied { reason, audit_id }) => (crate::network_denial_message(reason), Some(*audit_id)),
+        Some(NetworkError::Denied { reason, audit_id }) => {
+            (crate::network_denial_message(reason), Some(*audit_id))
+        }
         Some(NetworkError::Io { source, audit_id }) => (
             format!("Network I/O failed ({})", source.kind()),
             Some(*audit_id),
         ),
         None => (
             match error.downcast_ref::<io::Error>() {
-                Some(e) if e.get_ref().is_some_and(|source| source.is::<rustls::Error>()) => {
+                Some(e)
+                    if e.get_ref()
+                        .is_some_and(|source| source.is::<rustls::Error>()) =>
+                {
                     "TLS handshake or record processing failed".into()
                 }
                 Some(e) => format!("Connection I/O failed ({})", e.kind()),
@@ -256,7 +276,12 @@ impl Drop for WebServerLayer {
     fn drop(&mut self) {
         self.handler.pairing.close_server(&self.handler.stopping);
         #[cfg(moonlight_host)]
-        if let Some(sessions) = &self.handler.sessions {
+        for sessions in self
+            .handler
+            .sessions
+            .iter()
+            .chain(self.handler.parallel.iter())
+        {
             sessions.shutdown();
         }
     }

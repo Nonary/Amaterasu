@@ -35,6 +35,22 @@ That example prefers **https://127.0.0.1:48990/** for the console. When a requir
 
 To pair a LAN device, append its IPv4 address to the command. On Linux and Windows x64, LAN-enabled Core publishes **Amaterasu** over mDNS so Moonlight can find the selected HTTP port. You can also add the host manually with its IPv4 address and HTTP port. Core grants Moonlight access to the specified device IPs and loopback. The management listener stays on loopback. Choose **Devices → Pair a device**, match the request to its address and submit the four digits displayed by Moonlight. The Devices page lists trusted certificates and can revoke an individual pairing.
 
+### Approve Tsuki from a phone
+
+Set up the administrator account locally first. Windows Setup enables private network access by default. The installed Linux user service uses `--lan`. For a manual launch with automatic LAN access, run the following command.
+
+```sh
+cargo run --locked -p vibeshine-host -- serve ~/.local/state/vibeshine/core.sqlite --lan
+```
+
+Any phone on the same directly connected private IPv4 subnet can open the HTTPS pairing page. You do not need to enter the phone’s address. A manual list of streaming clients in place of `--lan` restricts streaming to those clients and phone access to their local subnets. A manual launch without either option stays local. The full management console always stays on loopback.
+
+Enable pairing and LAN WebUI access. The phone uses TCP base + 2 (normally 47991, or 48991 with the Linux unit’s preferred port). Windows Setup allows the installed core’s TCP and UDP ports from the local subnet on private profiles. The Linux unit controls application access and leaves system firewall policy to the distribution. Use the PIN form on the PC if the port is unavailable or Wi-Fi client isolation prevents the phone connecting.
+
+1. Start pairing on Tsuki. Scan the QR beside the PIN directly from that screen. Keep the code private. It expires after at most two minutes.
+2. Check the host address. For a self-signed certificate, compare the SHA-256 fingerprint with **Devices → Pair a device → Verify phone pairing** in the local console before entering credentials. If you cannot verify the certificate, use the local PIN form.
+3. Sign in if prompted. A valid session goes straight to review. Check the PC and Tsuki address, enter a client name and choose **Approve pairing**, or choose **Deny**. Wait for Tsuki to confirm completion.
+
 For a packaged binary, set `VIBESHINE_WEB_DIR` to the deployed contents of `web/dist`. Source builds look for the bundle in the checkout. The original positional pairing command remains available for terminal PIN approval.
 
 ## Persistent Linux service
@@ -49,12 +65,15 @@ Build the web bundle as above and use optimized binaries for a streaming host. S
 
 ```sh
 cargo build --release --locked -p vibeshine-host -p vibeshine-module-state --bins
+cargo build --release --locked --manifest-path sdk/modules/Cargo.toml --target-dir target -p vibeshine-priority --bin vibeshine-launch
 ./packaging/linux/build-pyrowave "$LEGACY_VIBESHINE_CHECKOUT" "$BIN_DIR/pyrowave"
 sudo install -D -m755 "$BIN_DIR/pyrowave/libpyrowave-shared.so.1.0.0" /usr/local/libexec/vibeshine2/pyrowave/libpyrowave-shared.so.1.0.0
 sudo install -d /usr/local/share/licenses/vibeshine2/pyrowave
 sudo install -m644 "$BIN_DIR/pyrowave/licenses/"* /usr/local/share/licenses/vibeshine2/pyrowave/
 sudo install -D -m755 "$BIN_DIR/vibeshine-core" /usr/local/libexec/vibeshine2/vibeshine-core
 sudo install -D -m755 "$BIN_DIR/vibeshine-module-state" /usr/local/libexec/vibeshine2/vibeshine-module-state
+sudo install -m750 -g "$(id -gn)" "$BIN_DIR/vibeshine-launch" /usr/local/libexec/vibeshine2/vibeshine-launch
+sudo setcap cap_sys_nice=p /usr/local/libexec/vibeshine2/vibeshine-launch
 sudo install -d /usr/local/share/vibeshine2/web
 sudo cp -R web/dist/. /usr/local/share/vibeshine2/web/
 sudo install -m644 packaging/linux/vibeshine2-state@.service /etc/systemd/system/
@@ -75,6 +94,16 @@ systemctl --user enable --now vibeshine2-core.service
 The core and pairing listeners do not depend on a graphical login. The Plasma Wayland session publishes its own socket in a private runtime directory; new display attempts pick it up without restarting the core. Logout retires the session endpoint, not the core. This does not grant access to another user's display or to the display-manager greeter. Enabling lingering starts this account's enabled user services at boot, including Amaterasu.
 
 Use `systemctl --user restart vibeshine2-core` to restart the installed host and `journalctl --user -u vibeshine2-core` for service diagnostics.
+
+### Streaming priority
+
+`vibeshine-launch` starts core with `CAP_SYS_NICE`, which lets it schedule its capture, encoding, audio and sending threads first. Core keeps the capability on an internal thread. Plugins, games and other programs that core starts do not receive it.
+
+The capability belongs to the installed launcher file, so run `setcap` again after replacing that file. Replacing `vibeshine-core` does not need it. Anyone who can run the launcher can start a program with this capability, so keep it executable only by the streaming account's group. If you override `ExecStart` in a drop-in, start core through the launcher there too, and leave `NoNewPrivileges` unset in the unit. The launcher sets it before it starts core. The system's dynamic linker removes `LD_*` variables and `TMPDIR` from the environment when it starts the launcher.
+
+The service journal says at startup whether high priority can be requested. Without the capability, streaming continues at normal priority.
+
+PyroWave deliberately stays on a normal-priority GPU queue. On an RTX 4090 with driver 620.85.02, high priority did not lower encode latency beside a game, realtime priority raised it, and a test that opened such queues repeatedly left the GPU needing a reset.
 
 ## Plugin logs
 
@@ -171,13 +200,26 @@ verified virtual monitor. The host creates temporary owned outputs or borrows
 an explicitly selected permanent Sunshine monitor. It keeps other monitors
 in their current topology. A paused application can retain its virtual output.
 
-The Sunshine 1.6.3 driver uses control protocol 3.7 and restricts temporary
-lease operations to its authorized service context. The installed broker's
-interactive commands manage permanent outputs. Temporary leases use the
-trusted LocalSystem runtime in the presenting session. An elevated interactive
-administrator receives the driver's access decision. Automatic display
-selection can then try the pinned physical route. An explicit virtual choice
-keeps its requested source.
+In RDP, **Plugins → Drivers** checks the Sunshine Remote Display Driver in
+the current Windows session. Its sign-in monitor supports per-stream refresh,
+resolution, rotation, scale and HDR through protocol 3.10 and the matching
+display service. Normal Microsoft RDP desktops use Windows display settings.
+The packaged multiseat guide covers prerequisites and the live HDR check.
+
+Sunshine 1.6.3 restricts its protocol 3.7 control interface to service
+accounts. For temporary virtual displays, run
+`.\Install-DisplayService.ps1` from an elevated Windows PowerShell in the
+extracted Windows package. The **AmaterasuDisplay** service starts automatically
+and accepts only local administrators and SYSTEM. Each connection uses its own
+driver handle. Only the creating connection can renew or remove its display.
+Desktop activation and capture stay in the presenting user session.
+
+Run `.\vibeshine-core.exe drivers check` as administrator to confirm that the
+driver answers version and inventory queries. An explicit virtual request still
+needs a verified lease and monitor. Automatic selection can use a physical
+output when virtual capture is unavailable. To uninstall, stop virtual streams
+and run `.\Install-DisplayService.ps1 -Remove`. This leaves the Sunshine driver
+and permanent display settings intact.
 
 **Input** controls which devices are available on new connections. The
 host applies the keyboard, mouse and native pen/touch switches alongside
@@ -225,8 +267,11 @@ The frame limiter applies to a game's main command when Amaterasu launches it.
 Set the limit to zero to follow the negotiated stream FPS, or use a fixed limit
 with up to three decimal places. Proton applies renderer limits through DXVK and
 vkd3d-proton. DXVK uses whole FPS. MangoHUD can cap a game or provide the overlay
-while Proton caps it. If MangoHUD is unavailable, Auto and MangoHUD + Proton use
-Proton alone.
+while Proton caps it. Automatic uses MangoHUD whenever it is available and
+falls back to Proton otherwise. The Proton hook also falls back if it cannot
+expose the host MangoHUD layer in Steam's container. This choice is independent
+of the game and renderer. Proton + MangoHUD keeps the cap in Proton and uses
+MangoHUD only for the overlay.
 
 The application keeps its launch policy when the stream pauses and resumes.
 Changes apply on the next new game launch. Automatic mode activates for a

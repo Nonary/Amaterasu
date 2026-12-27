@@ -51,6 +51,10 @@ impl PackageUpdates {
             if let Some(path) = capture {
                 inventory.add_observers(path);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(path) = pairing.encoder().playback_source() {
+                inventory.add_encoder(path);
+            }
             inventory
         };
         #[cfg(not(target_os = "linux"))]

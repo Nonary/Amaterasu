@@ -32,7 +32,9 @@ fn configure_send_buffer(socket: &UdpSocket) -> bool {
     {
         let socket = socket2::SockRef::from(socket);
         socket.set_send_buffer_size(SEND_BUFFER).is_ok()
-            && socket.send_buffer_size().is_ok_and(|size| size >= SEND_BUFFER)
+            && socket
+                .send_buffer_size()
+                .is_ok_and(|size| size >= SEND_BUFFER)
     }
 }
 
@@ -131,8 +133,7 @@ pub(crate) fn run(
     }
     let socket = UdpSocket::bind(SocketAddr::new(local, 0))?;
     socket.set_nonblocking(true)?;
-    if !configure_send_buffer(&socket)
-    {
+    if !configure_send_buffer(&socket) {
         let _ = logger.log_warning(
             "PyroWave calibration send buffer is limited",
             "The operating system did not provide the requested UDP send buffer",

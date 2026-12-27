@@ -20,6 +20,9 @@ static bool expect_stop;
 static bool remote_input;
 static bool vibeshine_input;
 static atomic_bool graceful_stop;
+#ifdef VIBESHINE_TEST_SESSION_PADS
+#include "windows_session_pad_oracle.h"
+#endif
 
 static void log_message(const char *format, ...) {
     va_list args;
@@ -37,7 +40,55 @@ static int setup(int format, int width, int height, int fps, void *context, int 
             height == config.height && fps == config.fps) ? 0 : -1;
 }
 
+#ifdef VIBESHINE_TEST_RECOVERY
+/* Build the opt-in H.264 recovery receiver with libavcodec and libavutil.
+ * Only counts leave the decoder. The output file is the Windows NUL device. */
+#include <libavcodec/avcodec.h>
+static AVCodecContext *ctx;
+static bool decode_recovery(PDECODE_UNIT du) {
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    if (!ctx) {
+        ctx = avcodec_alloc_context3(codec);
+        if (!ctx || avcodec_open2(ctx, codec, NULL) < 0)
+            return false;
+    }
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    bool ok = false;
+    if (!pkt || !frame || av_new_packet(pkt, du->fullLength) < 0)
+        goto done;
+    int offset = 0;
+    for (PLENTRY item = du->bufferList; item; item = item->next) {
+        if (item->length > pkt->size - offset)
+            goto done;
+        memcpy(pkt->data + offset, item->data, item->length);
+        offset += item->length;
+    }
+    if (avcodec_send_packet(ctx, pkt) < 0)
+        goto done;
+
+    if (avcodec_receive_frame(ctx, frame) < 0)
+        goto done;
+    ok = frame->width == config.width && frame->height == config.height;
+done:
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    return ok;
+}
+#endif
+
 static int submit_frame(PDECODE_UNIT frame) {
+#ifdef VIBESHINE_TEST_RECOVERY
+    if (!decode_recovery(frame)) {
+        atomic_store(&failed, true);
+        return DR_NEED_IDR;
+    }
+    if (!atomic_load(&pictures) && (putchar('R') == EOF || fflush(stdout)))
+        atomic_store(&failed, true);
+#endif
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    if (!decode(frame)) atomic_store(&failed, true);
+#endif
     if (atomic_load(&pictures) == 0) {
         fprintf(stderr, "Moonlight first picture number=%d type=%d bytes=%d hdr=%d colorspace=%u\n",
                 frame->frameNumber, frame->frameType, frame->fullLength,
@@ -170,6 +221,10 @@ int main(int argc, char **argv) {
     config.remoteInputAesIv[3] = 7;
     CONNECTION_LISTENER_CALLBACKS listener;
     LiInitializeConnectionCallbacks(&listener);
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    console = !strcmp(argv[3], "82");
+    listener.rumble = rumble;
+#endif
     listener.logMessage = log_message;
     listener.connectionTerminated = disconnected;
     DECODER_RENDERER_CALLBACKS video;
@@ -197,6 +252,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef _WIN32
         if (check_input && !desktop_input()) atomic_store(&failed, true);
+#ifdef VIBESHINE_TEST_SESSION_PADS
+        exercise_pads(argv[3]);
+#endif
 #endif
         if (expect_stop) {
             for (unsigned tick = 0; tick < 600 && !atomic_load(&graceful_stop) &&
@@ -205,10 +263,32 @@ int main(int argc, char **argv) {
             }
             if (!atomic_load(&graceful_stop)) atomic_store(&failed, true);
         } else if (remote_input || vibeshine_input || monitor) {
+#ifdef VIBESHINE_TEST_RECOVERY
+            /* The host starves its first worker after the IDR. Check fresh
+             * decode progress during fallback and again after restoration. */
+            unsigned previous = atomic_load(&pictures);
+            for (unsigned second = 1; second <= 11; ++second) {
+                PltSleepMs(1000);
+                unsigned total = atomic_load(&pictures);
+                fprintf(stderr, "decoded after %us: %u\n", second, total);
+                if (second == 5 || second == 8 || second == 11) {
+                    if (total <= previous)
+                        atomic_store(&failed, true);
+                    previous = total;
+                }
+            }
+#else
             PltSleepMs(1000);
+#endif
         }
         LiStopConnection();
+#ifdef VIBESHINE_TEST_RECOVERY
+        avcodec_free_context(&ctx);
+#endif
     }
+#ifdef VIBESHINE_TEST_SESSION_PADS
+    avcodec_free_context(&ctx);
+#endif
     unsigned count = atomic_load(&pictures);
     fprintf(stderr, "Moonlight received %u video pictures\n", count);
     /* Legacy Apollo only sends the handshake. Vibeshine v2 keeps sending video. */

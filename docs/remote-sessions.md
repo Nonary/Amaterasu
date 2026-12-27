@@ -32,7 +32,9 @@ In **Settings → Display** the following host settings apply.
 
 Open **Devices → Arrange client displays** to check the host limit and each device’s starting, streaming, retained and stopping screens. The counts refresh while the section is open. The arrangement preview saves preferences separately. Core currently places new displays automatically. Move active displays in the operating system’s display settings.
 
-When a remote role is active, use **Terminate** to end the game before launching a different one. A secondary client can select the extra copy of the current game to join it. Viewers borrow the original display and capture settings. Start connections from a single IP one at a time so each encrypted RTSP negotiation has an unambiguous channel. Each additional connection uses its own three UDP ports returned by RTSP SETUP.
+When a remote role is active, use **Terminate** to end the game before launching a different one. A second paired Moonlight client with viewing permission can choose **Resume** or select the running game to join it. Up to three additional channels are available for viewers and input connections. Each device can have one ordinary stream. Viewers borrow the original display and capture settings. Start connections from a single IP one at a time so each encrypted RTSP negotiation has an unambiguous channel. Each additional connection uses its own three UDP ports returned by RTSP SETUP.
+
+With a fixed HTTP port, the primary stream uses UDP offsets +9 through +11. Additional viewers and input connections try +12 through +20 in groups of three. For example, HTTP 48989 uses UDP 48998–49000 for the primary and 49001–49009 for additional clients. Restrict access to trusted clients. If all groups are busy, the host tries dynamic ports, which a firewall may block. Remote Monitor uses dynamic ports.
 
 ## Display requirements
 

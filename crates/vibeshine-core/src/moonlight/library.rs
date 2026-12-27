@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vibeshine_sdk::client::SessionAction;
 use vibeshine_sdk::{frame_limiter::AutomaticPolicy, state::StateError};
 
+mod launch_plan;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

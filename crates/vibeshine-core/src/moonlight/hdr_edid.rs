@@ -5,8 +5,8 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use vibeshine_sdk::{encoder::HdrMetadata, stream::VideoHooks};
 use vibeshine_display_engine::capture::{FrameColor, VirtualFrame, VirtualScreenSource};
+use vibeshine_sdk::{encoder::HdrMetadata, stream::VideoHooks};
 
 const MANAGED_DRM: &str = "/sys/devices/faux/vibeshine/drm";
 const DRM_CLASS: &str = "/sys/class/drm";

@@ -8,10 +8,12 @@ revision=40ae76f0bd2ee773379ee6c6bab2a29fa51b7933
 archive_sha=be6c9570175bb178c9280ea298aa7781baf8784946c8e4dd7b6ad2a662916508
 patch_sha=9a11ec7588225faacab1f232908153ac32d57beffba2a06e400d57a08fc9fe5a
 frame_gamma_patch_sha=e79fbf6fea4e8ef1b2916743c9b686f28a494a38285f992e0a8149b50cef2215
-version=1.5.0.vibeshine2.40ae76f0.next-frame2
+# Arch splits /usr/src/name-version on the last hyphen.
+version=1.5.0.vibeshine2.40ae76f0.next.frame3
+drm_patch_sha=7a36f871ddc93ee371f712d765a5bf4bc9c93abfc399b91ff212b83fd6318b32
 managed_lease_patch_sha=7c8525decc219adaf4c810727bc3250acc05d67d1bfb0a0d028bae0b99614aba
-capture_epoch_patch_sha=42935b3a9e1b519cedac1e6ad767ee2c66bf04a831a23c2d420f0e6786bdd65d
-previous_version=1.5.0.vibeshine2.40ae76f0.next-frame1
+capture_epoch_patch_sha=e5344c3a0a45fbdf47a6d52f769c59c962d17f2213ef9a62b6826ed7c6f1219c
+previous_version=1.5.0.vibeshine2.40ae76f0.next-frame2
 module=vibeshine_drm
 source_name="vibeshine-drm-$version"
 previous_source_name="vibeshine-drm-$previous_version"
@@ -48,11 +50,21 @@ stage() {
         die "a VKMS patch failed its pinned SHA-256 check"
     patch --directory="$staged" --strip=1 --batch --forward --fuzz=0 \
         --input="$work/vkms-next-frame.patch" || die "vkms-next-frame.patch did not apply to the pinned sources"
-    # Recreate the exact previous standalone source before applying the new patch.
-    # This lets an upgrade verify provenance without deleting or trusting an old tree.
-    cp -a -- "$staged" "$work/$previous_source_name"
+    if [[ $previous_version == *.next-frame1 ]]; then
+        cp -a -- "$staged" "$work/$previous_source_name"
+    fi
     patch --directory="$staged" --strip=1 --batch --forward --fuzz=0 \
         --input="$work/vkms-frame-gamma.patch" || die "vkms-frame-gamma.patch did not apply to the pinned sources"
+    # Recreate the exact previous standalone source before applying the new patch.
+    # This lets an upgrade verify provenance without deleting or trusting an old tree.
+    if [[ $previous_version == *.next-frame2 ]]; then
+        cp -a -- "$staged" "$work/$previous_source_name"
+    fi
+    install -m 0644 -- "$package_dir/vkms-drm-compat.patch" "$work/vkms-drm-compat.patch"
+    (cd "$work" && printf '%s  vkms-drm-compat.patch\n' "$drm_patch_sha" | sha256sum --check --status) ||
+        die "the DRM compatibility patch failed its pinned SHA-256 check"
+    patch --directory="$staged" --strip=1 --batch --forward --fuzz=0 \
+        --input="$work/vkms-drm-compat.patch" || die "the DRM compatibility patch did not apply"
     install -m 0644 -- "$work/upstream/LICENSE" "$staged/LICENSE"
     install -m 0644 -- "$work/upstream/LICENSE" "$work/$previous_source_name/LICENSE"
     sed "s/@PROJECT_VERSION_NUMERIC@/$version/g" \
@@ -228,16 +240,16 @@ restore_previous_module() {
         # --force is restricted to a DKMS-owned new version and verified old
         # source. DKMS checks versions before uninstalling the active module.
         [[ "$active" == "$version/$kernel/$arch" ]] || return 1
-        dkms install --module vibeshine-drm --module-version "$previous_version" --kernelver "$kernel" --force || return 1
+        dkms install -m vibeshine-drm -v "$previous_version" -k "$kernel" --force || return 1
     else
-        dkms install --module vibeshine-drm --module-version "$previous_version" --kernelver "$kernel" || return 1
+        dkms install -m vibeshine-drm -v "$previous_version" -k "$kernel" || return 1
     fi
     [[ "$(modinfo -F version "$module" 2>/dev/null || true)" == "$previous_version" ]]
 }
 
 install_built_module() {
     local kernel=$1 old_installed=$2 work=$3
-    if dkms install --module vibeshine-drm --module-version "$version" --kernelver "$kernel" &&
+    if dkms install -m vibeshine-drm -v "$version" -k "$kernel" &&
         [[ "$(modinfo -F version "$module" 2>/dev/null || true)" == "$version" ]]; then
         return 0
     fi
@@ -249,6 +261,33 @@ install_built_module() {
     die "DKMS could not install and verify the new module"
 }
 
+# Arch scans /usr/src/*-*/dkms.conf on every kernel transaction. A retained
+# next-frameN tree is misread as a separate module with version "frameN".
+# Keep a recoverable copy outside that glob once no kernel depends on it.
+archive_idle_previous_source() {
+    local kernel=$1 work=$2 src=${3:-/usr/src} db=${4:-/var/lib/dkms}
+    local old="$src/$previous_source_name" registration="$db/vibeshine-drm/$previous_version"
+    local status archive
+    verify_previous_source "$old" "$work/$previous_source_name"
+    if [[ -e "$registration" || -L "$registration" ]]; then
+        [[ -d "$registration" && ! -L "$registration" && ! -L "$db/vibeshine-drm" &&
+            -L "$registration/source" && "$(readlink -f "$registration/source")" == "$old" ]] ||
+            die "cannot archive an unverified DKMS registration"
+        status=$(LC_ALL=C dkms status -m vibeshine-drm -v "$previous_version")
+        if [[ "$status" == "vibeshine-drm/$previous_version, $kernel, $(uname -m): built" ]]; then
+            # Only discard the superseded build for this kernel, never an installation.
+            dkms remove -m vibeshine-drm -v "$previous_version" -k "$kernel"
+        fi
+        if [[ -e "$registration" ]]; then
+            printf 'install-vkms: retained %s for other DKMS state. Arch may still attempt a legacy build.\n' "$old" >&2
+            return 0
+        fi
+    fi
+    archive=$(mktemp -d "$src/vibeshine2.retired.XXXXXXXX")
+    mv -T -- "$old" "$archive/$previous_source_name"
+    printf 'Archived previous standalone source at %s/%s\n' "$archive" "$previous_source_name"
+}
+
 main() {
     if [[ ${1:-} == --help ]]; then
         printf 'Usage: sudo bash packaging/linux/install-vkms [--upgrade-standalone]\n'
@@ -258,6 +297,10 @@ main() {
     local upgrade=0
     if [[ $# == 1 && $1 == --upgrade-standalone ]]; then
         upgrade=1
+        if [[ ! -e /usr/src/$previous_source_name && -d /usr/src/${previous_source_name%2}1 ]]; then
+            previous_version=${previous_version%2}1
+            previous_source_name="vibeshine-drm-$previous_version"
+        fi
     else
         [[ $# == 0 ]] || die "unknown argument; see --help"
     fi
@@ -309,7 +352,7 @@ main() {
     if [[ "$(modinfo -F version "$module" 2>/dev/null || true)" != "$version" ]]; then
         # Build before DKMS replaces the old version on this kernel. Preserve
         # the old tree and attempt to restore it if installation fails.
-        dkms build --module vibeshine-drm --module-version "$version" --kernelver "$kernel"
+        dkms build -m vibeshine-drm -v "$version" -k "$kernel"
         local old_installed=0
         if [[ "$upgrade" == 1 && "$(modinfo -F version "$module" 2>/dev/null || true)" == "$previous_version" ]]; then
             old_installed=1
@@ -329,6 +372,10 @@ main() {
         "$package_dir/vibeshine2-vkms-control.socket" \
         "$package_dir/vibeshine2-vkms-control@.service" /etc/systemd/system/
     systemctl daemon-reload
+    if [[ "$upgrade" == 1 ]]; then
+        require_standalone_upgrade_idle
+        archive_idle_previous_source "$kernel" "$WORK_DIR"
+    fi
     printf 'Vibeshine VKMS %s installed for %s. See docs/linux-vkms.md to start the pool and grant socket access.\n' \
         "$version" "$kernel"
 }

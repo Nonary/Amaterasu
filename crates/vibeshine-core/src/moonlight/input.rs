@@ -23,7 +23,7 @@ impl PlayerOneRoute {
     }
 }
 #[cfg(any(windows, test))]
-use vibeshine_input_devices::snapshot;
+use vibeshine_gamepad_reports::snapshot;
 #[cfg(target_os = "linux")]
 use vibeshine_input_devices::uinput;
 #[cfg(target_os = "linux")]

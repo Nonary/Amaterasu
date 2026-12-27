@@ -1,7 +1,10 @@
 //! Validate application opt-in before a negotiated HDR session can select enhancement.
 use super::library::App;
 use crate::config::Settings;
-use vibeshine_sdk::{encoder::{RtxHdrSettings, TuningValue}, logging::Logger};
+use vibeshine_sdk::{
+    encoder::{RtxHdrSettings, TuningValue},
+    logging::Logger,
+};
 
 const FIELDS: [&str; 5] = [
     "rtx_hdr_peak_brightness",

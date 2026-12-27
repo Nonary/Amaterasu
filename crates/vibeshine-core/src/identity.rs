@@ -56,6 +56,21 @@ impl Identity {
                 migrate_devices(tx, records)?;
                 load_host_identity(tx, records, protected, &key)
             })?;
+        Self::from_parts(db, devices, (id, cert, private))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn temporary(db: &Database) -> Result<Self, Error> {
+        crate::catalog_store::initialize(db)?;
+        let (_, devices) = db.initialize_builtin("vibeshine-core", |_, _| Ok(()))?;
+        Self::from_parts(db, devices, generate_identity()?)
+    }
+
+    fn from_parts(
+        db: &Database,
+        devices: Arc<dyn StateStore>,
+        (id, cert, private): HostIdentityRow,
+    ) -> Result<Self, Error> {
         let cert_data = Certificate::from_der(&cert)?;
         let signature = cert_data
             .signature

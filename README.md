@@ -83,12 +83,17 @@ Start `vibeshine-core serve DATABASE PEER_IP` in the signed-in session.
 app selection and pairing. Use H.264 SDR and stereo audio for the first
 connection. Keyboard and mouse control require Accessibility permission.
 The Mac uses an active physical display and omits Remote Monitor.
+For separate Windows desktops, the experimental [multiuser plugin](crates/multiuser/README.md)
+launches games as the signed-in desktop user. Use `-Mode vhf` on each desktop for
+session-bound Xbox Series controllers, or USB/IP for wired DualSense reports. A second desktop using the same remembered Steam login
+[starts Steam in Offline Mode](crates/multiuser/README.md#windows-profiles-and-steam).
+The optional `sdl` profile helps compatible games keep player one when another desktop joins.
 
 ### Stream the Linux Virtual Screen
 
 1. Start the protected-state and capture brokers and select a connector under **Plugins → Virtual Screen capture**. Enable **Virtual Screen management** to lease and configure a dedicated output on launch. For an existing presenting lease, use **Check capture** and `encode-check` to verify it. [Virtual Screen setup](docs/linux-vkms.md)
 2. Give the non-root Core account access to `/dev/uinput` and make sure the compositor accepts its virtual keyboard and mouse. Start `vibeshine-core serve DATABASE PEER_IP`. Core picks another port group when a required socket is occupied. Use the HTTP port printed at startup as the base. On a LAN, permit the allowed peer to reach the base and base − 5 over TCP, base + 21 over TCP for RTSP, and base + 9 through + 11 over UDP for video, control and audio. Allow UDP 5353 for multicast discovery.
-3. Find **Amaterasu** in Moonlight, or add the host by IP address and its HTTP port. Pair and open **Desktop** or a game saved in the web console’s Library. Select H.264 SDR, stereo audio and the desired resolution and refresh rate. An externally prepared connector must already be presenting that mode. The host accepts one client and supports keyboard, relative mouse and standard gamepad controls. Quit in Moonlight to release the session before launching again.
+3. Find **Amaterasu** in Moonlight, or add the host by IP address and its HTTP port. Pair and open **Desktop** or a game saved in the web console’s Library. Select H.264 SDR, stereo audio and the desired resolution and refresh rate. An externally prepared connector must already be presenting that mode. Other paired clients with viewing permission can choose **Resume** to join the active game. See [shared sessions and media ports](docs/remote-sessions.md).
 
 On Linux, **Force gamepad #1 always connected** in a compatible Moonlight client attaches an Xbox-compatible virtual player-one controller before the app starts, even with no physical pad present. With host controller input enabled, disconnecting to the app shelf releases held controls without removing the virtual device. Resuming reuses it; quitting the retained app removes it. The forced slot uses standard controls rather than native DualSense features. Other controller slots remain tied to the stream.
 
@@ -151,7 +156,7 @@ The component-facing `vibeshine-network-reporting` crate has a report-only API a
 
 ### Plugin network grants
 
-The host uses the Rust package in `sdk/host`. Its Cargo name remains `vibeshine-sdk` so existing plugins can keep their imports.
+The host pins [Streaming-SDK](https://github.com/Nonary/Streaming-SDK) at `sdk`. Run `git submodule update --init sdk` before building. The Rust package in `sdk/host` retains the name `vibeshine-sdk` for existing plugins.
 
 The trusted loader provisions one capability per plugin with `NetworkHost::plugin_network` and hands it out as a `vibeshine_sdk::network::Network` trait object.
 

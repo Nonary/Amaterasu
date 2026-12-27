@@ -7,7 +7,51 @@ use vibeshine_sdk::drivers::{DriverDependency, LINUX_VIBESHINE_DRM, Requirement}
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod probe;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub use probe::Probe;
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod windows;
+
+// Do not cache early RDP startup failures. The render devnode is assigned
+// asynchronously, after Windows has already marked the desktop active.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn remote_audio_ready() -> bool {
+    matches!(
+        vibeshine_audio::WindowsDesktopAudioProvider::inspect_desktop_endpoint(),
+        Ok(true)
+    )
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn wait_for_remote_audio() -> Result<(), crate::Error> {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(10);
+    while !remote_audio_ready() {
+        if Instant::now() >= until {
+            return Err(
+                "Windows did not assign a render endpoint to the active remote desktop".into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Read-only endpoint check for desktop diagnostics.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn desktop_audio_readiness() -> String {
+    static AUDIO: probe::Probe<Result<bool, String>> = probe::Probe::new();
+    let audio = AUDIO.get("desktop-audio", || {
+        vibeshine_audio::WindowsDesktopAudioProvider::inspect_desktop_endpoint()
+            .map_err(|e| e.to_string())
+    });
+    let audio = match audio {
+        Some(Ok(true)) => "A session-assigned render endpoint is available",
+        Some(Ok(false)) => "The console default render endpoint is available",
+        Some(Err(ref reason)) => reason.as_str(),
+        None => "Audio endpoint verification timed out",
+    };
+    audio.to_owned()
+}
 
 #[derive(Serialize)]
 pub struct Status {

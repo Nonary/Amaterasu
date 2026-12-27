@@ -164,7 +164,14 @@ pub(super) fn launch_for_play<P: ApplicationProvider>(
     resource: ResourceReuse,
     deadline: Instant,
 ) -> io::Result<Running> {
-    launch_for_play_with_hooks(provider, request, logger, resource, deadline, Default::default())
+    launch_for_play_with_hooks(
+        provider,
+        request,
+        logger,
+        resource,
+        deadline,
+        Default::default(),
+    )
 }
 
 pub(super) fn launch_for_play_with_hooks<P: ApplicationProvider>(
@@ -216,7 +223,14 @@ fn launch_with_timeout<P: ApplicationProvider>(
     resource: ResourceReuse,
     timeout: Duration,
 ) -> io::Result<Running> {
-    launch_with_hooks(provider, request, logger, resource, timeout, Default::default())
+    launch_with_hooks(
+        provider,
+        request,
+        logger,
+        resource,
+        timeout,
+        Default::default(),
+    )
 }
 
 #[cfg(test)]

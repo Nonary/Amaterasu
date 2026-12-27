@@ -63,6 +63,10 @@ fn main() -> Result<(), Error> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         #[cfg(any(target_os = "linux", windows))]
+        [mode, config] if mode == "lock-interfaces" => {
+            println!("{}", serde_json::to_string_pretty(&session_config::release_lock(Path::new(config))?)?);
+        }
+        #[cfg(any(target_os = "linux", windows))]
         [mode, database, config, flags @ ..] if mode == "run-interfaces" => {
             let (trust, trailing) = permissions::RootTrust::parse_prefix(flags)?;
             if !trailing.is_empty() {
@@ -163,7 +167,7 @@ fn main() -> Result<(), Error> {
             }
             result?;
         }
-        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | approve-root DATABASE DECISION.json --accept-full-trust | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER [MANIFEST.json] OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | run-interfaces DATABASE SESSION.json [--trust-root-plugin PIN]... | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
+        _ => return Err("usage: vibeshine-module-state list-display-targets (Windows) | list-permissions DATABASE | decide-permissions DATABASE DECISION.json | approve-root DATABASE DECISION.json --accept-full-trust | review-encoder DATABASE CONFIG.json (Linux playback) | review-interfaces DATABASE SESSION.json | {review-worker|review-protected} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | package-worker WORKER [MANIFEST.json] OUTPUT | inspect-worker MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER | lock-interfaces SESSION.json | run-interfaces DATABASE SESSION.json [--trust-root-plugin PIN]... | signing-input MODULE_ID WORKER | protect-core SERVICE_UID | protect-module SERVICE_UID MODULE_ID PINNED_PUBLIC_KEY.pem | {run|run-protected|purge} DATABASE MODULE_ID PINNED_PUBLIC_KEY.pem SIGNATURE WORKER".into()),
     }
     Ok(())
 }

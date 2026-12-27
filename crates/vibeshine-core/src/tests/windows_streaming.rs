@@ -188,6 +188,19 @@ fn windows_capture_plugins_qualify_encrypted_play_and_restore_the_owner() {
 }
 
 #[test]
+#[ignore = "requires an idle presenting Windows desktop, Sunshine VDD and an H.264 encoder"]
+fn windows_explicit_virtual_plays_and_releases() {
+    assert!(vibeshine_display_engine::windows::virtual_display::supports_owned_leases());
+    with_desktop_stream(h264_settings(), |tls, audit| {
+        let reply = play_h264(tls, &[0x81; 16], true);
+        assert!(reply.starts_with("RTSP/1.0 200"), "{reply}");
+        assert_eq!(field(&tls("/cancel"), "cancel"), "1");
+        assert_eq!(field(&tls("/serverinfo"), "currentgame"), "0");
+        assert_no_media_rejection(audit, None);
+    });
+}
+
+#[test]
 #[ignore = "requires an isolated presenting desktop without an available Sunshine virtual driver"]
 fn windows_explicit_virtual_without_driver_refuses_then_physical_plays() {
     assert!(!vibeshine_display_engine::windows::virtual_display::supports_owned_leases());
@@ -385,4 +398,250 @@ fn verify_codec(codec: &str, sdr_offer: u32, hdr_offer: u32, sdr_444_offer: u32,
         }
         assert_no_media_rejection(audit, None);
     });
+}
+
+/// Run only in a preconfigured simultaneous-session lab. The supervisor
+/// creates and deletes the disposable account. Its binary binding arrives
+/// over redirected stdin, never through the test command line or a file.
+#[test]
+#[ignore = "requires a disposable RDP account, packaged worker and Moonlight receiver"]
+fn paired_desktop_worker_plays_alongside_console() {
+    use vibeshine_multiuser as plugin;
+    let hdr = std::env::var("VIBESHINE_TEST_MOONLIGHT_HDR").as_deref() == Ok("1");
+    let mut binding = zeroize::Zeroizing::new(Vec::new());
+    std::io::stdin()
+        .take(133)
+        .read_to_end(&mut binding)
+        .unwrap();
+    assert!((113..=132).contains(&binding.len()));
+    let device = Device::new();
+    let vault = Arc::new(TestVault::default());
+    let id = client::client_id(&HEXLOWER.encode(&identity::hash(&[&device.cert])));
+    vault
+        .compare_exchange_secret(&format!("players/v1/{id}"), None, Some(&binding))
+        .unwrap();
+    drop(binding);
+    let vault: Arc<dyn ProtectedStateStore> = vault;
+    let db = Database::new();
+    let mut service = Service::configure(&db, |p| {
+        let feature = plugin::suggestion(plugin::seat_capability);
+        let mut p = apollo::install(p);
+        if hdr {
+            use crate::windows_providers::Provider;
+            let settings = p
+                .register_plugin_settings(plugin::MODULE_ID, plugin::settings().unwrap())
+                .unwrap();
+            p.register_windows_providers_with_options(
+                plugin::MODULE_ID,
+                [Provider::Managed {
+                    launch: plugin::handoff(),
+                    desktops: plugin::desktops(vault.clone(), settings),
+                }],
+                plugin::Controller::Managed.launch_options(),
+            )
+            .unwrap();
+        }
+        let (target, start) =
+            plugin::session_worker(vault).expect("install the packaged desktop controller");
+        p.with_client_extension(plugin::MODULE_ID, plugin::DesktopAccounts)
+            .unwrap()
+            .with_client_feature(feature)
+            .unwrap()
+            .with_device_status(plugin::managed_status(), plugin::worker_status())
+            .unwrap()
+            .with_session_worker(
+                plugin::MODULE_ID,
+                feature.exclusive.unwrap().namespace,
+                target,
+                start,
+            )
+            .unwrap()
+    });
+    service.enable_streaming();
+    service
+        .pairing
+        .config
+        .save(
+            &if hdr {
+                serde_json::json!({"virtual_display_mode":"per_client","virtual_display_layout":"extended",
+                    "capture": std::env::var("VIBESHINE_TEST_SEAT_CAPTURE").unwrap_or_default(),
+                    "controller":true, "stream_audio":true, "hevc_mode":3, "av1_mode":1,"dd_hdr_option":"auto"})
+            } else {
+                serde_json::json!({"virtual_display_mode":"disabled",
+                    "controller":false, "stream_audio":true, "encoder":"software"})
+            },
+            false,
+            None,
+        )
+        .unwrap();
+    let (pin, proof, matched) = transcript(&service, &device, PIN);
+    assert!(matched);
+    pair_command(&service.server, "clientpairingsecret", &proof);
+    let call = |path: &str| https(&service.server, &pin, Some(&device), path);
+    assert_eq!(field(&call(CONFIRM), "paired"), "1");
+    super::client_protocol::save(
+        &service,
+        &device,
+        serde_json::json!({"windows_account":"@paired"}),
+    );
+    let status = "/seat-v1/isolated/serverinfo";
+    let info = call(status);
+    assert!(info.contains("session-worker"), "{info}");
+    assert_eq!(field(&info, "currentgame"), "0");
+    let advertised = if hdr {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mask = field(&call(status), "ServerCodecModeSupport")
+                .parse::<u32>()
+                .unwrap();
+            if mask & 0x300 == 0x300 {
+                break mask.to_string();
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "Missing HEVC Main 10 in {mask:#x}"
+            );
+            thread::sleep(Duration::from_millis(250));
+        }
+    } else {
+        "1".to_owned()
+    };
+    let path = |op: &str, key: &str| {
+        let options = if hdr {
+            "&hdrMode=1&virtualDisplay=1&remoteControllersBitmap=1&gcmap=1"
+        } else {
+            ""
+        };
+        format!(
+            "/seat-v1/isolated/{op}?appid=1&mode=1280x720x60{options}&rikey={}&rikeyid=7&localAudioPlayMode=0",
+            key.repeat(16)
+        )
+    };
+    let isolated = call(&path("launch", "81"));
+    assert!(isolated.contains("<gamesession>1"), "{isolated}");
+    let console = call(&path("launch", "82").replace("/isolated/", "/console/"));
+    assert!(console.contains("<gamesession>1"), "{console}");
+    assert_ne!(
+        field(&console, "sessionUrl0"),
+        field(&isolated, "sessionUrl0")
+    );
+    let run = |xml: &str, key: &str| {
+        std::process::Command::new(
+            std::env::var_os("VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE").unwrap(),
+        )
+        .args([
+            field(xml, "sessionUrl0"),
+            "1280x720x60",
+            key,
+            if hdr { "hevc" } else { "vibeshine-monitor" },
+            if hdr { "hdr" } else { "sdr" },
+            &advertised,
+            "2",
+            "NUL",
+        ])
+        .spawn()
+        .unwrap()
+    };
+    let mut left = run(&console, "82");
+    let mut right = run(&isolated, "81");
+    // Retire both reservations and the controller even when a receiver
+    // exits early. A failed assertion must not strand desktop devices.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let isolated_result = right.wait().unwrap();
+        if !isolated_result.success() {
+            let _ = left.wait();
+            panic!("Isolated receiver failed with {isolated_result}");
+        }
+        if hdr {
+            assert!(
+                left.try_wait().unwrap().is_none(),
+                "console ended before isolated resume"
+            );
+        }
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(field(&call(status), "currentgame"), "1");
+        let resumed = call(&(path("resume", "83") + "&pairedSessionApp=1"));
+        assert!(resumed.contains("<resume>1"), "{resumed}");
+        let reconnected = run(&resumed, "83").wait().unwrap();
+        let overlapping = left.try_wait().unwrap().is_none();
+        assert!(left.wait().unwrap().success());
+        assert!(reconnected.success());
+        assert!(!hdr || overlapping, "console ended during isolated resume");
+    }));
+    // The detached broker removes the seat only after the controller's
+    // destructor finishes logoff and releases the physical gamepad lease.
+    // A fixed sleep can end this process while Windows is still signing out.
+    let retired = || {
+        let broker = service.pairing.extensions.broker.as_ref().unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while broker.owns_seat(&device.cert) {
+            if std::time::Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        true
+    };
+    if let Err(reason) = result {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call("/cancel")));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call("/unpair")));
+        let _ = retired();
+        std::panic::resume_unwind(reason);
+    }
+    assert_eq!(field(&call("/cancel"), "cancel"), "1");
+    call("/unpair");
+    assert!(retired(), "desktop broker still owns the seat after unpair");
+}
+
+#[test]
+#[ignore = "run alone on a moving Windows desktop with the recovery Moonlight receiver"]
+fn windows_capture_stall_recovers_while_moonlight_keeps_decoding() {
+    use std::{
+        io::Read,
+        process::{Command, Stdio},
+        sync::atomic::Ordering,
+    };
+    let oracle = std::env::var_os("VIBESHINE_TEST_RECOVERY_ORACLE").unwrap();
+    for preference in ["ddx", "wgc"] {
+        let mut settings = h264_settings();
+        settings["capture"] = preference.into();
+        with_desktop_stream(settings, |tls, audit| {
+            let launch = tls(&format!(
+                "/launch?appid=1&mode=640x480x60&virtualDisplay=0&rikey={}&rikeyid=7",
+                HEXLOWER.encode(&[0x51; 16]),
+            ));
+            assert_eq!(field(&launch, "gamesession"), "1");
+            let mut receiver = Command::new(&oracle)
+                .args([
+                    field(&launch, "sessionUrl0"),
+                    "640x480x60",
+                    "51",
+                    "vibeshine-monitor",
+                    "sdr",
+                    "1",
+                    "2",
+                    "NUL",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut signal = [0; 1];
+            receiver
+                .stdout
+                .take()
+                .unwrap()
+                .read_exact(&mut signal)
+                .unwrap();
+            assert_eq!(signal, [b'R']);
+            crate::capture::STALL_NEXT.store(true, Ordering::SeqCst);
+            let result = receiver.wait().unwrap();
+            assert!(!crate::capture::STALL_NEXT.swap(false, Ordering::SeqCst));
+            assert!(
+                result.success(),
+                "receiver failed with {preference} preferred"
+            );
+            assert_eq!(field(&tls("/cancel"), "cancel"), "1");
+            assert_no_media_rejection(audit, None);
+        });
+    }
 }
