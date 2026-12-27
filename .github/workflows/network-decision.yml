@@ -129,7 +129,7 @@ jobs:
       - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
 
   web-console:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,7 +288,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - uses: vmactions/freebsd-vm@d1e65811565151536c0c894fff74f06351ed26e6 # v1.4.5
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           prepare: >-
             pkg install -y lang/rust devel/pkgconf multimedia/ffmpeg graphics/libdrm
