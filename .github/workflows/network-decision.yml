@@ -149,7 +149,14 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap
           # As in protected-linux.sh, create the private loopback network as runner root.
-          sudo /usr/bin/python3 -I -B sdk/modules/web-console/test-host.py target/debug/vibeshine-module-state target/debug/vibeshine-core --dist web/dist
+          # Namespace root cannot traverse the private runner home. Stage only
+          # the read-only test inputs outside that tree on this disposable VM.
+          stage=$(sudo mktemp -d /tmp/console.XXXXXXXX)
+          sudo install -m 755 target/debug/{vibeshine-module-state,vibeshine-core} "$stage/"
+          sudo install -D -m 644 sdk/modules/web-console/{test-host,pack}.py -t "$stage/web-console"
+          sudo install -m 644 sdk/modules/publish.py "$stage/"
+          sudo cp -R web/dist "$stage/dist"
+          sudo /usr/bin/python3 -I -B "$stage/web-console/test-host.py" "$stage/vibeshine-module-state" "$stage/vibeshine-core" --dist "$stage/dist"
           python3 -B sdk/modules/test-updater.py target/debug/vibeshine-core
           python3 -B sdk/modules/test-feed.py target/debug/vibeshine-core
       - working-directory: web
