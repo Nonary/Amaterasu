@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AppButton, InlineAlert, LoadingSkeleton, UiIcon } from '@/components/ui';
 import { updateModes, usePackageUpdates, type PluginPackage, type UpdateAction } from '@/composables/usePackageUpdates';
@@ -9,6 +9,7 @@ import type { PluginSettings } from '@/services/pluginSettings';
 import PackageSourceGuide from './PackageSourceGuide.vue';
 import PackageUpdateRow from './PackageUpdateRow.vue';
 
+const emit = defineEmits<{ permissionsChanged: [] }>();
 const props = defineProps<{ plugins?: readonly PluginSettings[] }>();
 const { t } = useI18n();
 const system = useSystemStore();
@@ -16,6 +17,13 @@ const { status, pending, disabled, unavailable, warning, saved, selectedMode, sa
 const headline = ref<HTMLElement>();
 const setup = ref(false);
 const packages = computed(() => status.value?.packages ?? []);
+// Successful updates can add unchecked options. A held installation can
+// also add a review without changing the installed version.
+watch(() => packages.value.map((p) => [p.id, p.installed, p.error === 'permissions' ? p.available : null]),
+  (next, previous) => {
+    if ((previous.length || packages.value.some((p) => p.error === 'permissions')) &&
+        JSON.stringify(next) !== JSON.stringify(previous)) emit('permissionsChanged');
+  });
 const managed = computed(() => packages.value.filter((p) => p.managed));
 const offers = computed(() => packages.value.filter((p) => p.available).length);
 const downloaded = computed(() => packages.value.filter((p) => p.downloaded).length);

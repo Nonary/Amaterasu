@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 use vibeshine_module_state::updates::{BUNDLE_ID, Package};
 
+#[path = "permissions.rs"]
+mod permissions;
+
 const API: &str = "/api/plugins/updates";
 const WORKER: &str = "example.observer";
 
@@ -91,6 +94,25 @@ impl Fixture {
                 .success()
         );
         self.root.join("repository").join(id).join(target)
+    }
+
+    fn original(&self, image: &[u8]) {
+        use ed25519_dalek::Signer;
+        let input = vibeshine_module_state::signing_message(WORKER, image).unwrap();
+        let signature = SigningKey::from_bytes(&[27; 32]).sign(&input);
+        fs::write(self.root.join("original.worker"), image).unwrap();
+        fs::write(self.root.join("original.sig"), signature.to_bytes()).unwrap();
+    }
+
+    fn login(&self, client: &mut Client) {
+        client.csrf = client.json("GET", "/api/csrf-token", None)["csrf_token"]
+            .as_str()
+            .unwrap()
+            .into();
+        client.json("POST", "/api/password", Some(json!({
+            "newUsername":"operator","newPassword":"integration-test-password","confirmNewPassword":"integration-test-password"
+        })));
+        client.login();
     }
 
     fn serve(&self, assets: &Path) -> (AdminService, PackageUpdates, Client) {
@@ -537,4 +559,387 @@ fn signed_download_is_bound_to_the_module_key_and_stored_bytes() {
     assert_eq!(package.verified_version().unwrap(), "2.0.0");
     assert!(package.installed_bundle().is_err());
     assert!(package.stage(&release, b"worker".to_vec()).is_err());
+}
+
+#[test]
+fn staged_privileges_need_approval_before_manual_or_automatic_selection() {
+    use vibeshine_module_state::{package_worker, updates::PermissionRequired};
+
+    const PERMISSIONS: &str = "/api/plugins/permissions";
+    let fixture = Fixture::new();
+    let config = crate::capture_plugins::packages(&fixture.root.join("capture.json")).unwrap();
+    let package = config[0].update_package(&fixture.root).unwrap().unwrap();
+    let legacy = b"fixture legacy worker".as_slice();
+    let path = fixture.publish(WORKER, "2.0.0", legacy);
+    let old = package
+        .verify_release(&fs::read(path.join("latest.json")).unwrap())
+        .unwrap();
+    package.stage(&old, legacy.to_vec()).unwrap();
+    package.install(&old).unwrap();
+    let store = fs::read_dir(fixture.root.join("store"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+
+    let (_admin, queue, mut client) = fixture.serve(&fixture.root);
+    fixture.login(&mut client);
+    let db = vibeshine_module_state::Database::open(&fixture.db.0).unwrap();
+    // Record the actual configured deployment, even when the test stub (not
+    // an ELF executable) cannot start. No privileges are inferred from it.
+    assert!(config[0].verify(&fixture.root).unwrap().run(&db).is_err());
+    let image = package_worker(
+        b"fixture declared worker".to_vec(),
+        br#"{"version":2,"drivers":[],"privileges":{"level":"user"}}"#,
+    )
+    .unwrap();
+    fixture.publish(WORKER, "2.1.0", &image);
+    fixture.publish(BUNDLE_ID, "1.10.0", b"independent host bundle");
+    client.json("PUT", API, Some(json!({"mode":"install","revision":0})));
+    queue.tick_at(u64::MAX);
+    let held = settled(&client);
+    assert_eq!(held["packages"][0]["installed"], "1.10.0");
+    let entry = &held["packages"][1];
+    assert_eq!(entry["installed"], "2.0.0");
+    assert_eq!(entry["error"], "permissions");
+    assert_eq!(entry["downloaded"], true);
+    assert_eq!(entry["restartRequired"], false);
+    let staged = package.downloaded().unwrap().unwrap();
+    assert!(
+        package
+            .install(&staged)
+            .unwrap_err()
+            .is::<PermissionRequired>()
+    );
+    let retry = || Some(json!({"action":"install","id":WORKER}));
+    client.json("POST", API, retry());
+    assert_eq!(settled(&client)["packages"][1]["error"], "permissions");
+    assert_eq!(package.verified_version().unwrap(), "2.0.0");
+
+    let catalog = client.json("GET", PERMISSIONS, None);
+    let review = &catalog["reviews"][0];
+    assert_eq!(review["status"], "pending");
+    assert_eq!(review["request"]["level"], "user");
+    let decision = |review: &Value, action: &str| {
+        Some(json!({
+            "owner":review["owner"], "artifact":review["artifact"], "scope":review["scope"],
+            "revision":review["revision"], "action":action, "optional":[]
+        }))
+    };
+    let approval = client.json("PUT", PERMISSIONS, decision(review, "approve"));
+    let revoked = client.json("PUT", PERMISSIONS, decision(&approval, "revoke"));
+    client.json("POST", API, retry());
+    assert_eq!(settled(&client)["packages"][1]["error"], "permissions");
+    assert_eq!(package.verified_version().unwrap(), "2.0.0");
+
+    client.json("PUT", PERMISSIONS, decision(&revoked, "approve"));
+    client.json("POST", API, retry());
+    let selected = settled(&client);
+    assert_eq!(selected["packages"][1]["installed"], "2.1.0");
+    assert!(selected["packages"][1]["error"].is_null());
+    let backup = package
+        .verify_release(&fs::read(store.join("previous.json")).unwrap())
+        .unwrap();
+    assert_eq!(backup, old);
+    assert_eq!(
+        fs::read(store.join(old.filename().trim_end_matches(".bin"))).unwrap(),
+        legacy
+    );
+
+    // A higher semver carrying an undeclared image cannot drop the policy.
+    fixture.publish(WORKER, "2.2.0", b"legacy again");
+    queue.tick_at(u64::MAX);
+    assert_eq!(settled(&client)["packages"][1]["error"], "permissions");
+    let downgrade = package.downloaded().unwrap().unwrap();
+    assert!(
+        package
+            .install(&downgrade)
+            .unwrap_err()
+            .is::<PermissionRequired>()
+    );
+    assert_eq!(package.verified_version().unwrap(), "2.1.0");
+
+    // Even a valid legacy original must not be substituted on a damaged update.
+    fixture.original(legacy);
+    fs::write(
+        store.join(staged.filename().trim_end_matches(".bin")),
+        b"changed",
+    )
+    .unwrap();
+    assert!(config[0].verify(&fixture.root).is_err());
+}
+
+#[test]
+fn signed_updates_carry_only_current_grants_from_original_through_automatic_install() {
+    use vibeshine_module_state::{
+        package_worker,
+        permissions::{self, Action, Decision, Status},
+    };
+    let fixture = Fixture::new();
+    let (_admin, queue, mut client) = fixture.serve(&fixture.root);
+    fixture.login(&mut client);
+    let db = vibeshine_module_state::Database::open(&fixture.db.0).unwrap();
+    let configs = crate::capture_plugins::packages(&fixture.root.join("capture.json")).unwrap();
+    let package = configs[0].update_package(&fixture.root).unwrap().unwrap();
+    let operation = |name: &str| json!({"interface":"vibeshine.worker","major":1,"operation":name});
+    let image = |v, required: &[&str], optional: &[&str]| {
+        let manifest = json!({"version":2,"drivers":[],"privileges":{
+            "level":"user",
+            "required":required.iter().copied().map(operation).collect::<Vec<_>>(),
+            "optional":optional.iter().copied().map(operation).collect::<Vec<_>>()
+        }});
+        package_worker(vec![v], &serde_json::to_vec(&manifest).unwrap()).unwrap()
+    };
+    fixture.original(&image(1, &[], &["settings"]));
+    let current = || {
+        configs[0]
+            .verify(&fixture.root)
+            .unwrap()
+            .review_standalone(&db, false)
+            .unwrap()
+            .unwrap()
+    };
+    let original = current();
+    permissions::decide(
+        &db,
+        Decision {
+            owner: original.owner,
+            artifact: original.artifact,
+            scope: original.scope,
+            revision: original.revision,
+            action: Action::Approve,
+            optional: original.request.optional,
+            confirm_combinations: vec![],
+        },
+    )
+    .unwrap();
+    // A selected option can become mandatory without gaining access. A
+    // previously unseen option stays off, including after a fresh launch.
+    let changed = image(2, &["settings"], &["state"]);
+    let path = fixture.publish(WORKER, "2.0.0", &changed);
+    let release = package
+        .verify_release(&fs::read(path.join("latest.json")).unwrap())
+        .unwrap();
+    package.stage(&release, changed).unwrap();
+    package.review_download(&release, &db).unwrap();
+    assert_eq!(permissions::list(&db).unwrap().len(), 1);
+    package.install_with_policy(&release, &db).unwrap();
+    let renewed = current();
+    assert_eq!(renewed.status, Status::Approved);
+    assert_eq!(renewed.approved, renewed.request.required);
+    assert_eq!(renewed.approved.len(), 1);
+    let reopened = vibeshine_module_state::Database::open(&fixture.db.0).unwrap();
+    assert_eq!(
+        configs[0]
+            .verify(&fixture.root)
+            .unwrap()
+            .review_standalone(&reopened, false)
+            .unwrap()
+            .unwrap()
+            .approved,
+        renewed.approved
+    );
+    // The automatic queue must consult the selected digest on every update.
+    client.json("PUT", API, Some(json!({"mode":"install","revision":0})));
+    let update = |version, bytes: &[u8]| {
+        fixture.publish(WORKER, version, bytes);
+        queue.tick_at(u64::MAX);
+        settled(&client)["packages"][1].clone()
+    };
+    let same = update("2.0.1", &image(3, &["settings"], &["state"]));
+    assert_eq!(same["installed"], "2.0.1");
+    assert!(same["error"].is_null());
+    assert_ne!(current().artifact, renewed.artifact);
+    assert_eq!(current().approved, renewed.approved);
+    let reduced = update("2.0.2", &image(4, &[], &[]));
+    assert_eq!(reduced["installed"], "2.0.2");
+    assert!(current().approved.is_empty());
+    let held = update("2.1.0", &image(5, &["settings"], &[]));
+    assert_eq!(held["error"], "permissions");
+    assert_eq!(held["installed"], "2.0.2");
+    assert_eq!(package.verified_version().unwrap(), "2.0.2");
+    assert_eq!(
+        permissions::list(&db)
+            .unwrap()
+            .iter()
+            .filter(|r| r.status == Status::Pending)
+            .count(),
+        1
+    );
+    let replay = update("2.1.1", &image(2, &["settings"], &["state"]));
+    assert_eq!(replay["error"], "permissions");
+    assert_eq!(replay["installed"], "2.0.2");
+    assert!(current().approved.is_empty());
+}
+
+#[test]
+fn standard_updates_show_optional_reads_and_hold_new_required_files() {
+    use vibeshine_module_state::{Database, package_worker, session_config};
+    let fixture = Fixture::new();
+    let (_admin, queue, mut client) = fixture.serve(&fixture.root);
+    fixture.login(&mut client);
+    let db = Database::open(&fixture.db.0).unwrap();
+    let package: Value =
+        serde_json::from_slice(&fs::read(fixture.root.join("capture.json")).unwrap()).unwrap();
+    let graph = fixture.root.join("reader.json");
+    let profile = fixture.root.join("profile.txt");
+    let report = fixture.root.join("report.txt");
+    fs::write(&profile, b"profile").unwrap();
+    fs::write(&report, b"report").unwrap();
+    fs::write(
+        &graph,
+        json!({
+            "worker_account":{"uid":65534,"gid":65534},
+            "files":[{"name":"profile","path":profile,"access":"read"},
+                     {"name":"report","path":report,"access":"read"}],
+            "providers":[], "consumers":[{"grants":[], "package":package["hooks"][0]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let read = |name: &str| {
+        json!({"interface":"vibeshine.worker","major":1,
+        "operation":format!("file.read.{name}")})
+    };
+    let image = |v, required: Value, optional: Value| {
+        let manifest = json!({"version":3,"drivers":[],"privileges":{
+            "required":required, "optional":optional
+        }});
+        package_worker(vec![v], &serde_json::to_vec(&manifest).unwrap()).unwrap()
+    };
+    fixture.original(&image(1, json!([]), json!([])));
+    let current = || session_config::review(&db, &graph).unwrap().pop().unwrap();
+    let original = current();
+    assert!(original.private_defaults);
+    assert_eq!(original.approved.len(), 2);
+    assert!(original.files.is_empty());
+    // A deployment from an earlier host already binds both files in its
+    // scope, but has no structured paths for future approval prompts.
+    db.initialize_builtin("fixture", |tx, _| {
+        tx.execute(
+            "UPDATE worker_deployments SET available=json_remove(available,'$.files')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(current().revision, original.revision);
+    client.json("PUT", API, Some(json!({"mode":"install","revision":0})));
+    let update = |version, bytes: Vec<u8>| {
+        fixture.publish(WORKER, version, &bytes);
+        queue.tick_at(u64::MAX);
+        settled(&client)["packages"][1].clone()
+    };
+    let optional = update("2.0.0", image(2, json!([]), json!([read("profile")])));
+    assert_eq!(optional["installed"], "2.0.0");
+    let installed = current();
+    assert_eq!(installed.approved, original.approved);
+    assert_eq!(installed.files.len(), 1);
+    assert_eq!(installed.files["profile"], profile);
+    const REVIEWS: &str = "/api/plugins/permissions";
+    let extended = client.json(
+        "PUT",
+        REVIEWS,
+        Some(json!({
+            "owner":installed.owner,"artifact":installed.artifact,"scope":installed.scope,
+            "revision":installed.revision,"action":"extend","optional":[read("profile")]
+        })),
+    );
+    let same = update("2.0.1", image(3, json!([read("profile")]), json!([])));
+    assert_eq!(same["installed"], "2.0.1");
+    let approved = current();
+    assert_eq!(json!(approved.approved), extended["approved"]);
+    let held = update(
+        "2.1.0",
+        image(4, json!([read("profile"), read("report")]), json!([])),
+    );
+    assert_eq!(held["installed"], "2.0.1");
+    assert_eq!(held["error"], "permissions");
+    assert_eq!(current().artifact, approved.artifact);
+    let catalog = client.json("GET", REVIEWS, None);
+    let pending = catalog["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["status"] == "pending")
+        .unwrap();
+    assert_eq!(pending["files"]["report"], json!(report));
+    assert_eq!(pending["previous_grants"], extended["approved"]);
+}
+
+#[test]
+fn damaged_original_does_not_supply_consent_or_prevent_reviewed_recovery() {
+    use vibeshine_module_state::{
+        package_worker,
+        permissions::{self, Action, Decision, Status},
+    };
+    let fixture = Fixture::new();
+    let configs = crate::capture_plugins::packages(&fixture.root.join("capture.json")).unwrap();
+    let package = configs[0].update_package(&fixture.root).unwrap().unwrap();
+    let db = vibeshine_module_state::Database::open(&fixture.db.0).unwrap();
+    let manifest = br#"{"version":2,"drivers":[],"privileges":{"level":"user"}}"#;
+    fixture.original(&package_worker(vec![1], manifest).unwrap());
+    let original = configs[0]
+        .verify(&fixture.root)
+        .unwrap()
+        .review_standalone(&db, false)
+        .unwrap()
+        .unwrap();
+    let approve = |review: permissions::Review| {
+        permissions::decide(
+            &db,
+            Decision {
+                owner: review.owner,
+                artifact: review.artifact,
+                scope: review.scope,
+                revision: review.revision,
+                action: Action::Approve,
+                optional: vec![],
+                confirm_combinations: vec![],
+            },
+        )
+        .unwrap()
+    };
+    approve(original);
+    fs::write(fixture.root.join("original.sig"), b"invalid").unwrap();
+    let replacement = package_worker(vec![2], manifest).unwrap();
+    let path = fixture.publish(WORKER, "2.0.0", &replacement);
+    let release = package
+        .verify_release(&fs::read(path.join("latest.json")).unwrap())
+        .unwrap();
+    package.stage(&release, replacement).unwrap();
+    assert!(package.install_with_policy(&release, &db).is_err());
+    assert_eq!(package.verified_version().unwrap(), "1.9.0");
+    let pending = permissions::list(&db)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.status == Status::Pending)
+        .unwrap();
+    assert!(pending.previous_grants.is_none());
+    approve(pending);
+    package.install_with_policy(&release, &db).unwrap();
+    assert_eq!(package.verified_version().unwrap(), "2.0.0");
+}
+
+#[test]
+fn direct_updates_cannot_remove_a_configured_request_before_first_launch() {
+    let fixture = Fixture::new();
+    let image = vibeshine_module_state::package_worker(
+        b"configured worker".to_vec(),
+        br#"{"version":2,"drivers":[],"privileges":{"level":"admin"}}"#,
+    )
+    .unwrap();
+    fixture.original(&image);
+    let config = crate::capture_plugins::packages(&fixture.root.join("capture.json")).unwrap();
+    let package = config[0].update_package(&fixture.root).unwrap().unwrap();
+    let path = fixture.publish(WORKER, "2.0.0", b"undeclared");
+    let candidate = package
+        .verify_release(&fs::read(path.join("latest.json")).unwrap())
+        .unwrap();
+    package.stage(&candidate, b"undeclared".to_vec()).unwrap();
+    let error = package.install(&candidate).unwrap_err();
+    assert!(error.is::<vibeshine_module_state::updates::PermissionRequired>());
+    assert_eq!(package.verified_version().unwrap(), "1.9.0");
+    assert_eq!(package.downloaded().unwrap(), Some(candidate));
 }

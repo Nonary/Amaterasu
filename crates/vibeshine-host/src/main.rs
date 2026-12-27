@@ -22,10 +22,13 @@ fn configure_clients(pairing: Pairing, _host: &NetworkHost) -> Result<Pairing, E
     let desktop = std::env::var_os("VIBESHINE_DESKTOP_TEXT_GRANTS");
 
     #[cfg(not(target_os = "linux"))]
-    if dialects.is_some() || extensions.is_some() || hooks.is_some() {
+    if dialects.is_some()
+        || extensions.is_some()
+        || (!cfg!(all(windows, target_arch = "x86_64")) && hooks.is_some())
+    {
         return Err("The signed worker launcher requires Linux".into());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     let pairing = match hooks {
         Some(path) => pairing.with_session_workers(Path::new(&path), _host.clone()),
         None => pairing,
@@ -187,7 +190,7 @@ fn main() -> Result<(), Error> {
     }
     let [database, http, https, peers @ ..] = args.as_slice() else {
         return Err(
-            "usage: vibeshine-core serve DATABASE [--init-port PORT] [PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
+            "usage: vibeshine-core serve DATABASE [--trust-root-plugin PIN]... [--init-port PORT] [PEER_IP ...] or vibeshine-core DATABASE HTTP_BIND HTTPS_BIND PEER_IP [PEER_IP ...]".into(),
         );
     };
     if peers.is_empty() {
@@ -499,6 +502,9 @@ fn serve_with_operator(
                 .into(),
         );
     }
+    #[cfg(any(target_os = "linux", windows))]
+    let (root_trust, devices) =
+        vibeshine_module_state::permissions::RootTrust::parse_prefix(devices)?;
     let (init_port, devices) = match devices {
         [flag, port, rest @ ..] if flag == "--init-port" => (Some(port.parse::<u16>()?), rest),
         _ => (None, devices),
@@ -522,6 +528,8 @@ fn serve_with_operator(
     let host = NetworkHost::new(audit.clone(), Arc::new(StderrEmergencyLog));
     let pairing = Pairing::open_with_protected(database, protected.as_ref(), notify)?
         .with_steam_artwork_network(host.clone());
+    #[cfg(any(target_os = "linux", windows))]
+    let pairing = pairing.with_root_trust(root_trust);
     let pairing = Arc::new(configure_clients(pairing, &host)?);
     pairing.apply_log_settings(&logs)?;
     let mut sessions = Vec::new();

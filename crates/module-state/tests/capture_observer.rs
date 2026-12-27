@@ -9,7 +9,9 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
     use vibeshine_module_state::{
         Database, PluginSettings, VerifiedModule,
         interfaces::{SessionInterfaces, recent_capture_observer_diagnostics},
-        package_worker, signing_message,
+        package_worker,
+        permissions::{self, Action, Decision},
+        signing_message,
     };
     use vibeshine_sdk::interfaces::capture_observer::{
         Color, Event, Frame, Observation, Outcome, Source, publish_with_context,
@@ -39,6 +41,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
     ];
     if std::env::args().next().as_deref() == Some("/worker") {
         assert!(!Path::new("/dev/dri").exists());
+        assert!(vibeshine_sdk::state::worker::private().is_err());
         assert!(std::env::var_os("VIBESHINE_STREAMING_CHANNEL").is_none());
         assert!(std::env::var_os(vibeshine_sdk::state::worker::STDIO_SETTINGS_ENV).is_none());
         return Ok(publish_with_context(move |context| {
@@ -298,6 +301,64 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
             .unwrap_err()
             .kind(),
         io::ErrorKind::NotConnected
+    );
+    // Run a separately reviewed v2 observer through the scoped media path.
+    let id = "test.reviewed-observer";
+    let image = package_worker(
+        VerifiedModule::read_artifact(&executable)?,
+        br#"{
+        "version":2, "drivers":[], "privileges":{"level":"user","required":[
+            {"interface":"vibeshine.worker","major":1,"operation":"observe"},
+            {"interface":"vibeshine.worker","major":1,"operation":"settings"}
+        ]}
+    }"#,
+    )?;
+    let signature = signing.sign(&signing_message(id, &image)?);
+    let reviewed = VerifiedModule::verify(
+        id,
+        &fs::read_to_string(&pinned_key)?,
+        image,
+        &signature.to_bytes(),
+    )?;
+    assert!(registry.launch_capture_observer(&reviewed).is_err());
+    let db = settings.database();
+    let pending = permissions::list(db)?
+        .into_iter()
+        .find(|r| r.owner.ends_with(id))
+        .unwrap();
+    let decide = |revision, action| {
+        permissions::decide(
+            db,
+            Decision {
+                owner: pending.owner.clone(),
+                artifact: pending.artifact.clone(),
+                scope: pending.scope.clone(),
+                revision,
+                action,
+                confirm_combinations: vec![],
+                optional: vec![],
+            },
+        )
+    };
+    let approved = decide(pending.revision, Action::Approve)?;
+    let mut live = registry.launch_capture_observer(&reviewed)?;
+    let before = Observation {
+        attempt: 1,
+        source,
+        event: Event::Before,
+    };
+    live.observe(&before, Instant::now() + Duration::from_millis(200))?;
+    assert!(registry.recent_calls().iter().any(|event| event.delegated
+        && event.chain[0].owner == "builtin:media"
+        && event.chain[1].owner == approved.owner
+        && event.effect.operation == "observe"
+        && event.decision == vibeshine_sdk_security::Decision::Granted));
+    decide(approved.revision, Action::Revoke)?;
+    assert_eq!(
+        live.observe(&before, Instant::now() + Duration::from_millis(200))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::PermissionDenied
     );
     drop(registry);
     drop(settings);

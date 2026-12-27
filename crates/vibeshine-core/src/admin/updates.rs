@@ -41,19 +41,22 @@ impl PackageUpdates {
         capture: Option<&Path>,
     ) -> Result<Self, Error> {
         let inventory = Inventory::distribution(bundle, env!("CARGO_PKG_VERSION"));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let inventory = {
             let mut inventory = inventory;
             for path in sessions {
                 inventory.add_session(path);
             }
+            #[cfg(target_os = "linux")]
             if let Some(path) = capture {
                 inventory.add_observers(path);
             }
             inventory
         };
         #[cfg(not(target_os = "linux"))]
-        let _ = (sessions, capture);
+        let _ = capture;
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = sessions;
         let queue = queue::PackageUpdates::with_https(
             pairing.host.records.clone(),
             inventory,
@@ -83,7 +86,9 @@ impl PackageUpdates {
                 })
             },
         )?;
-        Ok(Self(queue))
+        Ok(Self(queue.with_permissions(
+            pairing.plugin_settings().database().clone(),
+        )))
     }
 
     pub(super) fn notices(&self) -> Notices {

@@ -4,13 +4,32 @@ use super::*;
 use serde::{Serialize, de::DeserializeOwned};
 use vibeshine::stream_layers::ServiceLayer;
 #[cfg(target_os = "linux")]
-use vibeshine_module_state::interfaces::{Grant, SessionInterfaces};
+use vibeshine_module_state::interfaces::SessionInterfaces;
 use vibeshine_sdk::interfaces::{ReportedCall, worker::Invocation};
 use vibeshine_sdk::{
     client::{self as sdk, Manifest, Operation, Protocol},
     interfaces::{InterfaceError, MAX_PAYLOAD, Method},
     settings::{Reader, Snapshot, Values},
 };
+use vibeshine_sdk_security::{Mediator, Operation as Grant};
+
+// One host-owned contract for both native and worker protocol callbacks.
+fn protocol_grants() -> [Grant; 12] {
+    [
+        Grant::method(sdk::DESCRIBE.method),
+        Grant::method(sdk::VALIDATE.method),
+        Grant::method(sdk::INTERPRET.method),
+        Grant::method(sdk::EVENT.method),
+        Grant::method(sdk::ACTION.method),
+        Grant::method(sdk::SEGMENT),
+        Grant::method(sdk::DISCOVERY.method),
+        Grant::method(sdk::PAGE.method),
+        Grant::method(sdk::MENU.method),
+        Grant::method(sdk::PLAN.method),
+        Grant::method(sdk::STREAM.method),
+        Grant::method(sdk::ARTWORK.method),
+    ]
+}
 
 pub(super) enum Source {
     Native(Box<ServiceLayer<Invocation, ReportedCall<String>>>),
@@ -20,9 +39,20 @@ pub(super) enum Source {
 
 impl Source {
     pub(super) fn native(logger: &Logger, provider: impl Protocol) -> Result<Self, Error> {
+        let callbacks = Mediator::callbacks(
+            logger.owner().unwrap_or("builtin:client"),
+            protocol_grants(),
+        )?;
         let layer = ServiceLayer::start_with_context(logger, move |context| {
             let mut router = sdk::worker::router(provider)?;
-            Ok(move |request| router.dispatch_reported(request, &context))
+            Ok(move |request: Invocation| {
+                if request.caller != sdk::CALLER
+                    || !callbacks.allows(sdk::INTERFACE, sdk::MAJOR, &request.operation)
+                {
+                    return Err(InterfaceError::Denied);
+                }
+                router.dispatch_reported(request, &context)
+            })
         })?;
         Ok(Self::Native(Box::new(layer)))
     }
@@ -36,6 +66,9 @@ impl Source {
         let deadline = Instant::now() + Duration::from_millis(250);
         let reply = match self {
             Self::Native(layer) => {
+                if operation.interface != sdk::INTERFACE || operation.major != sdk::MAJOR {
+                    return Err(InterfaceError::Denied);
+                }
                 let payload =
                     serde_json::to_string(input).map_err(|_| InterfaceError::InvalidPayload)?;
                 if payload.len() > MAX_PAYLOAD {
@@ -90,6 +123,33 @@ pub(crate) struct Installed {
 }
 
 impl Installed {
+    pub(super) fn permits_service(
+        &self,
+        grants: &[Grant],
+        target: &vibeshine_sdk::interfaces::Requirement,
+        operation: &str,
+    ) -> bool {
+        if !vibeshine_sdk_security::Caller::Configured.permits_service(
+            &self.owner,
+            grants,
+            target,
+            Some(operation),
+        ) {
+            return false;
+        }
+        match &self.source {
+            Source::Native(_) => true,
+            #[cfg(target_os = "linux")]
+            Source::Worker(graph) => graph.permits_callback_service(
+                sdk::CALLER,
+                sdk::ACTION.method,
+                &self.owner,
+                target,
+                operation,
+            ),
+        }
+    }
+
     pub(crate) fn owns_actions(&self) -> bool {
         self.role == Role::Default
     }
@@ -334,8 +394,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_extension_interfaces(graph)
     }
 
@@ -350,8 +409,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_interfaces(graph)
     }
 
@@ -372,8 +430,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_client_dialect_interfaces(graph)
     }
 
@@ -388,8 +445,7 @@ impl Pairing {
         path: &std::path::Path,
         host: vibeshine::NetworkHost,
     ) -> Result<Self, Error> {
-        let graph =
-            vibeshine_module_state::session_config::load(path, self.plugin_settings.clone(), host)?;
+        let graph = self.load_worker_graph(path, host)?;
         self.with_session_menu_interfaces(graph)
     }
 
@@ -408,20 +464,7 @@ impl Pairing {
         // Check the complete typed contract before the first manifest call.
         // Optional behavior has SDK defaults. Missing wire methods are an
         // incompatible provider, never an implicit downgrade.
-        let grants = [
-            Grant::method(sdk::DESCRIBE.method),
-            Grant::method(sdk::VALIDATE.method),
-            Grant::method(sdk::INTERPRET.method),
-            Grant::method(sdk::EVENT.method),
-            Grant::method(sdk::ACTION.method),
-            Grant::method(sdk::SEGMENT),
-            Grant::method(sdk::DISCOVERY.method),
-            Grant::method(sdk::PAGE.method),
-            Grant::method(sdk::MENU.method),
-            Grant::method(sdk::PLAN.method),
-            Grant::method(sdk::STREAM.method),
-            Grant::method(sdk::ARTWORK.method),
-        ];
+        let grants = protocol_grants();
         {
             use vibeshine_sdk::interfaces::Services;
             let caller = graph.builtin("moonlight", &grants)?;

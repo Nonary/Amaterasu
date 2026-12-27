@@ -9,15 +9,18 @@ streaming-host-plugins = { path = "../../sdk/host-plugins", features = ["amatera
 serde_json = "1"
 
 [dev-dependencies]
+vibeshine-sdk-security = { path = "../../sdk/host/security" }
+vibeshine = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+vibeshine-sdk-sandbox = { path = "../../sdk/host/sandbox", features = ["test-support"] }
 vibeshine-sdk = { workspace = true, features = ["worker", "lifecycle-tests"] }
 getrandom = { version = "0.3", features = ["std"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled", "fallible_uint"] }
 sha2 = "0.10"
 data-encoding = "2"
 ed25519-dalek = { version = "2", features = ["pem"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-vibeshine = { path = "../.." }
 rustix = { version = "1.1", features = ["event", "fs", "process", "net"] }
 
 [lints]
@@ -65,3 +68,19 @@ harness = false
 [[test]]
 name = "lifecycle_workers"
 harness = false
+
+[[test]]
+name = "permissions"
+harness = false
+
+[[test]]
+name = "worker_isolation"
+harness = false
+
+[[test]]
+name = "admin_display"
+harness = false
+
+[[example]]
+name = "qualification_worker"
+path = "tests/fixtures/qualification_worker.rs"

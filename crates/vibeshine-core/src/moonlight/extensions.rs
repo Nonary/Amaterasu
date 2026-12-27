@@ -17,9 +17,9 @@ use vibeshine_sdk::{
 };
 
 mod events;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod graph;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub use sdk::SessionPlugins;
 pub(super) use sdk::Watch;
 
@@ -65,7 +65,7 @@ impl Extensions {
         let mut scoped = self.clone();
         // CURRENT has one active and one retained slot for the primary
         // game. Other connections still run their plans and event hooks.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if !_primary {
             scoped.registry.disable_monitor();
         }

@@ -72,7 +72,7 @@ enum ResultValue {
 
 pub(super) struct Resource {
     descriptor: Descriptor,
-    grants: BTreeMap<String, BTreeSet<String>>,
+    grants: BTreeMap<String, Vec<vibeshine_sdk_security::Operation>>,
     layer: ServiceLayer<Call, ResultValue>,
 }
 
@@ -86,6 +86,15 @@ impl Pairing {
     ) -> Result<Self, Error> {
         let descriptor = service.descriptor();
         descriptor.validate()?;
+        if descriptor.id == vibeshine_sdk_security::WORKER_INTERFACE
+            || descriptor.id == vibeshine_sdk::interfaces::display::ID
+            || descriptor
+                .operations
+                .iter()
+                .any(|op| op.starts_with(vibeshine_sdk::settings::peer::PREFIX))
+        {
+            return Err("Host-managed operations cannot be client services".into());
+        }
         if self
             .protocol
             .services
@@ -105,7 +114,17 @@ impl Pairing {
             {
                 return Err("Invalid, unbound or duplicate client service grant".into());
             }
-            grants.insert(owner, operations.into_iter().collect());
+            grants.insert(
+                owner,
+                operations
+                    .into_iter()
+                    .map(|operation| vibeshine_sdk_security::Operation {
+                        interface: descriptor.id.clone(),
+                        major: descriptor.major,
+                        operation,
+                    })
+                    .collect(),
+            );
         }
         if grants.is_empty() {
             return Err("An installed client service needs an explicit grant".into());
@@ -197,7 +216,7 @@ impl Adapter {
                 && s.descriptor.minor >= interface.min_minor
                 && s.grants
                     .get(&p.owner)
-                    .is_some_and(|ops| ops.contains(operation))
+                    .is_some_and(|ops| p.permits_service(ops, interface, operation))
         })
     }
 
@@ -662,6 +681,12 @@ impl Pairing {
             }
             let revalidate = || {
                 hooks.revalidate().map_err(guard)?;
+                if service.is_some() && self.protocol.resource(p, route).is_none() {
+                    return Err(ActionError::forbidden(
+                        403,
+                        "The service grant is no longer available",
+                    ));
+                }
                 if self.check_action(p, route, &request, settings.revision)? != record {
                     return Err(ActionError::forbidden(
                         403,
@@ -828,18 +853,19 @@ impl Pairing {
             if matches!(route.target, Target::LiveStreams) && live()? != input.streams {
                 return Err(ActionError::SnapshotChanged);
             }
-            // A frame observer never has authority to invoke a service,
-            // publish a control message or change a stream.
-            if frame.is_some()
-                && !matches!(
-                    action,
-                    Action::Idle | Action::Denied | Action::Invalid | Action::Unavailable
-                )
-            {
+            if !vibeshine_sdk_security::client::permits_action(
+                &route.target,
+                &action,
+                frame.is_some(),
+            ) {
                 report_violation(
                     &p.logger,
                     "client.action",
-                    "An observer returned an effect",
+                    if frame.is_some() {
+                        "An observer returned an effect"
+                    } else {
+                        "The callback requested an effect outside its configured route"
+                    },
                     "The host ignores this response and continues the stream",
                 );
                 return Err(ActionError::Unavailable);

@@ -60,6 +60,8 @@ test('plugin forms isolate declarations, validate edits, and resolve a stale sav
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -206,6 +208,8 @@ test('the built-in Virtual Screen checks the saved capture source', async ({ pag
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -292,6 +296,8 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
         return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
       case '/api/csrf-token':
         return route.fulfill({ json: { csrf_token: 'authorized-operator' } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return updates(route);
       case '/api/metadata':
@@ -545,6 +551,8 @@ test('Windows controller choices match VHF and retain unsupported saved settings
         return route.fulfill({ json: [] });
       case '/api/config':
         return route.fulfill({ json: { revision: 1, controller: true, gamepad: model } });
+      case '/api/plugins/permissions':
+        return route.fulfill({ json: { reviews: [] } });
       case '/api/plugins/updates':
         return route.fulfill({ json: { packages: [], revision: 0, mode: 'off' } });
       case '/api/plugins/settings':
@@ -586,6 +594,391 @@ test('Windows controller choices match VHF and retain unsupported saved settings
   await drivers.getByText('Driver setup instructions').click();
   await expect(drivers.getByText('Check the installed display driver.')).toBeVisible();
   await expect(drivers.locator('pre')).toHaveCount(0);
+});
+
+test('permission reviews pin identity, limit approvals and recover from stale decisions', async ({ page }) => {
+  const required = { interface: 'example.display', major: 1, operation: 'create' };
+  const optional = { ...required, operation: 'inspect' };
+  const blocked = { ...required, major: 2, operation: 'inspect' };
+  const publisher = 'a'.repeat(64);
+  const review = {
+    owner: `publisher:${publisher}:example.worker`, artifact: 'c'.repeat(64),
+    platform: 'linux-x86_64', scope: 'Seat 2 <img src="/plugin-content">', revision: 1, status: 'pending',
+    request: { level: 'user', required: [required], optional: [optional, blocked] },
+    available: [required, optional], approved: [] as typeof required[],
+  };
+  const other = {
+    ...review, owner: `publisher:${'b'.repeat(64)}:example.worker`, request: { ...review.request, level: 'admin' },
+  };
+  const root = {
+    ...review, owner: `publisher:${publisher}:example.system`, status: 'unsupported',
+    request: { level: 'root', optional: [], required: [] },
+  };
+  const unavailable = { ...review, owner: `publisher:${publisher}:example.unavailable`, available: [optional] };
+  const writes: unknown[] = [];
+  const errors: Error[] = [];
+  let active = 0;
+  page.on('pageerror', (error) => errors.push(error));
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    switch (new URL(request.url()).pathname) {
+      case '/api/auth/status':
+        return route.fulfill({ json: { authenticated: true, credentials_configured: true, login_required: false } });
+      case '/api/csrf-token':
+        return route.fulfill({ json: { csrf_token: 'operator' } });
+      case '/api/plugins/updates':
+        return route.fulfill({ json: { packages: [], mode: 'off' } });
+      case '/api/plugins/settings':
+        return route.fulfill({ json: { plugins: [] } });
+      case '/api/drivers':
+        return route.fulfill({ json: { drivers: [] } });
+      case '/api/plugins/permissions': {
+        if (request.method() === 'GET') return route.fulfill({ json: { reviews: [
+          { ...review, isolation: { backend: 'bubblewrap', active } },
+          other, root, unavailable,
+        ] } });
+        const body = request.postDataJSON();
+        writes.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
+        if (body.revision !== review.revision) return route.fulfill({ status: 409, json: { error: 'changed' } });
+        review.revision++;
+        review.status = body.action === 'approve' ? 'approved' : body.action === 'deny' ? 'denied' : 'revoked';
+        review.approved = body.action === 'approve' ? [required, ...body.optional] : [];
+        return route.fulfill({ json: review });
+      }
+      default:
+        return route.fulfill({ json: {} });
+    }
+  });
+  await page.goto(origin + '/plugins');
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ has: page.getByText('Standard', { exact: true }) }).first();
+  await expect(row.getByText(review.scope)).toBeVisible();
+  await expect(row.getByText('Linux Bubblewrap')).toBeVisible();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
+  await expect(row.getByText(publisher)).toBeVisible();
+  await expect(row.getByText(review.artifact, { exact: true })).toBeVisible();
+  await expect(page.locator('img[src="/plugin-content"]')).toHaveCount(0);
+  const admin = panel.locator('details').filter({ hasText: 'Standard · Host permissions' });
+  await expect(admin.getByText(/require local approval/)).toBeVisible();
+  await expect(admin.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  const system = panel.locator('details').filter({ hasText: 'example.system' });
+  await system.locator('summary').click();
+  await expect(system.getByText(/full machine trust/)).toBeVisible();
+  await expect(system.getByRole('button')).toHaveCount(0);
+  await expect(panel.locator('details').filter({ hasText: 'example.unavailable' })
+    .getByRole('button', { name: 'Approve' })).toBeDisabled();
+  await expect(row.getByRole('checkbox')).toHaveCount(1);
+  const extra = row.getByRole('checkbox', { name: 'example.display v1 · inspect' });
+  await expect(extra).not.toBeChecked();
+  await extra.check();
+  await panel.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'permissions-desktop');
+  await page.setViewportSize({ width: 360, height: 844 });
+  await panel.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'permissions-mobile');
+  const approve = row.getByRole('button', { name: 'Approve' });
+  await approve.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(review.artifact)).toBeVisible();
+  await expect(dialog.getByText(publisher)).toBeVisible();
+  await packageLayout(page, 'permissions-confirm');
+  await expect(dialog.getByText('example.display v1 · inspect')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toEqual([]);
+  await approve.click();
+  await dialog.getByRole('button', { name: 'Approve' }).click();
+  await expect(row.getByText('Approved', { exact: true })).toBeVisible();
+  const identity = { owner: review.owner, scope: review.scope, artifact: review.artifact };
+  expect(writes).toEqual([{ method: 'PUT', token: 'operator', body: { ...identity, revision: 1, action: 'approve', optional: [optional] } }]);
+  await expect(row.getByText('Optional · Granted')).toBeVisible();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
+  active = 2;
+  await panel.getByRole('button', { name: 'Refresh permissions' }).click();
+  await expect(row.getByText('2 active workers in this host process')).toBeVisible();
+  const revoke = row.getByRole('button', { name: 'Revoke access' });
+  await revoke.click();
+  review.revision++;
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(panel.getByText(/Permissions changed/)).toBeVisible();
+  await expect(row.getByText('2 active workers in this host process')).toHaveCount(0);
+  await expect(revoke).toBeDisabled();
+  expect(writes).toHaveLength(2);
+  await panel.getByRole('button', { name: 'Refresh permissions' }).click();
+  await expect(panel.getByText(/Permissions changed/)).toHaveCount(0);
+  await revoke.click();
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  await expect(row.getByText(/may still be stopping/)).toBeVisible();
+  await expect(row.getByText('2 active workers in this host process')).toBeVisible();
+  expect(writes.at(-1)).toMatchObject({ body: { ...identity, revision: 3, action: 'revoke', optional: [] } });
+  await admin.getByRole('button', { name: 'Deny' }).click();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toHaveLength(3);
+  expect(errors).toEqual([]);
+});
+
+test('permission combinations require fresh consent for the selected grants and preserve revocation', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const op = (operation: string) => ({ interface: 'vibeshine.worker', major: 1, operation });
+  const video = op('network.udp.video');
+  const telemetry = op('network.tcp.telemetry');
+  const profile = op('file.read.profile');
+  const other = op('file.read.other');
+  const encoder = op('encoder');
+  const write = op('file.write.profile');
+  const identity = {
+    owner: `publisher:${'a'.repeat(64)}:example.stream`, artifact: 'b'.repeat(64), scope: 'Seat 1 · game 42',
+  };
+  const optional = [telemetry, other, profile, encoder, write];
+  const review = {
+    ...identity, platform: 'linux-x86_64', revision: 1, status: 'pending',
+    request: { level: 'user', required: [video], optional },
+    available: [video, ...optional], approved: [] as typeof video[], confirmed_combinations: [] as string[],
+    combinations: [
+      { id: 'network-file-read', action: 'confirm', left: [telemetry, video], right: [other, profile] },
+      { id: 'network-encoder', action: 'confirm', left: [telemetry, video], right: [encoder] },
+      { id: 'no-export', action: 'deny', left: [video], right: [write] },
+    ],
+  };
+  const writes: unknown[] = [];
+  await page.route('**/api/plugins/permissions', (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { reviews: [review] } });
+    const body = request.postDataJSON();
+    writes.push(body);
+    review.revision++;
+    review.status = body.action === 'approve' ? 'approved' : 'revoked';
+    review.approved = body.action === 'approve' ? [video, ...body.optional] : [];
+    review.confirmed_combinations = body.confirm_combinations ?? [];
+    return route.fulfill({ json: review });
+  });
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
+  const approve = panel.getByRole('button', { name: 'Approve' });
+  const option = (name: string) => panel.getByRole('checkbox', {
+    name: name === 'file.read.profile' ? 'Read profile' : name === 'file.write.profile' ? 'Write profile' : 'vibeshine.worker v1 · ' + name,
+    exact: true,
+  });
+  const files = panel.getByRole('checkbox', { name: 'Allow combination network-file-read' });
+  const frames = panel.getByRole('checkbox', { name: 'Allow combination network-encoder' });
+  await expect(approve).toBeEnabled();
+  await option(write.operation).check();
+  await expect(panel.getByText('Combination blocked by host policy')).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await option(write.operation).uncheck();
+  await option(profile.operation).check();
+  await expect(approve).toBeDisabled();
+  await expect(panel.getByText(/could send data from the selected files/)).toBeVisible();
+  await expect(panel.getByText('vibeshine.worker v1 · network.udp.video + Read profile')).toBeVisible();
+  await files.check();
+  await expect(approve).toBeEnabled();
+  await option(encoder.operation).check();
+  await expect(files).not.toBeChecked();
+  await frames.check();
+  await expect(approve).toBeDisabled();
+  await files.check();
+  await expect(approve).toBeEnabled();
+  review.revision++;
+  await refresh.click();
+  await expect(option(profile.operation)).not.toBeChecked();
+  await option(profile.operation).check();
+  await option(encoder.operation).check();
+  await expect(files).not.toBeChecked();
+  await expect(frames).not.toBeChecked();
+  await page.setViewportSize({ width: 360, height: 844 });
+  await files.check();
+  await frames.check();
+  await packageLayout(page, 'permission-combinations-mobile');
+  await approve.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('network-file-read', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('network-encoder', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Approve' }).click();
+  await expect(panel.getByText('Approved', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Confirmed together')).toHaveCount(2);
+  expect(writes).toEqual([{ ...identity, revision: 2, action: 'approve', optional: [profile, encoder],
+    confirm_combinations: ['network-file-read', 'network-encoder'] }]);
+
+  // Unknown policy data must still let the operator withdraw an existing grant.
+  review.combinations[0].action = 'unknown';
+  await refresh.click();
+  await panel.getByRole('button', { name: 'Revoke access' }).click();
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(panel.getByText('Revoked', { exact: true })).toBeVisible();
+  expect(writes.at(-1)).toEqual({ ...identity, revision: 3, action: 'revoke', optional: [] });
+  await expect(approve).toBeDisabled();
+});
+
+test('isolation follows the host process snapshot independently of approval on desktop and mobile', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const review = {
+    owner: `publisher:${'a'.repeat(64)}:example.session`, artifact: 'b'.repeat(64),
+    platform: 'windows-x86_64', scope: 'Session provider', revision: 2, status: 'approved',
+    request: { level: 'user', required: [], optional: [] }, available: [], approved: [],
+  };
+  let active = 1;
+  await page.route('**/api/plugins/permissions', (route) => route.fulfill({ json: { reviews: [
+    { ...review, isolation: { backend: 'appcontainer', active } },
+    { ...review, owner: `publisher:${'c'.repeat(64)}:example.unknown`, isolation: { backend: 'unknown', active: 8 } },
+  ] } }));
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ hasText: 'example.session' });
+  await row.locator('summary').click();
+  await expect(row.getByText('Windows AppContainer + Job Object')).toBeVisible();
+  await expect(row.getByText('1 active worker in this host process')).toBeVisible();
+  await expect(panel.getByText(/8 active workers/)).toHaveCount(0);
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'isolation-windows-desktop');
+  await page.setViewportSize({ width: 360, height: 844 });
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'isolation-windows-mobile');
+  const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
+  active = -1;
+  await refresh.click();
+  await expect(row.getByText('Windows AppContainer + Job Object')).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Revoke access' })).toBeEnabled();
+  active = 0;
+  await refresh.click();
+  await expect(row.getByText('No active workers confirmed in this host process')).toBeVisible();
+  await expect(row.getByText('Approved', { exact: true })).toBeVisible();
+});
+
+test('Root needs local approval and a startup pin, but the console can deny and revoke it', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const optional = { interface: 'vibeshine.worker', major: 1, operation: 'settings' };
+  const identity = {
+    owner: `publisher:${'a'.repeat(64)}:example.native`, artifact: 'b'.repeat(64), scope: 'Native provider · full trust',
+  };
+  const review = {
+    ...identity, platform: 'linux-x86_64', revision: 1, status: 'pending',
+    request: { level: 'root', required: [], optional: [optional] },
+    available: [optional], approved: [] as typeof optional[],
+    isolation: { backend: 'native', active: 0 },
+  };
+  const writes: unknown[] = [];
+  await page.route('**/api/plugins/permissions', (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return route.fulfill({ json: { reviews: [review] } });
+    const body = request.postDataJSON();
+    writes.push({ method: request.method(), token: request.headers()['x-csrf-token'], body });
+    if (body.action !== 'deny' && body.action !== 'revoke') return route.fulfill({ status: 403 });
+    review.status = body.action === 'deny' ? 'denied' : 'revoked';
+    review.revision++;
+    review.approved = [];
+    review.isolation.active = 0;
+    return route.fulfill({ json: review });
+  });
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const row = panel.locator('details').filter({ hasText: 'example.native' });
+  const dialog = page.getByRole('dialog');
+  const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
+  await expect(row.getByText(/full machine trust/)).toBeVisible();
+  await expect(row.getByText(/only control what it can request through Amaterasu/)).toBeVisible();
+  await expect(row.getByText('Native process without a sandbox')).toBeVisible();
+  await expect(row.getByText(/approve-root.*--trust-root-plugin/)).toBeVisible();
+  await expect(row.getByRole('checkbox')).toHaveCount(0);
+  await expect(row.getByRole('button')).toHaveCount(1);
+  await row.scrollIntoViewIfNeeded();
+  await packageLayout(page, 'root-approval-desktop');
+  await row.getByRole('button', { name: 'Deny' }).click();
+  await dialog.getByRole('button', { name: 'Deny' }).click();
+  await expect(row.getByText('Denied', { exact: true })).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+
+  // A local administrator approved this exact artifact and scope on the host.
+  review.status = 'approved';
+  review.approved = [optional];
+  review.revision++;
+  review.isolation.active = 1;
+  await refresh.click();
+  await expect(row.getByText('1 active worker in this host process')).toBeVisible();
+  await expect(row.getByText(/--trust-root-plugin/)).toBeVisible();
+  await expect(row.getByText('Optional · Granted')).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(1);
+  await page.setViewportSize({ width: 360, height: 844 });
+  await row.evaluate((element) => element.scrollIntoView());
+  await packageLayout(page, 'root-active-mobile');
+
+  // Incompatible process metadata must neither imply isolation nor block revocation.
+  review.isolation.backend = 'appcontainer';
+  await refresh.click();
+  await expect(row.getByText(/AppContainer|active worker|Native process/)).toHaveCount(0);
+  await row.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(dialog.getByText(/cannot undo system changes/)).toBeVisible();
+  await expect(dialog.getByText(review.artifact, { exact: true })).toBeVisible();
+  await packageLayout(page, 'root-revoke-mobile');
+  await dialog.getByRole('button', { name: 'Revoke access' }).click();
+  await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
+  await expect(row.getByText(/Check the system for changes/)).toBeVisible();
+  await expect(row.getByRole('button')).toHaveCount(0);
+  expect(writes).toEqual([
+    { method: 'PUT', token: 'authorized-operator', body: { ...identity, revision: 1, action: 'deny', optional: [] } },
+    { method: 'PUT', token: 'authorized-operator', body: { ...identity, revision: 3, action: 'revoke', optional: [] } },
+  ]);
+});
+
+test('a successful update shows additional read permissions without granting them', async ({ page }) => {
+  let installed = false;
+  const packages = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') installed = true;
+    const version = installed
+      ? { installed: '4.0.0', restartRequired: true }
+      : { available: '4.0.0', downloaded: true };
+    return route.fulfill({ json: { ...checked, packages: [{ ...bundle, id: 'example.reader', ...version }] } });
+  });
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const install = packages.getByRole('button', { name: 'Install example.reader' });
+  await expect(install).toBeEnabled();
+  const [settings, state, first, extra] = ['settings', 'state', 'file.read.profile', 'file.read.report']
+    .map(operation => ({ interface: 'vibeshine.worker', major: 1, operation }));
+  await page.route('**/api/plugins/permissions', (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { reviews: installed ? [{
+      owner: `publisher:${'a'.repeat(64)}:example.reader`, artifact: 'c'.repeat(64),
+      platform: 'linux-x86_64', scope: 'Interface consumer', revision: 3, status: 'approved',
+      private_defaults: true, files: { profile: '/data/profile', report: '/data/report' },
+      request: { level: 'user', required: [settings, state, first], optional: [extra] },
+      available: [settings, state, first, extra], approved: [settings, state, first],
+    }] : [] } });
+  });
+  await install.click();
+  await expect(panel.locator('summary')).toContainText('Requests more files to read');
+  await panel.locator('summary').click();
+  await expect(panel.getByText('Read /data/profile (profile)')).toBeVisible();
+  await expect(panel.getByRole('checkbox', { name: 'Read /data/report (report)' })).not.toBeChecked();
+  await expect(panel.getByRole('button', { name: 'Allow selected access' })).toHaveCount(0);
+});
+
+test('an installation held for permissions surfaces the new review on the same page', async ({ page }) => {
+  let held = false;
+  const packages = await openPackages(page, (route) => {
+    if (route.request().method() === 'POST') held = true;
+    return route.fulfill({ json: { ...checked, packages: [{
+      ...bundle, id: 'example.capture', available: '4.0.0', downloaded: true, error: held ? 'permissions' : null,
+    }] } });
+  });
+  const permissions = page.getByRole('region', { name: 'Permissions' });
+  const install = packages.getByRole('button', { name: 'Install example.capture' });
+  await expect(install).toBeEnabled();
+  await expect(permissions).toHaveCount(0);
+  await page.route('**/api/plugins/permissions', (route) => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json: { reviews: held ? [{
+      owner: `publisher:${'a'.repeat(64)}:example.capture`, artifact: 'b'.repeat(64),
+      platform: 'linux-x86_64', scope: 'Capture observer', revision: 1, status: 'unsupported',
+      request: { level: 'user', required: [], optional: [] }, available: [], approved: [],
+    }] : [] } });
+  });
+  await install.click();
+  await expect(packages.getByText(/Review the worker in Permissions/)).toBeVisible();
+  await expect(permissions.getByText('example.capture')).toBeVisible();
+  await permissions.locator('summary').click();
+  await expect(permissions.getByText(/must declare the worker operation/)).toBeVisible();
+  await expect(permissions.getByRole('button', { name: 'Approve' })).toHaveCount(0);
 });
 
 test('macOS controller choices save USB/IP profiles and preserve legacy values', async ({ page }) => {

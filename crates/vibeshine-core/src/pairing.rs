@@ -34,6 +34,8 @@ pub struct ApprovalRequest {
 
 /// Shared by both listeners and the host's local operator interface.
 pub struct Pairing {
+    #[cfg(any(target_os = "linux", windows))]
+    root_trust: vibeshine_module_state::permissions::RootTrust,
     pub(crate) host: Identity,
     pub(crate) protocol: crate::client::Adapter,
     pub(crate) library_source: Box<dyn vibeshine_sdk::library::LibraryProvider>,
@@ -148,6 +150,31 @@ fn fixed<const N: usize>(hex: &str) -> Result<[u8; N], Failure> {
     all(windows, target_arch = "x86_64")
 ))]
 impl Pairing {
+    /// Opt in to exact locally approved native deployments before installing
+    /// worker graphs. Only pass pins from the trusted host's startup options.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn with_root_trust(
+        mut self,
+        trust: vibeshine_module_state::permissions::RootTrust,
+    ) -> Self {
+        self.root_trust = trust;
+        self
+    }
+
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
+    pub(crate) fn load_worker_graph(
+        &self,
+        path: &Path,
+        host: vibeshine::NetworkHost,
+    ) -> Result<vibeshine_module_state::interfaces::SessionInterfaces, Error> {
+        vibeshine_module_state::session_config::load_with_trust(
+            path,
+            self.plugin_settings.clone(),
+            host,
+            &self.root_trust,
+        )
+    }
+
     pub(crate) fn register_capture_plugins(
         manager: &crate::PluginManager,
         configure: impl FnOnce(
@@ -221,6 +248,8 @@ impl Pairing {
         let host = Identity::open(&db, protected)?;
         let plugin_settings = vibeshine_module_state::Manager::new(db);
         Ok(Self {
+            #[cfg(any(target_os = "linux", windows))]
+            root_trust: Default::default(),
             #[cfg(target_os = "linux")]
             virtual_screen: crate::capture::VirtualScreenModule::register(&plugin_settings)?,
             #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]

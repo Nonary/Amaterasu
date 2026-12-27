@@ -80,7 +80,13 @@ On Linux, add `updates` to the existing [worker package](module-state.md#sign-an
 
 The console discovers providers and layers in `VIBESHINE_CLIENT_PROTOCOL`, `VIBESHINE_CLIENT_EXTENSIONS`, and `VIBESHINE_SESSION_HOOKS`, plus observers in `VIBESHINE_CAPTURE_HOOKS`. Restart the host after editing those files. Identical registrations share one update. Conflicting deployments of the same ID need distinct IDs to be managed independently. A package without an update source remains available to the original loader. A worker without a settings form can still receive updates.
 
-The worker's existing pinned key verifies both the release and the ordinary worker signature. Loading retains sandboxing, interface checks, configured driver requirements, grants and private state. An unreadable or invalid selected release falls back to verifying the original configured package. Remove the optional `updates` object to explicitly select the original again.
+The worker's existing pinned key verifies both the release and the worker signature. Loading retains sandboxing, interface checks, configured driver requirements, grants and private state.
+
+The first [v2 or v3 permission review or launch](module-state.md#approve-a-signed-worker) records the deployment. Automatic and manual installs check every registered scope against the selected signed release, or the verified configured original on first update. Downloading alone cannot issue a grant. At install the host rechecks the signatures, bytes and permissions. A compatible update keeps the approved subset and leaves new optional operations off. **Plugins → Permissions** shows file read requests even for successfully installed updates. A v3 update of a v2 plugin that lacked state or settings requires approval for the missing private access. [Permission changes on update](module-state.md#what-happens-on-update)
+
+Additional required access leaves the release staged and the current version selected. Review the new access under **Plugins → Permissions** and retry installation, or wait for the next automatic install. A missing deployment, unsupported role or revoked grant also holds installation. Each launch checks the selected package and its exact deployment again.
+
+The updater saves the previous signed pointer and keeps its image for a reviewed install. `previous.json` is `null` if the configured original was previously selected. An invalid release can only fall back to an independently verified and authorized original. Removing the `updates` entry cannot restore access to a legacy worker after v2 or v3 approval. Preserve a compatible approved version and its grants for rollback.
 
 ## Publish a release
 
