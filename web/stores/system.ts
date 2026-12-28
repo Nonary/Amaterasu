@@ -61,6 +61,7 @@ function readThemePreference(): ThemePreference {
 export const useSystemStore = defineStore('system', () => {
   const booting = ref(true);
   const auth = ref<AuthStatus>({ ...defaultAuth });
+  const updatePreferencesRevision = ref(0);
   const metadata = ref<HostMetadata | null>(null);
   // The Plugins page polls the queue more often than the general host status.
   const pluginNotices = ref<PluginNotices>();
@@ -214,6 +215,7 @@ export const useSystemStore = defineStore('system', () => {
     login,
     logout,
     metadata,
+    updatePreferencesRevision,
     mobileNavOpen,
     navCollapsed,
     needsLogin,

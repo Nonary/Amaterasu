@@ -130,10 +130,10 @@ export function completeRelease(
     return false;
   const packageAvailable =
     platform === 'windows'
-      ? asset(release, 'VibeshineSetup.exe') ||
+      ? architecture === 'x86_64' && (asset(release, 'AmaterasuSetup.exe') ||
         (!isDailyTag(release.tag_name) &&
-          (asset(release, `VibeshineSetup-v${release.tag_name.replace(/^v/, '')}.exe`) ||
-            asset(release, `VibeshineSetup-${release.tag_name.replace(/^v/, '')}.exe`)))
+          (asset(release, `AmaterasuSetup-v${release.tag_name.replace(/^v/, '')}.exe`) ||
+            asset(release, `AmaterasuSetup-${release.tag_name.replace(/^v/, '')}.exe`))))
       : platform === 'linux' &&
         Array.isArray(release.assets) &&
         release.assets.some(
@@ -185,7 +185,8 @@ export function selectAvailableUpdate(
   for (const release of releases) {
     if (
       !completeRelease(release, platform, architecture) ||
-      (release.prerelease && !prereleasesEnabled(notifyPrereleases))
+      (!prereleasesEnabled(notifyPrereleases) &&
+        (release.prerelease || parseChangelogVersion(release.tag_name!).preRelease.length > 0))
     )
       continue;
     let identity = release.tag_name!;
@@ -220,7 +221,7 @@ export async function fetchUpdateReleases(signal: AbortSignal): Promise<UpdateRe
   let complete = false;
   for (let page = 1; page <= 10; page++) {
     const response = await fetch(
-      `https://api.github.com/repos/Nonary/vibeshine/releases?per_page=100&page=${page}`,
+      `https://api.github.com/repos/Nonary/Amaterasu/releases?per_page=100&page=${page}`,
       { headers: { Accept: 'application/vnd.github+json' }, credentials: 'omit', signal },
     );
     if (!response.ok) throw new Error('releases-unavailable');
@@ -237,7 +238,7 @@ export async function fetchUpdateReleases(signal: AbortSignal): Promise<UpdateRe
   return releases;
 }
 
-const dismissedKey = 'vibeshine-dismissed-updates';
+const dismissedKey = 'amaterasu-dismissed-updates';
 export function dismissedUpdate(storage: Pick<Storage, 'getItem'>, tag: string): boolean {
   try {
     const tags: unknown = JSON.parse(storage.getItem(dismissedKey) ?? '[]');

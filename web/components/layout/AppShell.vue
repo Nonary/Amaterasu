@@ -340,7 +340,7 @@ onBeforeUnmount(() => {
         class="main-content content"
         tabindex="-1"
       >
-        <UpdateNotice />
+        <UpdateNotice :key="system.updatePreferencesRevision" />
         <slot />
       </main>
     </div>

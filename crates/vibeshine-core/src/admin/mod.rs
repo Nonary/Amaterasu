@@ -345,7 +345,7 @@ impl Console {
                     "pluginUpdates":notices.available, "pluginUpdateIssue":notices.failed,
                     "pluginRestartRequired":notices.restart,
                     "coreUpdates":core_available, "coreUpdateIssue":core_failed,
-                    "status":true, "release_updates":false, "gpus":telemetry::gpus()
+                    "status":true, "release_updates":true, "gpus":telemetry::gpus()
                 })
             }
             ("POST", "/api/otp") => {

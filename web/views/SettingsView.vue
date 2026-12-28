@@ -876,6 +876,8 @@ async function save(): Promise<void> {
       method: 'PATCH', json: patch, headers: { 'If-Match': '"' + revision.value + '"' },
     });
     if (result.status === false) throw new Error('save-rejected');
+    if ('notify_pre_releases' in patch || 'update_check_interval' in patch)
+      system.updatePreferencesRevision++;
     revision.value = result.revision;
     original.value = acknowledgeSettings(original.value, submitted);
     syncDummyPlugTracking(original.value);

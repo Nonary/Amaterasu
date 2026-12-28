@@ -290,6 +290,8 @@ impl CoreConfig {
                     || matches!(
                         key.as_str(),
                         "min_log_level"
+                            | "notify_pre_releases"
+                            | "update_check_interval"
                             | "locale"
                             | "session_token_ttl_seconds"
                             | "remember_me_refresh_token_ttl_seconds"

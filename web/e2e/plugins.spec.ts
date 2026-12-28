@@ -1239,3 +1239,31 @@ test('each signed plugin saves its own channel with the current revision', async
   await expect(panel.getByLabel('Update channel for beta')).toHaveValue('stable');
   expect(revision).toBe(1);
 });
+
+test('application notices use the Amaterasu feed and respect the saved channel', async ({ page }) => {
+  let preview = false;
+  const feed = 'https://api.github.com/repos/Nonary/Amaterasu/releases';
+  const release = (tag: string, prerelease: boolean, name = 'AmaterasuSetup.exe') => ({
+    tag_name: 'v' + tag, prerelease, draft: false,
+    html_url: 'https://github.com/Nonary/Amaterasu/releases/tag/v' + tag,
+    assets: [{ name, state: 'uploaded', size: 100 }],
+  });
+  await page.route('https://api.github.com/**', (route) => {
+    expect(route.request().url()).toBe(feed + '?per_page=100&page=1');
+    return route.fulfill({ json: [
+      release('1.1.0', false), release('1.2.0-rc.1', false),
+      release('1.2.0-rc.2', true), release('2.0.0', false, 'VibeshineSetup.exe'),
+    ] });
+  });
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  await page.route('**/api/metadata', (route) => route.fulfill({ json: {
+    version: '1.0.0', platform: 'windows', architecture: 'x86_64', release_updates: true,
+  } }));
+  await page.route('**/api/config', (route) => route.fulfill({ json: { notify_pre_releases: preview } }));
+  await page.reload();
+  await expect(page.getByText('Amaterasu 1.1.0 is available')).toBeVisible();
+  preview = true;
+  await page.reload();
+  await expect(page.getByText('Amaterasu 1.2.0-rc.2 is available')).toBeVisible();
+  await expect(page.locator('.update-notice a')).toHaveAttribute('href', release('1.2.0-rc.2', true).html_url);
+});

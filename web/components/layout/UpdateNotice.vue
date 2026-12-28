@@ -32,6 +32,13 @@ async function check(): Promise<void> {
     const config = await apiGet<Record<string, unknown>>('/api/config', {
       signal: controller.signal,
     });
+    const interval = Number(config.update_check_interval ?? 86400);
+    if (interval === 0) {
+      nextCheck = 0;
+      available.value = null;
+      failed.value = false;
+      return;
+    }
     const releases = await fetchUpdateReleases(controller.signal);
     const selected = selectAvailableUpdate(
       system.metadata.version,
@@ -42,8 +49,7 @@ async function check(): Promise<void> {
     );
     available.value = selected && !dismissedUpdate(localStorage, selected.tag) ? selected : null;
     failed.value = false;
-    const interval = Number(config.update_check_interval ?? 86400);
-    nextCheck = Number.isFinite(interval) && interval >= 0 ? interval * 1000 : 86400000;
+    nextCheck = Number.isFinite(interval) && interval > 0 ? interval * 1000 : 86400000;
   } catch {
     available.value = null;
     if (!stopped) failed.value = true;
@@ -81,9 +87,9 @@ function dismiss(): void {
     >
       <a
         :href="
-          available.url?.startsWith('https://github.com/Nonary/vibeshine/releases/')
+          available.url?.startsWith('https://github.com/Nonary/Amaterasu/releases/')
             ? available.url
-            : 'https://github.com/Nonary/vibeshine/releases'
+            : 'https://github.com/Nonary/Amaterasu/releases'
         "
         target="_blank"
         rel="noopener noreferrer"
