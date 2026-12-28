@@ -115,7 +115,7 @@ impl CoreUpdates {
                 return self.start("policy", Some(mode));
             }
             Command::Channel { channel }
-                if matches!(channel.as_str(), "stable" | "nightly") =>
+                if matches!(channel.as_str(), "stable" | "pre-release") =>
             {
                 return self.start("channel", Some(channel));
             }

@@ -11,7 +11,7 @@ const props = defineProps<{
   active?: string;
   included?: string;
 }>();
-const emit = defineEmits<{ run: [action: UpdateAction, id: string] }>();
+const emit = defineEmits<{ run: [action: UpdateAction, id: string]; channel: [id: string, event: Event] }>();
 const { t } = useI18n();
 const bundle = computed(() => props.pkg.id === 'vibeshine-core');
 const showId = computed(() => !bundle.value && props.name !== props.pkg.id);
@@ -38,6 +38,12 @@ const installLabel = computed(() => props.pkg.downloaded ? 'install' : 'update')
         {{ name }} <UiIcon :name="open ? 'chevron-down' : 'chevron-right'" :size="15" />
       </button>
       <strong v-else class="package-name"><bdi>{{ name }}</bdi></strong>
+      <select v-if="pkg.managed && pkg.channel" class="vs-select package-channel"
+        :value="pkg.channel" :aria-label="t('ui.packages.channel', { name: label })"
+        :disabled="disabled" @change="emit('channel', pkg.id, $event)">
+        <option value="stable">{{ t('ui.core_updates.channels.stable') }}</option>
+        <option value="pre-release">{{ t('ui.core_updates.channels.pre-release') }}</option>
+      </select>
       <div v-if="pkg.installed || pkg.downloaded || pkg.restartRequired || showId" class="package-meta">
         <span v-if="showId" dir="ltr">{{ pkg.id }}</span>
         <span v-if="pkg.installed" class="package-version" dir="ltr">
@@ -84,6 +90,7 @@ const installLabel = computed(() => props.pkg.downloaded ? 'install' : 'update')
 </template>
 
 <style scoped>
+.package-channel { display: block; width: 10rem; max-width: 100%; margin-block: 0.4rem; }
 .package-row {
   display: grid;
   grid-template-columns: 1.25rem minmax(0, 1fr) auto;

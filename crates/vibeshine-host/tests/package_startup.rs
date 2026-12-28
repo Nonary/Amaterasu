@@ -41,13 +41,13 @@ fn host_channels_persist_across_processes_and_respect_custom_sources() {
             .iter()
             .any(|entry| entry["id"] == "host.ui" && entry["configured"] == true)
     );
-    for channel in ["nightly", "stable"] {
+    for channel in ["pre-release", "stable"] {
         assert_eq!(report(&["channel", channel], false)["channel"], channel);
         assert_eq!(report(&["status"], false)["channel"], channel);
     }
     assert!(!run(&["channel", "canary"], false).status.success());
     assert!(report(&["status"], true)["channel"].is_null());
-    assert!(!run(&["channel", "nightly"], true).status.success());
+    assert!(!run(&["channel", "pre-release"], true).status.success());
     assert_eq!(report(&["status"], false)["channel"], "stable");
     let path = root.join("state/vibeshine2/module-channels.json");
     assert!(path.with_extension("installed").is_dir());

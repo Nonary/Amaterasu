@@ -1329,9 +1329,9 @@
       "channel": "Module release channel",
       "channels": {
         "stable": "Stable",
-        "nightly": "Nightly"
+        "pre-release": "Pre-Release"
       },
-      "cadence": "Nightly checks for changes daily. Maintainers choose which Nightly builds reach Stable.",
+      "cadence": "Pre-Release checks for changes daily. Maintainers choose which Pre-Release builds reach Stable.",
       "scope": "Switching channels keeps your automatic update setting. Each channel remembers its selected versions.",
       "activation": "Selected versions load when the component starts again. Updates leave active streams running.",
       "selected": "Selected {version}",
@@ -1347,6 +1347,7 @@
     },
     "packages": {
       "title": "Package updates",
+      "channel": "Update channel for {name}",
       "bundle": "Built-in plugins",
       "bundle_hint": "This package updates the host executable and its bundled plugins. Core modules have separate update controls below.",
       "includes": "Includes {names}.",

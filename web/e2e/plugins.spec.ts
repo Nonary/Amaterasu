@@ -404,7 +404,7 @@ test('core modules check, update and roll back independently of worker updates',
 });
 
 test('core module channels preserve the automatic policy and show independent version selections', async ({ page }) => {
-  const versions = { stable: '1.0.0', nightly: '1.2.0' };
+  const versions = { stable: '1.0.0', 'pre-release': '1.2.0' };
   let channel: keyof typeof versions = 'stable';
   const changes: unknown[] = [];
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
@@ -425,25 +425,25 @@ test('core module channels preserve the automatic policy and show independent ve
   const panel = page.getByRole('region', { name: 'Core module updates' });
   const select = panel.getByLabel('Module release channel');
   await expect(select).toHaveValue('stable');
-  await expect(select.locator('option')).toHaveText(['Stable', 'Nightly']);
-  await expect(panel.getByText(/Nightly.*daily.*Stable/)).toBeVisible();
+  await expect(select.locator('option')).toHaveText(['Stable', 'Pre-Release']);
+  await expect(panel.getByText(/Pre-Release.*daily.*Stable/)).toBeVisible();
   await panel.scrollIntoViewIfNeeded();
   await packageLayout(page, 'core-channels');
-  for (const next of ['nightly', 'stable'] as const) {
+  for (const next of ['pre-release', 'stable'] as const) {
     await select.selectOption(next);
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue(next);
     await expect(panel.getByText('Selected ' + versions[next], { exact: false })).toBeVisible();
     await expect(panel.getByLabel('Automatic module updates')).toHaveValue('check');
-    if (next === 'nightly') {
+    if (next === 'pre-release') {
       await page.reload();
-      await expect(select).toHaveValue('nightly');
+      await expect(select).toHaveValue('pre-release');
       await page.setViewportSize({ width: 320, height: 720 });
       await select.scrollIntoViewIfNeeded();
       await packageLayout(page, 'core-channels-mobile');
     }
   }
-  expect(changes).toEqual(['nightly', 'stable'].map((channel) => ({ action: 'channel', channel })));
+  expect(changes).toEqual(['pre-release', 'stable'].map((channel) => ({ action: 'channel', channel })));
 });
 
 test('uncertain core module requests refresh status without retrying a selection', async ({ page }) => {
@@ -1217,4 +1217,25 @@ test('macOS controller choices save USB/IP profiles and preserve legacy values',
   await expect(apple).toHaveCount(0);
   await expect(select).toHaveValue('auto');
   expect(await values()).toEqual(['auto', 'xone', 'ds4', 'ds5', 'switch']);
+});
+
+test('each signed plugin saves its own channel with the current revision', async ({ page }) => {
+  let revision = 0;
+  const packages = ['alpha', 'beta'].map(id => ({ ...bundle, id, available: '3.1.0', channel: 'stable' }));
+  const panel = await openPackages(page, async route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({ id: 'alpha', channel: 'pre-release', revision: 0 });
+      packages[0].channel = body.channel;
+      revision++;
+    }
+    await route.fulfill({ json: { ...checked, revision, packages } });
+  });
+  const alpha = panel.getByLabel('Update channel for alpha');
+  await alpha.selectOption('pre-release');
+  await expect(alpha).toBeEnabled();
+  await page.reload();
+  await expect(alpha).toHaveValue('pre-release');
+  await expect(panel.getByLabel('Update channel for beta')).toHaveValue('stable');
+  expect(revision).toBe(1);
 });

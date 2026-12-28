@@ -9,6 +9,7 @@ export interface PluginPackage {
   id: string;
   settingsId?: string;
   managed: boolean;
+  channel?: 'stable' | 'pre-release';
   installed: string | null;
   available: string | null;
   downloaded: boolean;
@@ -133,6 +134,14 @@ export function usePackageUpdates() {
     savingMode.value = undefined;
     if (focused && document.activeElement === document.body) select.focus({ preventScroll: true });
   }
+  async function saveChannel(id: string, event: Event) {
+    const select = event.target as HTMLSelectElement;
+    const channel = select.value;
+    if (status.value && !disabled.value && (channel === 'stable' || channel === 'pre-release')) {
+      await send('PUT', { id, channel, revision: status.value.revision });
+    }
+    select.value = status.value?.packages.find((pkg) => pkg.id === id)?.channel ?? 'stable';
+  }
   function run(action: UpdateAction, id?: string) {
     void send('POST', id ? { action, id } : { action });
   }
@@ -150,5 +159,5 @@ export function usePackageUpdates() {
     system.pluginNotices = undefined;
   });
 
-  return { status, pending, disabled, unavailable, warning, saved, selectedMode, saveMode, refresh, run };
+  return { status, pending, disabled, unavailable, warning, saved, selectedMode, saveMode, saveChannel, refresh, run };
 }

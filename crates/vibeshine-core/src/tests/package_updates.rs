@@ -256,7 +256,7 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
         json!({"action":"policy","mode":"unsupported"}),
         json!({"action":"channel","channel":"canary"}),
         json!({"action":"channel","channel":"stable","repository":"https://untrusted.example"}),
-        json!({"action":"channel","channel":"nightly","id":"host.ui"}),
+        json!({"action":"channel","channel":"pre-release","id":"host.ui"}),
         json!({"action":"channel","channel":null}),
         json!({"action":"tick"}),
         json!({"action":"rollback"}),
@@ -270,7 +270,7 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
                 .starts_with("HTTP/1.1 400")
         );
     }
-    for channel in ["nightly", "stable"] {
+    for channel in ["pre-release", "stable"] {
         client.json(
             "POST",
             ROUTE,
@@ -1101,4 +1101,63 @@ fn direct_updates_cannot_remove_a_configured_request_before_first_launch() {
     assert!(error.is::<vibeshine_module_state::updates::PermissionRequired>());
     assert_eq!(package.verified_version().unwrap(), "1.9.0");
     assert_eq!(package.downloaded().unwrap(), Some(candidate));
+}
+
+#[test]
+fn plugin_channels_are_independent_durable_and_reject_cached_previews_on_stable() {
+    let fixture = Fixture::new();
+    fixture.publish(BUNDLE_ID, "1.10.0", b"host");
+    fixture.publish(WORKER, "1.11.0", b"worker");
+    let folder = fixture.publish(WORKER, "1.12.0-rc.2", b"preview");
+    let set =
+        |channel: &str, revision| Some(json!({"id":WORKER,"channel":channel,"revision":revision}));
+    let check = || Some(json!({"action":"check"}));
+    {
+        let (_admin, updates, mut client) = fixture.serve(&fixture.root);
+        onboard(&mut client);
+        client.json("POST", API, check());
+        let first = settled(&client);
+        assert_eq!(first["packages"][1]["available"], "1.11.0");
+        assert!(
+            client
+                .call("PUT", API, set("nightly", 0))
+                .0
+                .starts_with("HTTP/1.1 400")
+        );
+        let saved = client.json("PUT", API, set("pre-release", 0));
+        assert_eq!(saved["packages"][1]["channel"], "pre-release");
+        assert_eq!(saved["packages"][0]["channel"], "stable");
+        assert!(saved["packages"][1]["available"].is_null());
+        assert!(
+            client
+                .call("PUT", API, set("stable", 0))
+                .0
+                .starts_with("HTTP/1.1 409")
+        );
+        client.json("PUT", API, Some(json!({"revision":1,"mode":"download"})));
+        updates.tick_at(u64::MAX - 100000);
+        let status = settled(&client);
+        assert_eq!(status["packages"][1]["available"], "1.12.0-rc.2");
+        assert_eq!(status["packages"][1]["downloaded"], true);
+        assert_eq!(status["packages"][0]["available"], "1.10.0");
+    }
+    let (_admin, _updates, mut client) = fixture.serve(&fixture.root);
+    client.login();
+    let restored = settled(&client);
+    assert_eq!(restored["packages"][1]["channel"], "pre-release");
+    assert_eq!(restored["packages"][1]["downloaded"], true);
+    let saved = client.json("PUT", API, set("stable", 2));
+    assert_eq!(saved["mode"], "download");
+    assert!(saved["packages"][1]["available"].is_null());
+    assert!(
+        client
+            .call("POST", API, Some(json!({"id":WORKER,"action":"install"})))
+            .0
+            .starts_with("HTTP/1.1 409")
+    );
+    fs::copy(folder.join("pre-release.json"), folder.join("latest.json")).unwrap();
+    client.json("POST", API, check());
+    let status = settled(&client);
+    assert_eq!(status["packages"][1]["error"], "metadata");
+    assert!(status["packages"][1]["available"].is_null());
 }

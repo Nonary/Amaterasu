@@ -1,7 +1,7 @@
 {
   "repository": "Nonary/Amaterasu-Modules",
   "keys": {
-    "nightly": "3315040c11642419a4b74d15b4309c4b9d57bf91dcae5b757189d0158faf49b6",
+    "pre-release": "3315040c11642419a4b74d15b4309c4b9d57bf91dcae5b757189d0158faf49b6",
     "stable": "765203eb79b60bded8f72ac9f2836a490545a5199ea45e95299cea8d1ebee5ff"
   },
   "modules": [

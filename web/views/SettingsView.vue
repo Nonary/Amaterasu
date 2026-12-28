@@ -1221,7 +1221,20 @@ onBeforeUnmount(() => {
                     >
                   </template>
 
-                  <label v-if="field.kind === 'boolean'" class="vs-switch">
+                  <select
+                    v-if="field.key === 'notify_pre_releases'"
+                    :id="`setting-${field.key}`"
+                    class="vs-select"
+                    :value="isTrue(values[field.key]) ? 'pre-release' : 'stable'"
+                    :disabled="fieldIsInactive(field) || fieldDependencyLocked(field)"
+                    :aria-labelledby="`setting-${field.key}-label`"
+                    :aria-describedby="fieldDescriptionIds(field)"
+                    @change="values[field.key] = ($event.target as HTMLSelectElement).value === 'pre-release'"
+                  >
+                    <option value="stable">{{ t('ui.core_updates.channels.stable') }}</option>
+                    <option value="pre-release">{{ t('ui.core_updates.channels.pre-release') }}</option>
+                  </select>
+                  <label v-else-if="field.kind === 'boolean'" class="vs-switch">
                     <input
                       :id="`setting-${field.key}`"
                       type="checkbox"

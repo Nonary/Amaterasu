@@ -168,6 +168,6 @@ pub(super) fn command(args: &[String]) -> Result<()> {
             endpoint(&[module])?.call_json::<()>("command", &json!({"id": id, "action": action}))?;
             Ok(())
         }
-        _ => Err("usage: modules list | modules status|check|update|rollback ID | modules updater status|check|update|rollback|policy|tick [ID_OR_MODE] | modules updater channel stable|nightly".into()),
+        _ => Err("usage: modules list | modules status|check|update|rollback ID | modules updater status|check|update|rollback|policy|tick [ID_OR_MODE] | modules updater channel stable|pre-release".into()),
     }
 }

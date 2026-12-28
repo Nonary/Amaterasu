@@ -1,13 +1,22 @@
 # Plugin package updates
 
+## Release channels
+
+Under **Plugins → Package updates**, choose Stable or Pre-Release for each
+managed plugin independently. Stable reads the signed `latest.json`. Pre-Release
+also checks `pre-release.json` and takes the newest eligible version. Publishing
+a SemVer preview such as `1.2.0-rc.1` writes the preview index. Switching back
+stops preview offers without downgrading an installed version. Application
+notifications in Settings and the shared core module choice are separate.
+
 ## Core modules
 
 In the local management console, open **Plugins → Core module updates**.
 Check or update all configured modules or choose one to update or roll back.
 The host remembers the automatic mode independently from worker and bundle
-updates. It defaults to off. Choose Stable (default) or Nightly here or with
-`vibeshine-core modules updater channel nightly`. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules)
-checks main daily. Maintainers manually promote a tested Nightly to Stable.
+updates. It defaults to off. Choose Stable (default) or Pre-Release here or with
+`vibeshine-core modules updater channel pre-release`. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules)
+checks main daily. Maintainers manually promote a tested Pre-Release to Stable.
 Each channel has separate selections and rollback history. A change applies
 when a component next loads. Notify-only and install modes check every four
 hours while the service runs. Custom `STREAMING_MODULES` sources override

@@ -13,7 +13,7 @@ const emit = defineEmits<{ permissionsChanged: [] }>();
 const props = defineProps<{ plugins?: readonly PluginSettings[] }>();
 const { t } = useI18n();
 const system = useSystemStore();
-const { status, pending, disabled, unavailable, warning, saved, selectedMode, saveMode, refresh, run } = usePackageUpdates();
+const { status, pending, disabled, unavailable, warning, saved, selectedMode, saveMode, saveChannel, refresh, run } = usePackageUpdates();
 const headline = ref<HTMLElement>();
 const setup = ref(false);
 const packages = computed(() => status.value?.packages ?? []);
@@ -203,7 +203,7 @@ function start(action: UpdateAction, id?: string) {
 
       <ul v-if="actions.length" class="package-list">
         <PackageUpdateRow v-for="pkg in actions" :key="pkg.id" :pkg="pkg" :name="packageTitle(pkg)" :included="included"
-          :active="status.processing === pkg.id ? activeStep : undefined" :disabled="disabled" @run="start" />
+          :active="status.processing === pkg.id ? activeStep : undefined" :disabled="disabled" @run="start" @channel="saveChannel" />
       </ul>
       <details v-if="other.length" class="package-inventory">
         <summary>
@@ -215,7 +215,7 @@ function start(action: UpdateAction, id?: string) {
         </summary>
         <ul class="package-list">
           <PackageUpdateRow v-for="pkg in other" :key="pkg.id" :pkg="pkg" :name="packageTitle(pkg)" :included="included"
-            :active="status.processing === pkg.id ? activeStep : undefined" :disabled="disabled" @run="start" />
+            :active="status.processing === pkg.id ? activeStep : undefined" :disabled="disabled" @run="start" @channel="saveChannel" />
         </ul>
         <button v-if="hasSources && missing" type="button" class="setup-toggle" :aria-expanded="setup" @click="setup = !setup">
           {{ t('ui.packages.setup') }} <UiIcon :name="setup ? 'chevron-down' : 'chevron-right'" />
