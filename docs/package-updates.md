@@ -7,7 +7,11 @@ managed plugin independently. Stable reads the signed `latest.json`. Pre-Release
 also checks `pre-release.json` and takes the newest eligible version. Publishing
 a SemVer preview such as `1.2.0-rc.1` writes the preview index. Switching back
 stops preview offers without downgrading an installed version. Application
-notifications in Settings and the shared core module choice are separate.
+notifications and the shared core module choice are separate.
+
+**Settings → Host & diagnostics → Amaterasu update channel** controls application notices
+from [Amaterasu releases](https://github.com/Nonary/Amaterasu/releases). Set
+the update check interval to zero to disable automatic release checks.
 
 ## Core modules
 
@@ -156,14 +160,14 @@ The updater saves the previous signed pointer and keeps its image for a reviewed
 
 ## Publish a release
 
-Run the [publisher](../scripts/publish_plugin_update.py) on the publisher machine with Python 3 and OpenSSL 3. Use distinct stable major.minor.patch versions. The target is the Rust host OS and architecture, for example `linux-x86_64` or `windows-x86_64`. Sign a worker after packaging any driver manifest.
+Run the [publisher](../scripts/publish_plugin_update.py) on the publisher machine with Python 3 and OpenSSL 3. Use distinct SemVer versions such as `1.2.0` or `1.3.0-rc.1`, without build metadata. The target is the Rust host OS and architecture, for example `linux-x86_64` or `windows-x86_64`. Sign a worker after packaging any driver manifest.
 
 ```sh
 python3 scripts/publish_plugin_update.py releases example.observer linux-x86_64 1.10.0 observer.worker observer.key
 python3 scripts/publish_plugin_update.py releases vibeshine-core linux-x86_64 3.0.1 target/release/vibeshine-core distribution.key
 ```
 
-Publish only the contents of `releases/`. Keep signing keys outside that directory. Each module and target has a `latest.json` and a SHA-256-named `.bin` file. Publish the binary first. The release signature covers the v1 domain, module, platform, version, digest and worker signature. Packages must be newer than both the original version and the installed selection. Workers are limited to 128 MiB and the distribution to 256 MiB. The host checks the saved bytes before atomically selecting a new version. Publish compatible packages together and test them before distribution. The manager installs independently and does not perform an interface smoke test or a coordinated migration across packages.
+Publish only the contents of `releases/`. Keep signing keys outside that directory. For each module and target, publish the SHA-256-named `.bin` file first. Then publish `latest.json` for Stable or `pre-release.json` for a preview. Leave the other channel intact. The release signature covers the v1 domain, module, platform, version, digest and worker signature. Packages must be newer than both the original version and the installed selection. Workers are limited to 128 MiB and the distribution to 256 MiB. The host checks the saved bytes before atomically selecting a new version. Publish compatible packages together and test them before distribution. The manager installs independently and does not perform an interface smoke test or a coordinated migration across packages.
 
 ## Administrator API
 
