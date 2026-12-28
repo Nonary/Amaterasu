@@ -404,7 +404,7 @@ test('core modules check, update and roll back independently of worker updates',
 });
 
 test('core module channels preserve the automatic policy and show independent version selections', async ({ page }) => {
-  const versions = { stable: '1.0.0', 'pre-release': '1.1.0', canary: '1.2.0' };
+  const versions = { stable: '1.0.0', nightly: '1.2.0' };
   let channel: keyof typeof versions = 'stable';
   const changes: unknown[] = [];
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
@@ -425,25 +425,25 @@ test('core module channels preserve the automatic policy and show independent ve
   const panel = page.getByRole('region', { name: 'Core module updates' });
   const select = panel.getByLabel('Module release channel');
   await expect(select).toHaveValue('stable');
-  await expect(select.locator('option')).toHaveText(['Stable', 'Pre-release', 'Canary']);
-  await expect(panel.getByText(/every 4 hours.*7 days.*14 days/)).toBeVisible();
+  await expect(select.locator('option')).toHaveText(['Stable', 'Nightly']);
+  await expect(panel.getByText(/Nightly.*daily.*Stable/)).toBeVisible();
   await panel.scrollIntoViewIfNeeded();
   await packageLayout(page, 'core-channels');
-  for (const next of ['pre-release', 'canary', 'stable'] as const) {
+  for (const next of ['nightly', 'stable'] as const) {
     await select.selectOption(next);
     await expect(select).toBeEnabled();
     await expect(select).toHaveValue(next);
     await expect(panel.getByText('Selected ' + versions[next], { exact: false })).toBeVisible();
     await expect(panel.getByLabel('Automatic module updates')).toHaveValue('check');
-    if (next === 'canary') {
+    if (next === 'nightly') {
       await page.reload();
-      await expect(select).toHaveValue('canary');
+      await expect(select).toHaveValue('nightly');
       await page.setViewportSize({ width: 320, height: 720 });
       await select.scrollIntoViewIfNeeded();
       await packageLayout(page, 'core-channels-mobile');
     }
   }
-  expect(changes).toEqual(['pre-release', 'canary', 'stable'].map((channel) => ({ action: 'channel', channel })));
+  expect(changes).toEqual(['nightly', 'stable'].map((channel) => ({ action: 'channel', channel })));
 });
 
 test('uncertain core module requests refresh status without retrying a selection', async ({ page }) => {

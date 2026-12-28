@@ -5,9 +5,9 @@
 In the local management console, open **Plugins → Core module updates**.
 Check or update all configured modules or choose one to update or roll back.
 The host remembers the automatic mode independently from worker and bundle
-updates. It defaults to off. Choose Stable (default), Pre-Release or Canary here or with
-`vibeshine-core modules updater channel canary`. Canary checks main every
-four hours. Pre-Release follows by seven days and Stable by fourteen.
+updates. It defaults to off. Choose Stable (default) or Nightly here or with
+`vibeshine-core modules updater channel nightly`. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules)
+checks main daily. Maintainers manually promote a tested Nightly to Stable.
 Each channel has separate selections and rollback history. A change applies
 when a component next loads. Notify-only and install modes check every four
 hours while the service runs. Custom `STREAMING_MODULES` sources override

@@ -1,9 +1,8 @@
 {
-  "repository": "Nonary/Amaterasu",
+  "repository": "Nonary/Amaterasu-Modules",
   "keys": {
-    "canary": "5d5de6a9bb3487c017968f9cb1c200ac1c08c6eeaeb21c85917920c47045d5b4",
-    "pre-release": "e4485a305979f2a0ecd4a7ff788c0cc429a6b7cb233ec5d59b604a9f88852c02",
-    "stable": "715b52962bfd6524f18ba3e3abc619897ae3e1f564d2dfe45c182f9f4f76f1ea"
+    "nightly": "3315040c11642419a4b74d15b4309c4b9d57bf91dcae5b757189d0158faf49b6",
+    "stable": "765203eb79b60bded8f72ac9f2836a490545a5199ea45e95299cea8d1ebee5ff"
   },
   "modules": [
     {

@@ -254,9 +254,9 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
         json!({"action":"check","repository":"https://untrusted.example"}),
         json!({"action":"policy","mode":"install","id":"host.ui"}),
         json!({"action":"policy","mode":"unsupported"}),
-        json!({"action":"channel","channel":"nightly"}),
+        json!({"action":"channel","channel":"canary"}),
         json!({"action":"channel","channel":"stable","repository":"https://untrusted.example"}),
-        json!({"action":"channel","channel":"canary","id":"host.ui"}),
+        json!({"action":"channel","channel":"nightly","id":"host.ui"}),
         json!({"action":"channel","channel":null}),
         json!({"action":"tick"}),
         json!({"action":"rollback"}),
@@ -270,7 +270,7 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
                 .starts_with("HTTP/1.1 400")
         );
     }
-    for channel in ["pre-release", "canary", "stable"] {
+    for channel in ["nightly", "stable"] {
         client.json(
             "POST",
             ROUTE,

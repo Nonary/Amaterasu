@@ -3,7 +3,7 @@ import { ApiError, apiRequest } from '@/api/client';
 import { useSystemStore } from '@/stores/system';
 
 export const coreModes = ['off', 'check', 'install'] as const;
-export const coreChannels = ['stable', 'pre-release', 'canary'] as const;
+export const coreChannels = ['stable', 'nightly'] as const;
 type Mode = typeof coreModes[number];
 type Channel = typeof coreChannels[number];
 type Preference = { action: 'policy'; mode: Mode } | { action: 'channel'; channel: Channel };

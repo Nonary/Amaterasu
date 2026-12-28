@@ -1329,10 +1329,9 @@
       "channel": "Module release channel",
       "channels": {
         "stable": "Stable",
-        "pre-release": "Pre-release",
-        "canary": "Canary"
+        "nightly": "Nightly"
       },
-      "cadence": "Canary builds run every 4 hours. Pre-release follows Canary by 7 days and Stable by 14 days.",
+      "cadence": "Nightly checks for changes daily. Maintainers choose which Nightly builds reach Stable.",
       "scope": "Switching channels keeps your automatic update setting. Each channel remembers its selected versions.",
       "activation": "Selected versions load when the component starts again. Updates leave active streams running.",
       "selected": "Selected {version}",
