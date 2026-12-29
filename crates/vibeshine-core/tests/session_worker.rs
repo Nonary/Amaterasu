@@ -2,6 +2,8 @@
 //! On Windows build the SDK's session_hooks example first. The host test
 //! executable links FFmpeg, which is deliberately absent from the sandbox.
 #[cfg(target_os = "linux")]
+extern crate vibeshine_sdk as streaming_host_sdk;
+#[cfg(target_os = "linux")]
 #[path = "../../../sdk/host/examples/session_hooks.rs"]
 mod sample;
 
@@ -14,7 +16,7 @@ fn main() -> Result<(), vibeshine_core::Error> {
         if let Some(grants) = EffectiveGrants::from_env()? {
             assert_eq!(grants.level(), Level::User);
             assert_eq!(grants.operations().len(), 3);
-            assert!(grants.allows("vibeshine.session", 1, "current"));
+            assert!(grants.allows("streaming.session", 1, "current"));
             assert!(grants.allows(WORKER_INTERFACE, 1, "state"));
             assert!(grants.allows(WORKER_INTERFACE, 1, "settings"));
         }
@@ -89,9 +91,9 @@ fn qualify(worker: &std::path::Path, reviewed: bool) -> Result<(), vibeshine_cor
             br#"{
                 "version":2,"drivers":[],"reuse":"after_process_exit",
                 "privileges":{"level":"user","required":[
-                    {"interface":"vibeshine.worker","major":1,"operation":"state"},
-                    {"interface":"vibeshine.worker","major":1,"operation":"settings"},
-                    {"interface":"vibeshine.session","major":1,"operation":"current"}
+                    {"interface":"streaming.worker","major":1,"operation":"state"},
+                    {"interface":"streaming.worker","major":1,"operation":"settings"},
+                    {"interface":"streaming.session","major":1,"operation":"current"}
                 ]}
             }"#
         } else {

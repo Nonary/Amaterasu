@@ -294,7 +294,7 @@ fn encode(
         );
     }
     if request.input() == MacCapture::input() {
-        assert_eq!(check.backend, "vibeshine.encode/videotoolbox");
+        assert_eq!(check.backend, "streaming.encode/videotoolbox");
     }
     eprintln!(
         "H.264 via {} at {}x{}, verified sequence {sequence}",

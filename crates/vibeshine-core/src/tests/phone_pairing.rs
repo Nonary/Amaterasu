@@ -52,7 +52,7 @@ fn setup(s: &Service, admin: &AdminService) -> management::Client {
 
 fn hello(s: &Service, device: &Device, secret: &[u8; 32]) -> (String, [u8; 16]) {
     let digest = hash(&[
-        b"Tsuki-QR-v1",
+        b"Streaming-QR-v1",
         &hash(&[&s.pairing.host.cert]),
         &hash(&[&device.cert]),
         secret,
@@ -94,12 +94,13 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
     let assets = db.0.with_extension("qr-assets");
     std::fs::create_dir(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "test").unwrap();
-    assert!(!http(&s.server, "/serverinfo").contains("TsukiPair"));
+    assert!(!http(&s.server, "/serverinfo").contains("PairingQR"));
     let (admin, mut browser, phone) = serve(&mut s, &assets);
     let info = http(&s.server, "/serverinfo");
-    assert_eq!(field(&info, "TsukiPairPort"), phone.port().to_string());
+    assert_eq!(field(&info, "PairingQRVersion"), "1");
+    assert_eq!(field(&info, "PairingQRPort"), phone.port().to_string());
     assert_eq!(
-        field(&info, "TsukiPairCert"),
+        field(&info, "PairingQRCert"),
         HEXLOWER.encode(&hash(&[&s.pairing.host.cert]))
     );
     browser.addr = phone;
@@ -111,7 +112,7 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
     browser.login();
     assert_eq!(
         browser.json("GET", "/api/pairing/pending", None)["certificate_sha256"],
-        field(&info, "TsukiPairCert")
+        field(&info, "PairingQRCert")
     );
     browser.addr = phone;
     assert!(
@@ -169,7 +170,7 @@ fn phone_approval_requires_session_name_and_exact_pending_request() {
         assert!(post(&browser, approve).0.starts_with("HTTP/1.1 409"));
         pending.join().unwrap()
     });
-    assert_eq!(field(&first, "TsukiPairQR"), "1");
+    assert_eq!(field(&first, "PairingQRApproved"), "1");
     let (pin, proof, matched) = continue_with_secret(&s, &device, first, &salt, &secret);
     assert!(matched);
     assert_eq!(
@@ -223,7 +224,7 @@ fn denial_and_pin_each_consume_the_same_request() {
         if deny {
             assert!(!first.contains("<plaincert>"));
         } else {
-            assert!(!first.contains("TsukiPairQR"));
+            assert!(!first.contains("PairingQRApproved"));
             assert!(continue_with_secret(&s, &device, first, &salt, PIN.as_bytes()).2);
         }
     }
@@ -258,11 +259,11 @@ fn phone_in_browser() {
             .arg(db.0.with_extension("playwright"))
             .current_dir(&web)
             .env(
-                "TSUKI_LOCAL_CONSOLE",
+                "STREAMING_LOCAL_CONSOLE",
                 format!("https://{}", admin.local_addr()),
             )
             .env(
-                "TSUKI_PAIR_FIXTURE",
+                "STREAMING_PAIR_FIXTURE",
                 format!("https://{phone}/pair/qr#{}", HEXLOWER.encode(&secret)),
             )
             .status();
@@ -272,7 +273,7 @@ fn phone_in_browser() {
         assert!(!unclaimed);
         let mut reply = String::new();
         wire.read_to_string(&mut reply).unwrap();
-        assert_eq!(field(&reply, "TsukiPairQR"), "1");
+        assert_eq!(field(&reply, "PairingQRApproved"), "1");
     });
 }
 
@@ -280,8 +281,8 @@ fn phone_in_browser() {
 // backend, QR encoder, optical decode, browser and final client-authenticated TLS.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "requires isolated lo, TSUKI_CHECKOUT, zbarimg and Chromium"]
-fn tsuki_phone_roundtrip() -> Result<(), Error> {
+#[ignore = "requires isolated lo, STREAMING_TEST_CLIENT, zbarimg and Chromium"]
+fn client_phone_roundtrip() -> Result<(), Error> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let ip = Ipv4Addr::new(192, 168, 100, 100);
@@ -295,14 +296,14 @@ fn tsuki_phone_roundtrip() -> Result<(), Error> {
     for port in [48984, 48989] {
         grants.allow_tcp_listen(bind(port), [ip.into()]);
     }
-    // Only Tsuki is listed. The browser connects from .101 on the
+    // Only the client is listed. The browser connects from .101 on the
     // same subnet. The phone listener uses the production wildcard bind.
     let phone = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 48991));
     grants.allow_tcp_lan(phone, crate::lan_netmask, Some(&[ip.into()]));
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     grants.allow_tcp_listen(local, [local.ip()]);
     let host = NetworkHost::new(s.audit.clone(), Arc::new(StderrEmergencyLog));
-    let network = host.plugin_network("tsuki-test", grants);
+    let network = host.plugin_network("pairing-test", grants);
     s.server = PairingService::bind(s.pairing.clone(), host, &network, bind(48989), bind(48984))?;
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
     let assets = std::env::var_os("VIBESHINE_WEB_DIR")
@@ -338,8 +339,9 @@ fn tsuki_phone_roundtrip() -> Result<(), Error> {
     )));
     let mut browser = setup(&s, &admin);
     let _listeners = s.server.start()?;
-    let client = PathBuf::from(std::env::var_os("TSUKI_CHECKOUT").ok_or("set TSUKI_CHECKOUT")?)
-        .join("target/debug/moonlight-7");
+    let client = PathBuf::from(
+        std::env::var_os("STREAMING_TEST_CLIENT").ok_or("set STREAMING_TEST_CLIENT")?,
+    );
     let profiles = db.0.with_extension("qr-profiles");
     std::fs::create_dir(&profiles)?;
     struct Cleanup(PathBuf);
@@ -389,7 +391,7 @@ fn tsuki_phone_roundtrip() -> Result<(), Error> {
         .args(["test", "phone-pair.spec.ts", "--reporter=line", "--output"])
         .arg(db.0.with_extension("playwright"))
         .current_dir(&web)
-        .env("TSUKI_PAIR_FIXTURE", link.trim())
+        .env("STREAMING_PAIR_FIXTURE", link.trim())
         .status()?;
     if !result.success() {
         let _ = child.kill();

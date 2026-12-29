@@ -110,11 +110,12 @@ impl AdminService {
             pairing,
             assets,
             updated_ui: assets::Assets::selected().unwrap_or_else(|_| {
-                let _ = vibeshine_module_state::diagnostic_logger("host.ui").log_warning(
-                    "Web console update unavailable",
-                    "The pinned source or selected web package failed verification",
-                    "The bundled web console remains available.",
-                );
+                let _ = vibeshine_module_state::diagnostic_logger("host.management.console")
+                    .log_warning(
+                        "Web console update unavailable",
+                        "The pinned source or selected web package failed verification",
+                        "The bundled web console remains available.",
+                    );
                 None
             }),
             addr,

@@ -32,7 +32,7 @@ def compile_fixture(root, fixture, temp, artifacts):
             "-C", f"link-arg={obj}", "-lva", "-lva-drm"]
     for directory in sorted(search):
         args.extend(["-L", f"dependency={directory}"])
-    for name in ("vibeshine_module_state", "vibeshine_sdk"):
+    for name in ("vibeshine_module_state", "streaming_host_sdk"):
         args.extend(["--extern", f"{name}={libraries[name]}"])
     subprocess.run([*args, fixture / "mirror.rs", "-o", temp / "mirror"], check=True, cwd=root)
     return broker
@@ -61,7 +61,7 @@ def main():
 
         run("openssl", "genpkey", "-algorithm", "ED25519", "-out", "key")
         run("openssl", "pkey", "-in", "key", "-pubout", "-out", "pub")
-        operation = dict(interface="vibeshine.worker", major=1, operation="process")
+        operation = dict(interface="streaming.worker", major=1, operation="process")
         (temp / "manifest").write_text(json.dumps(dict(
             version=2, drivers=[], privileges=dict(level="user", required=[operation]))))
         run(broker, "package-worker", "mirror", "manifest", "./package")
@@ -70,7 +70,7 @@ def main():
         run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", "key", "-in", "message", "-out", "sig")
         for index in range(args.runs):
             run(temp / "mirror", args.node, f"db-{index}",
-                env={**os.environ, "VIBESHINE_RENDER_NODE": args.node})
+                env={**os.environ, "STREAMING_RENDER_NODE": args.node})
 
 
 if __name__ == "__main__":

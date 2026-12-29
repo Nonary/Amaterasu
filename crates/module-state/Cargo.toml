@@ -7,17 +7,17 @@ publish = false
 [dependencies]
 streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers"] }
 streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
-streaming-host-plugins = { path = "../../sdk/host-plugins", features = ["amaterasu-protected-state"] }
+streaming-host-plugins = { path = "../../sdk/host-plugins", features = ["protected-state"] }
 serde_json = "1"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
-vibeshine-sdk-security = { path = "../../sdk/host/security" }
+vibeshine-sdk-security = { package = "streaming-security", path = "../../sdk/host/security" }
 vibeshine = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
-vibeshine-sdk-sandbox = { path = "../../sdk/host/sandbox", features = ["test-support"] }
+vibeshine-sdk-sandbox = { package = "streaming-sandbox", path = "../../sdk/host/sandbox", features = ["test-support"] }
 vibeshine-sdk = { workspace = true, features = ["worker", "lifecycle-tests"] }
 getrandom = { version = "0.3", features = ["std"] }
 rusqlite = { version = "0.39", features = ["bundled", "fallible_uint"] }

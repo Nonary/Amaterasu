@@ -390,7 +390,7 @@ without an SDR retry. It does not disable other displays.
 ```sh
 VIBESHINE_TEST_CONNECTOR=7 VIBESHINE_TEST_SIZE=3840x2160 VIBESHINE_TEST_REQUIRE_HDR=1 \
 VIBESHINE_TEST_PYROWAVE_ADAPTER=/dev/dri/renderD128 \
-VIBESHINE_PYROWAVE_LIBRARY=/path/to/libpyrowave-shared.so \
+STREAMING_PYROWAVE_LIBRARY=/path/to/libpyrowave-shared.so \
 cargo test --locked -p vibeshine-core live_pyrowave_hdr_launch_qualifies_real_output -- --ignored --nocapture
 ```
 
@@ -417,7 +417,7 @@ video independently. The test requires the named route throughout the session.
 ```sh
 VIBESHINE_TEST_CONNECTOR=1 VIBESHINE_TEST_SIZE=640x480 VIBESHINE_TEST_FOURCC=XR24 \
 VIBESHINE_TEST_COLOR=srgb VIBESHINE_TEST_MIN_FPS=50 \
-VIBESHINE_TEST_ENCODER_CODEC=h264 VIBESHINE_TEST_ENCODER_BACKEND=vibeshine.nvenc/nvenc \
+VIBESHINE_TEST_ENCODER_CODEC=h264 VIBESHINE_TEST_ENCODER_BACKEND=streaming.nvenc/nvenc \
 VIBESHINE_TEST_ENCODER_ADAPTER=/dev/dri/renderD128 \
 cargo test --locked -p vibeshine-core --test live_encoder -- --ignored --nocapture
 ```

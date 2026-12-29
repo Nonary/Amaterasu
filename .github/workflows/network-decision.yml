@@ -47,17 +47,17 @@ jobs:
       - name: Verify SDK variants without workspace feature unification
         run: |
           for features in '' json interfaces worker lifecycle-tests; do
-            cargo test --manifest-path sdk/host/Cargo.toml -p vibeshine-sdk --no-default-features --features "$features" --offline --locked
+            cargo test --manifest-path sdk/host/Cargo.toml -p streaming-host-sdk --no-default-features --features "$features" --offline --locked
           done
       - name: Verify the optional SDK host crates independently
         working-directory: sdk/host
         run: |
-          cargo test --locked --offline -p vibeshine-sdk-security --no-default-features
-          cargo test --locked --offline -p vibeshine-sdk-sandbox --no-default-features
-          cargo test --locked --offline -p vibeshine-sdk-sandbox --features security --test independent_host
-          for package in vibeshine-sdk vibeshine-sdk-security vibeshine-sdk-sandbox; do
+          cargo test --locked --offline -p streaming-security --no-default-features
+          cargo test --locked --offline -p streaming-sandbox --no-default-features
+          cargo test --locked --offline -p streaming-sandbox --features security --test independent_host
+          for package in streaming-host-sdk streaming-security streaming-sandbox; do
             cargo tree --locked --offline -p "$package" -e normal --prefix none --no-default-features > "$RUNNER_TEMP/sdk-deps"
-            if tail -n +2 "$RUNNER_TEMP/sdk-deps" | grep -E '^vibeshine-(sdk-security|sdk-sandbox|module-state|core) '; then
+            if tail -n +2 "$RUNNER_TEMP/sdk-deps" | grep -E '^(streaming-(security|sandbox)|vibeshine-(module-state|core)) '; then
               echo "Unexpected host dependency in $package"
               exit 1
             fi
@@ -70,7 +70,7 @@ jobs:
             cargo check --locked --offline -p vibeshine-host --no-default-features --features "$features"
           done
           cargo tree --offline --locked -p vibeshine-core -e normal --prefix none > "$RUNNER_TEMP/core-deps"
-          if grep -E '^vibeshine-(apollo|desktop-clipboard|remote-sessions) ' "$RUNNER_TEMP/core-deps"; then
+          if grep -E '^streaming-host-(apollo|desktop-clipboard|remote-sessions) ' "$RUNNER_TEMP/core-deps"; then
             echo 'Core must keep client and resource implementations in the distribution.'
             exit 1
           fi
@@ -125,8 +125,8 @@ jobs:
           submodules: recursive
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev
       - run: pkg-config --atleast-version=60 libavutil && pkg-config --exists libva vulkan ffnvcodec
-      - run: cargo clippy --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode --all-targets -- -D warnings
-      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
+      - run: cargo clippy --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode --all-targets -- -D warnings
+      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode
 
   web-console:
     runs-on: ubuntu-24.04
@@ -187,20 +187,20 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - run: cargo test --manifest-path sdk/host-plugins/Cargo.toml --locked -p streaming-host-plugins --features amaterasu-protected-state --lib windows_vault_reopens_and_rejects_a_readable_database -- --ignored
+      - run: cargo test --manifest-path sdk/host-plugins/Cargo.toml --locked -p streaming-host-plugins --features protected-state --lib windows_vault_reopens_and_rejects_a_readable_database -- --ignored
       - name: Qualify native AppContainer workers and SDK pipes
         shell: pwsh
         run: |
           cargo test --locked --manifest-path sdk/host/Cargo.toml --features worker --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path sdk/host/Cargo.toml -p vibeshine-sdk-sandbox --features security --test independent_host
+          cargo test --locked --manifest-path sdk/host/Cargo.toml -p streaming-sandbox --features security --test independent_host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path sdk/host/Cargo.toml -p vibeshine-sdk-sandbox --features security --lib peers::
+          cargo test --locked --manifest-path sdk/host/Cargo.toml -p streaming-sandbox --features security --lib peers::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path sdk/host/Cargo.toml -p vibeshine-sdk-security --lib --test combinations
+          cargo test --locked --manifest-path sdk/host/Cargo.toml -p streaming-security --lib --test combinations
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The full-trust fixture requires an explicitly provisioned, disposable elevated host.
-          cargo test --locked --manifest-path sdk/host/Cargo.toml -p vibeshine-worker-windows -- --include-ignored --skip full_trust_worker_rechecks_identity_approval_and_cleanup --test-threads=1
+          cargo test --locked --manifest-path sdk/host/Cargo.toml -p streaming-worker-windows -- --include-ignored --skip full_trust_worker_rechecks_identity_approval_and_cleanup --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --lib -- interfaces:: module::backend::media:: permissions:: --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -232,7 +232,7 @@ jobs:
           "PKG_CONFIG_LIBDIR=$($env:PKG_CONFIG_LIBDIR)" >> $env:GITHUB_ENV
           "$installed/bin" >> $env:GITHUB_PATH
           "$installed/tools/ffmpeg" >> $env:GITHUB_PATH
-      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode -p vibeshine-encode-pyrowave -p vibeshine-encode-truehdr
+      - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode -p streaming-host-encode-pyrowave -p streaming-host-encode-truehdr
       - run: cargo check --locked -p vibeshine-core --all-targets
       - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
@@ -283,12 +283,12 @@ jobs:
       - run: cargo check --locked -p vibeshine-host --no-default-features
       - name: Verify SDK desktop sessions and native adapters without prompting for access
         run: |
-          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode -p vibeshine-input-devices -p vibeshine-audio
+          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode -p streaming-host-input-devices -p streaming-host-audio
           cargo test --manifest-path sdk/host-plugins/Cargo.toml --workspace --all-features --locked
           cargo run --manifest-path sdk/examples/host-plugins/Cargo.toml --example desktop --locked
       - name: Verify desktop capture without screen recording access
         run: |
-          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-display-engine --features capture --lib
+          cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-display-engine --features capture --lib
           cargo test --locked -p vibeshine-core --lib macos_capture_plugins_encode_independent_replacement -- --ignored
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
@@ -310,6 +310,6 @@ jobs:
           run: |
             pkg-config --exists libdrm gbm vulkan
             pkg-config --atleast-version=60 libavutil
-            cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-encode
+            cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode
             cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
             cargo test --locked -p vibeshine-core --lib

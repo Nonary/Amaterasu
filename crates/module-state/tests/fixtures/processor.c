@@ -67,7 +67,7 @@ static int device;
     fprintf(stderr, "VideoProc line %d failed (%d)\n", __LINE__, status); return -1; } } while (0)
 
 int start_processor(void) {
-    const char *node = getenv("VIBESHINE_RENDER_NODE");
+    const char *node = getenv("STREAMING_RENDER_NODE");
     if (!node || (device = open(node, O_RDWR | O_CLOEXEC)) < 0) return -1;
     display = vaGetDisplayDRM(device);
     if (!display) return -1;

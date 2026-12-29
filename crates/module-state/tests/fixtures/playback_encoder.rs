@@ -39,7 +39,7 @@ pub fn exercise(
     let key = SigningKey::from_bytes(&[33; 32]);
     let public = key.verifying_key().to_public_key_pem(Default::default())?;
     let id = "fixture.playback";
-    let op = json!({"interface":"vibeshine.worker", "major":1, "operation":"encoder"});
+    let op = json!({"interface":"streaming.worker", "major":1, "operation":"encoder"});
     let manifest = |level: &str, section: &str| {
         serde_json::to_vec(&json!({
             "version":2, "drivers":[], "privileges":{"level":level, (section):[op]}
@@ -82,10 +82,10 @@ pub fn exercise(
         Ok(())
     };
     for invalid in [
-        "vibeshine.encode",
-        "vibeshine.amf",
-        "vibeshine.nvenc",
-        "vibeshine.pyrowave",
+        "streaming.encode",
+        "streaming.amf",
+        "streaming.nvenc",
+        "streaming.pyrowave",
         "invalid/id",
     ] {
         write(invalid, json!({}))?;

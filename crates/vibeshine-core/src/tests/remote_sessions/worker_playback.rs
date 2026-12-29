@@ -46,7 +46,7 @@ impl Packages {
             &package,
             &worker,
             br#"{"version":2,"drivers":[],"privileges":{"level":"user","required":[
-            {"interface":"vibeshine.worker","major":1,"operation":"encoder"}
+            {"interface":"streaming.worker","major":1,"operation":"encoder"}
         ]}}"#,
         );
         let dynamic = Command::new("readelf")
@@ -227,7 +227,7 @@ fn decoded_video() {
         if signed && route != "withdrawn" {
             "fixture.ffmpeg/software"
         } else {
-            "vibeshine.encode/software"
+            "streaming.encode/software"
         }
     );
     // Check all channels of every picture, including the startup IDR.

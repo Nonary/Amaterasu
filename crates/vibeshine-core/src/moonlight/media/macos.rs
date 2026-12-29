@@ -492,7 +492,7 @@ mod tests {
             (&mut VecDeque::new(), &mut traces),
         )
         .unwrap();
-        assert_eq!(encoder.selected().unwrap(), "vibeshine.encode/videotoolbox");
+        assert_eq!(encoder.selected().unwrap(), "streaming.encode/videotoolbox");
         assert!(units[0].keyframe);
         for kind in [7, 8, 5] {
             assert!(

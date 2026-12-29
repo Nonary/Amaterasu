@@ -6,21 +6,21 @@
   },
   "modules": [
     {
-      "id": "host.ui",
+      "id": "host.management.console",
       "contract": "web-console/1",
       "targets": [
         "any"
       ]
     },
     {
-      "id": "host.input",
+      "id": "host.input.devices",
       "contract": "vk-hid-evdev/1",
       "targets": [
         "any"
       ]
     },
     {
-      "id": "host.pointer",
+      "id": "host.input.pointer",
       "contract": "pointer-output/1",
       "targets": [
         "x86_64-unknown-linux-gnu",
@@ -28,21 +28,21 @@
       ]
     },
     {
-      "id": "host.desktop-input",
+      "id": "host.input.desktop",
       "contract": "desktop-input/1",
       "targets": [
         "x86_64-pc-windows-msvc"
       ]
     },
     {
-      "id": "host.vhf",
+      "id": "host.input.controller",
       "contract": "vhf-port/1",
       "targets": [
         "x86_64-pc-windows-msvc"
       ]
     },
     {
-      "id": "host.capture",
+      "id": "host.video.capture",
       "contract": "windows-capture/1",
       "targets": [
         "x86_64-pc-windows-msvc"

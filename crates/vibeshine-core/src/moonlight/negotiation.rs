@@ -1965,8 +1965,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the M7 receiver test executable"]
-    fn pyrowave_m7_selects_v3_from_real_describe_and_serverinfo_bits() {
+    #[ignore = "requires the SDK receiver test executable"]
+    fn pyrowave_streaming_selects_v3_from_real_describe_and_serverinfo_bits() {
         use std::io::Write;
         use std::process::{Command, Stdio};
         for (profile, flags, attrs) in [

@@ -26,7 +26,7 @@ use vibeshine_sdk::{
     state::StateStore,
 };
 
-const FFMPEG_PROVIDER: &str = "vibeshine.encode";
+const FFMPEG_PROVIDER: &str = "streaming.encode";
 
 #[cfg(target_os = "linux")]
 use crate::capture::{FrameColor, VirtualFrame, VirtualScreenModule};
@@ -238,12 +238,12 @@ impl EncoderModule {
             "nvenc_legacy" if cfg!(target_os = "freebsd") => {
                 EncoderSelection::Prefer("nvenc".into())
             }
-            "vibeshine.encode/nvenc_legacy" if cfg!(target_os = "freebsd") => {
-                EncoderSelection::Prefer("vibeshine.encode/nvenc".into())
+            "streaming.encode/nvenc_legacy" if cfg!(target_os = "freebsd") => {
+                EncoderSelection::Prefer("streaming.encode/nvenc".into())
             }
             "nvenc_legacy" if cfg!(target_os = "linux") => EncoderSelection::PreferExcluding {
                 preferred: preferred.into(),
-                excluded: vec!["vibeshine.nvenc/nvenc".into()],
+                excluded: vec!["streaming.nvenc/nvenc".into()],
             },
             "amdvce" | "amdvce_experimental" if cfg!(windows) => {
                 EncoderSelection::Require("amdvce_experimental".into())
@@ -253,7 +253,7 @@ impl EncoderModule {
             }
             _ if cfg!(windows) => EncoderSelection::PreferExcluding {
                 preferred: preferred.into(),
-                excluded: vec!["vibeshine.amf/amdvce_experimental".into()],
+                excluded: vec!["streaming.amf/amdvce_experimental".into()],
             },
             _ => EncoderSelection::Prefer(preferred.into()),
         };
@@ -790,45 +790,45 @@ pub fn register_builtin(registry: &mut EncoderRegistry) {
     #[cfg(target_os = "linux")]
     registry.set_color_matrix_support(playback::supports_color_matrix);
     registry.set_backend_order(&[
-        "vibeshine.nvenc/nvenc",
+        "streaming.nvenc/nvenc",
         #[cfg(target_os = "freebsd")]
-        "vibeshine.encode/nvenc",
+        "streaming.encode/nvenc",
         #[cfg(not(target_os = "freebsd"))]
-        "vibeshine.encode/nvenc_legacy",
-        "vibeshine.encode/quicksync",
-        "vibeshine.amf/amdvce_experimental",
-        "vibeshine.encode/amdvce_ffmpeg",
-        "vibeshine.encode/mediafoundation",
-        "vibeshine.encode/vulkan",
-        "vibeshine.encode/vaapi",
-        "vibeshine.encode/videotoolbox",
-        "vibeshine.encode/software",
+        "streaming.encode/nvenc_legacy",
+        "streaming.encode/quicksync",
+        "streaming.amf/amdvce_experimental",
+        "streaming.encode/amdvce_ffmpeg",
+        "streaming.encode/mediafoundation",
+        "streaming.encode/vulkan",
+        "streaming.encode/vaapi",
+        "streaming.encode/videotoolbox",
+        "streaming.encode/software",
     ]);
     registry.add_builtin(
         FFMPEG_PROVIDER,
         Arc::new(vibeshine_encode::FfmpegProvider::default()),
-        diagnostic_logger("vibeshine.encode"),
+        diagnostic_logger("streaming.encode"),
     );
     #[cfg(all(
         target_pointer_width = "64",
         any(target_os = "linux", target_os = "windows")
     ))]
     registry.add_builtin(
-        "vibeshine.nvenc",
+        "streaming.nvenc",
         Arc::new(vibeshine_encode::NvencProvider),
-        diagnostic_logger("vibeshine.nvenc"),
+        diagnostic_logger("streaming.nvenc"),
     );
     #[cfg(target_os = "windows")]
     registry.add_builtin(
-        "vibeshine.amf",
+        "streaming.amf",
         Arc::new(vibeshine_encode::amf::NativeAmf),
-        diagnostic_logger("vibeshine.amf"),
+        diagnostic_logger("streaming.amf"),
     );
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     registry.add_builtin(
-        "vibeshine.pyrowave",
+        "streaming.pyrowave",
         Arc::new(vibeshine_encode::pyrowave::PyroWaveProvider::installed()),
-        diagnostic_logger("vibeshine.pyrowave"),
+        diagnostic_logger("streaming.pyrowave"),
     );
 }
 
@@ -1674,9 +1674,9 @@ mod tests {
                 .unwrap()
         };
 
-        save("vibeshine.encode/software", 4000);
+        save("streaming.encode/software", 4000);
         let software = open(Codec::H264);
-        assert_eq!(software.selected().unwrap(), "vibeshine.encode/software");
+        assert_eq!(software.selected().unwrap(), "streaming.encode/software");
         assert_eq!(
             software
                 .control(EncoderControl::SetBitrate(3_000_000))
@@ -1725,7 +1725,7 @@ mod tests {
                 EncoderControl::SetBitrate(4_000_000)
             ]
         );
-        save("vibeshine.encode/software", 0);
+        save("streaming.encode/software", 0);
         let unlimited = open(Codec::H264);
         assert_eq!(
             ffmpeg.opened.lock().unwrap().last().unwrap().bitrate_bps,

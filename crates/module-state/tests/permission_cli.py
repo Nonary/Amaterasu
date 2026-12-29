@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 
-def operation(name, interface="vibeshine.worker"):
+def operation(name, interface="streaming.worker"):
     return dict(interface=interface, major=1, operation=name)
 
 

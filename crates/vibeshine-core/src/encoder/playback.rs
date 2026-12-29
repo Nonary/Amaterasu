@@ -13,10 +13,10 @@ pub(super) fn supports_color_matrix(route: &str, config: &EncoderConfig) -> bool
         && config.color.hdr.is_none()
         && RtxHdrSettings::from_tuning(&config.tuning).is_ok_and(|rtx| !rtx.enabled)
         && match route {
-            "vibeshine.nvenc/nvenc"
-            | "vibeshine.encode/nvenc_legacy"
-            | "vibeshine.encode/software" => true,
-            "vibeshine.pyrowave/pyrowave" => config.color.space == ColorSpace::Bt709,
+            "streaming.nvenc/nvenc"
+            | "streaming.encode/nvenc_legacy"
+            | "streaming.encode/software" => true,
+            "streaming.pyrowave/pyrowave" => config.color.space == ColorSpace::Bt709,
             _ => false,
         }
 }
@@ -112,7 +112,7 @@ fn playback_pins_one_reviewed_package_until_restart() {
     )
     .unwrap();
     let install = |version| {
-        let image = package_worker(vec![version], br#"{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"vibeshine.worker","major":1,"operation":"encoder"}]}}"#).unwrap();
+        let image = package_worker(vec![version], br#"{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}"#).unwrap();
         let signature = key.sign(&signing_message("example.encoder", &image).unwrap());
         fs::write(dir.join("sig"), signature.to_bytes()).unwrap();
         fs::write(dir.join("worker"), image).unwrap();

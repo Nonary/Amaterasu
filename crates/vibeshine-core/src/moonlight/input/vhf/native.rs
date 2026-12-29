@@ -39,7 +39,7 @@ pub(super) fn connect(logger: &Logger) -> io::Result<Driver> {
     let provider = Provider::selected().unwrap_or_else(|_| {
         let _ = logger.log_warning(
             "VHF provider update unavailable",
-            "The selected host.vhf release could not be verified or loaded",
+            "The selected host.input.controller release could not be verified or loaded",
             "The controller uses the bundled driver interface",
         );
         Provider::default()

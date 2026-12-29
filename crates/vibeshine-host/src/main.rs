@@ -449,18 +449,18 @@ fn start_installed_bundle(config: &Path) -> Result<(), Error> {
     // Keep the deployment's native companions when the executable moves
     // into its package store. Respect explicitly configured libraries.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("VIBESHINE_PYROWAVE_LIBRARY").is_none_or(|value| value.is_empty()) {
+    if std::env::var_os("STREAMING_PYROWAVE_LIBRARY").is_none_or(|value| value.is_empty()) {
         child.env(
-            "VIBESHINE_PYROWAVE_LIBRARY",
+            "STREAMING_PYROWAVE_LIBRARY",
             original
                 .with_file_name("pyrowave")
                 .join("libpyrowave-shared.so.1.0.0"),
         );
     }
     #[cfg(windows)]
-    if std::env::var_os("VIBESHINE_TRUEHDR_LIBRARY").is_none() {
+    if std::env::var_os("STREAMING_TRUEHDR_LIBRARY").is_none() {
         child.env(
-            "VIBESHINE_TRUEHDR_LIBRARY",
+            "STREAMING_TRUEHDR_LIBRARY",
             original.with_file_name("vibeshine_truehdr.dll"),
         );
     }

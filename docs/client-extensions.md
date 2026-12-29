@@ -19,7 +19,7 @@ The default distribution registers [Vibeshine remote sessions](remote-sessions.m
 | Offer a local resource to selected providers | [`client::Service`](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/client/routes.rs) with a versioned descriptor and an explicit grant | [Desktop text](../sdk/modules/host/desktop-clipboard/src/lib.rs) |
 | Observe PLAY, pause and disconnect or change media on a provider thread | [Session and stream hooks](session-hooks.md) | [Controller profile](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs) |
 
-Use `vibeshine-sdk` with `interfaces` for an in-process implementation or `worker` to publish a signed one. All components in this tree use [SDK 0.7.0](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#moving-from-06-to-07). Build the host and workers together. Interface and layer workers negotiate the current wire format at startup. The client protocol has its own interface version, `vibeshine.client-protocol/2`.
+Use `streaming-host-sdk` with `interfaces` for an in-process implementation or `worker` to publish a signed one. All components in this tree use [SDK 0.7.0](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#moving-from-06-to-07). Build the host and workers together. Interface and layer workers negotiate the current wire format at startup. The client protocol has its own interface version, `streaming.client-protocol/2`.
 
 ## Follow a request
 
@@ -132,18 +132,18 @@ The `vibeshine-host` package produces the `vibeshine-core` executable. Its indep
 | `VIBESHINE_SESSION_HOOKS` | The optional Linux hook graph. It can contain just client listeners or both client and session hooks. |
 | `VIBESHINE_DESKTOP_TEXT_GRANTS` | A JSON array of owners and allowed operations (`read`, `write`). Setting the array replaces the defaults. `[]` disables the service. Unset grants both methods to the bundled primary only when selected by default. Device permissions still apply. |
 
-For a third-party build, follow the [standalone SDK archive guide](https://github.com/Nonary/Streaming-SDK/blob/main/host/client-workers.md). Use the [worker prerequisites and signing procedure](session-hooks.md#try-the-signed-example-on-linux). If the host runs as root, specify a non-root `worker_account` with numeric `uid` and `gid` in each operator file. For a signed client protocol, build `cargo build --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-apollo --features worker --bin vibeshine-apollo-worker`. Sign that artifact under `vibeshine.apollo-compat` and use an operator file like this one.
+For a third-party build, follow the [standalone SDK archive guide](https://github.com/Nonary/Streaming-SDK/blob/main/host/client-workers.md). Use the [worker prerequisites and signing procedure](session-hooks.md#try-the-signed-example-on-linux). If the host runs as root, specify a non-root `worker_account` with numeric `uid` and `gid` in each operator file. For a signed client protocol, build `cargo build --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-apollo --features worker --bin streaming-host-apollo-worker`. Sign that artifact under `streaming.apollo-compat` and use an operator file like this one.
 
 ```json
 {
   "providers": [{
     "package": {
-      "id": "vibeshine.apollo-compat",
+      "id": "streaming.apollo-compat",
       "pinned_key": "plugin.pem",
       "signature": "plugin.sig",
       "executable": "worker"
     },
-    "interface": "vibeshine.client-protocol",
+    "interface": "streaming.client-protocol",
     "major": 2
   }]
 }

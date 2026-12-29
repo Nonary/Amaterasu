@@ -109,16 +109,16 @@ $passed = 'test result: ok\. [1-9][0-9]* passed; 0 failed'
 Write-Report 'running'
 try {
     if (-not $Performance -and -not $IsolationOnly) {
-        Invoke-Fixture sdk vibeshine_sdk '--skip recording_cost_at_stream_cadence --test-threads=1' $passed
-        Invoke-Fixture peers vibeshine_sdk_sandbox "peers:: $serial" 'provisioning_sees_only_the_approved_transport_and_endpoint'
-        Invoke-Fixture selectors vibeshine_sdk_security "session::tests:: $serial" 'scopes_intersect_and_missing_identifiers_never_match'
+        Invoke-Fixture sdk streaming_host_sdk '--skip recording_cost_at_stream_cadence --test-threads=1' $passed
+        Invoke-Fixture peers streaming_sandbox "peers:: $serial" 'provisioning_sees_only_the_approved_transport_and_endpoint'
+        Invoke-Fixture selectors streaming_security "session::tests:: $serial" 'scopes_intersect_and_missing_identifiers_never_match'
         Invoke-Fixture combinations combinations $serial 'consent_only_applies_to_the_exact_selection_and_never_adds_an_operation'
-        Invoke-Fixture interfaces vibeshine_module_state "interfaces:: $serial" $passed
+        Invoke-Fixture interfaces streaming_host_plugins "interfaces:: $serial" $passed
     }
     if (-not $Performance) {
-        Invoke-Fixture broker vibeshine_module_state "module::backend::media:: permissions:: $serial" 'retirement_unblocks_tcp_write_without_affecting_another_worker'
+        Invoke-Fixture broker streaming_host_plugins "module::backend::media:: permissions:: $serial" 'retirement_unblocks_tcp_write_without_affecting_another_worker'
         Invoke-Fixture grants permissions '' '(?s)Signed file and network consent, delivery, deployment denial and read-only use passed\..*Named UDP/TCP grants, caller scope, recovery, revocation and AppContainer isolation passed\.'
-        Invoke-Fixture launcher vibeshine_worker_windows "--include-ignored --skip full_trust_worker $serial" 'native_job_inherits_only_selected_pipes_and_cleans_up'
+        Invoke-Fixture launcher streaming_worker_windows "--include-ignored --skip full_trust_worker $serial" 'native_job_inherits_only_selected_pipes_and_cleans_up'
         Invoke-Fixture user worker_isolation '' '(?s)Signed v3 file and network grant sequence and withdrawal passed\..*windows sandbox denied ambient file and network access'
     }
     if (-not $Performance -and -not $IsolationOnly) {
@@ -127,9 +127,9 @@ try {
         Invoke-Fixture frame vibeshine_core "signed_frame_plan_requires_specific_authority_on_every_play $ignored" $passed
         Invoke-Fixture endpoints vibeshine_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
         Invoke-Fixture controls vibeshine_core "extensions::controls::tests:: launch_plan_ $serial" $passed
-        Invoke-Fixture audio vibeshine_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'
+        Invoke-Fixture audio streaming_host_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'
         if ($privileged) {
-            Invoke-Fixture fulltrust vibeshine_worker_windows "full_trust_worker_rechecks_identity_approval_and_cleanup $ignored" $passed
+            Invoke-Fixture fulltrust streaming_worker_windows "full_trust_worker_rechecks_identity_approval_and_cleanup $ignored" $passed
             Invoke-Fixture native vibeshine_core "signed_native_provider $ignored" 'test result: ok\. 2 passed'
             Invoke-Fixture coexistence mixed_authorities "signed_mixed_authorities $ignored" 'MIXED_TIMINGS '
         } else {
@@ -141,7 +141,7 @@ try {
             if ($privileged) {
                 Invoke-Fixture "mixed-$i" mixed_authorities "signed_mixed_authorities $ignored" 'MIXED_TIMINGS '
             }
-            Invoke-Fixture "trace-$i" vibeshine_sdk "recording_cost_at_stream_cadence $ignored" '500 Hz producer:'
+            Invoke-Fixture "trace-$i" streaming_host_sdk "recording_cost_at_stream_cadence $ignored" '500 Hz producer:'
             foreach ($j in 0,1,2) {
                 $depth = @(0,1,3)[($i+$j)%3]
                 Invoke-Fixture "layers-$i-$depth" plugin_baseline "15000 $depth 1000" 'hooks_per_stage,iteration,elapsed_ns'

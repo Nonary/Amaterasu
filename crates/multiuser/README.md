@@ -127,7 +127,7 @@ Use a direct game executable whose lifetime follows the game. The profile worker
 
 ### HDR and high refresh on the extended display
 
-On the profile host, select `virtual_display_mode=per_client`, `virtual_display_layout=extended`, `dd_refresh_rate_option=auto` and `dd_hdr_option=auto`. For PyroWave, enable `pyrowave=true` and set `VIBESHINE_PYROWAVE_LIBRARY` in that host's environment to the absolute path of the trusted encoder DLL before starting it. Keep the library in a location protected from modification by other users.
+On the profile host, select `virtual_display_mode=per_client`, `virtual_display_layout=extended`, `dd_refresh_rate_option=auto` and `dd_hdr_option=auto`. For PyroWave, enable `pyrowave=true` and set `STREAMING_PYROWAVE_LIBRARY` in that host's environment to the absolute path of the trusted encoder DLL before starting it. Keep the library in a location protected from modification by other users.
 
 On a Tsuki client with an HDR-capable output, request both the video profile and the mode. For example, use `--profile=pyrowave10-hdr --mode=1280x720x120 --bitrate=60000` for the game stream. A 120 Hz mode alone does not request HDR. Check the display's active refresh rate and HDR state, the negotiated stream format, and the client's delivered frame rate separately. Capture, encoding, network and decoding can all limit frame delivery.
 

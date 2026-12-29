@@ -1,6 +1,6 @@
 # GameStream and PyroWave compatibility
 
-Select PyroWave in a client that already decodes it. Keep the client's pairing, launch, transport and decoder. V3 accepts existing protocols directly, without the Vibeshine SDK, M7 or a common-c patch. Ordinary GameStream clients continue to use H.264, HEVC or AV1.
+Select PyroWave in a client that already decodes it. Keep the client's pairing, launch, transport and decoder. V3 accepts existing protocols directly, without requiring a particular SDK or a common-c patch. Ordinary GameStream clients continue to use H.264, HEVC or AV1.
 
 ## What V3 accepts
 
@@ -20,12 +20,12 @@ Two clients can send the same unmarked format 3 request while expecting differen
 
 ## Verify locally on Linux
 
-With recursive clones of Amaterasu and Tsuki side by side, run `python3 scripts/check_stream_compat.py --standard`. The test compiles against Amaterasu’s pinned `sdk/client/include/stream_compat.h` and links Tsuki’s receiver library. The [test receiver](../crates/vibeshine-core/tests/stream_compat_oracle.c) exercises M7's negotiation and reassembly against V3. It checks native bytes, legacy packets, record loss, capture timing and PYRF repair. The standard checks decode H.264, HEVC and AV1 with FFmpeg after dropping a packet.
+From an Amaterasu checkout with the SDK submodule initialized, run `python3 scripts/check_stream_compat.py --standard`. The test compiles against Amaterasu’s pinned `sdk/client/include/stream_compat.h` and links the receiver library from the same SDK revision. The [test receiver](../crates/vibeshine-core/tests/stream_compat_oracle.c) exercises SDK negotiation and reassembly against V3. It checks native bytes, legacy packets, record loss, capture timing and PYRF repair. The standard checks decode H.264, HEVC and AV1 with FFmpeg after dropping a packet.
 
 The following independent checks are optional. Their source trees and binaries are test inputs only.
 
 * `--pyrolight-src DIR` uses the unmodified [Pyrolight negotiation headers](https://github.com/karsyboy/moonlight-common-c/tree/cc80b4f1994831d3c96f899f446f9af268315adf/src) in DIR against V3's real offers for all four profiles.
 * `--foundation-src DIR` checks the inner packets with the [Foundation parser](https://github.com/qiin2333/moonlight-common-c/tree/819c721657926e961f74af957fce734c06d0a695/src) in DIR.
-* `--pyrowave-dir DIR` uses M7's native build directory containing `fixture` and `libm7pyro.a`. A Vulkan encoder generates a known image. The V3 packetizer and M7 receiver carry it to the decoder, then the test checks luma and chroma samples. This covers 14 profile and framing combinations.
+* `--pyrowave-dir DIR` uses the client’s native build directory containing `fixture` and `libstreaming_client_pyro.a`. A Vulkan encoder generates a known image. The V3 packetizer and SDK receiver carry it to the decoder, then the test checks luma and chroma samples. This covers 14 profile and framing combinations.
 
 These checks run locally without pairing or connecting to a live desktop.

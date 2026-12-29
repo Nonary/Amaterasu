@@ -1237,10 +1237,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "stream-compat"
-version = "0.1.0"
-
-[[package]]
 name = "streaming-abi"
 version = "0.1.0"
 dependencies = [
@@ -1250,23 +1246,53 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "stream-compat",
+ "streaming-compat",
+ "streaming-host-network-reporting",
  "streaming-host-plugins",
+ "streaming-host-sdk",
+ "streaming-host-seat-helpers",
  "streaming-host-services",
- "streaming-seat-helpers",
+ "streaming-host-web-console",
+ "streaming-portable",
+ "streaming-portable-session",
+ "streaming-sandbox",
+ "streaming-security",
  "streaming-updates",
- "streaming-web-console",
- "tsuki-sdk",
- "vibeshine-network-reporting",
- "vibeshine-portable",
- "vibeshine-portable-session",
- "vibeshine-sdk",
- "vibeshine-sdk-sandbox",
- "vibeshine-sdk-security",
 ]
 
 [[package]]
-name = "streaming-device-output"
+name = "streaming-compat"
+version = "0.1.0"
+
+[[package]]
+name = "streaming-host-apollo"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-audio"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libloading",
+ "streaming-host-sdk",
+ "windows",
+]
+
+[[package]]
+name = "streaming-host-desktop-clipboard"
+version = "0.1.0"
+dependencies = [
+ "streaming-host-sdk",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "streaming-host-device-output"
 version = "0.1.0"
 dependencies = [
  "libloading",
@@ -1274,6 +1300,94 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "streaming-host-display-engine"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "streaming-host-sdk",
+ "streaming-host-virtual-screen",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "streaming-host-encode"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "libloading",
+ "pkg-config",
+ "rustix",
+ "streaming-host-encode-pyrowave",
+ "streaming-host-encode-truehdr",
+ "streaming-host-priority",
+ "streaming-host-sdk",
+ "streaming-updates",
+ "windows",
+]
+
+[[package]]
+name = "streaming-host-encode-pyrowave"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "rustix",
+ "streaming-host-encode-truehdr",
+ "streaming-host-priority",
+ "streaming-host-sdk",
+ "windows",
+]
+
+[[package]]
+name = "streaming-host-encode-truehdr"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libloading",
+ "streaming-host-sdk",
+ "windows",
+]
+
+[[package]]
+name = "streaming-host-input"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "streaming-updates",
+]
+
+[[package]]
+name = "streaming-host-input-devices"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "rustix",
+ "streaming-host-device-output",
+ "streaming-host-input",
+ "streaming-host-layers",
+ "streaming-host-sdk",
+ "streaming-input",
+ "streaming-usbip",
+ "windows",
+]
+
+[[package]]
+name = "streaming-host-layers"
+version = "0.1.0"
+dependencies = [
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-network-reporting"
+version = "0.1.0"
 
 [[package]]
 name = "streaming-host-plugins"
@@ -1294,43 +1408,119 @@ dependencies = [
  "serde_json",
  "sha2",
  "socket2",
+ "streaming-host-display-engine",
+ "streaming-host-sdk",
  "streaming-host-services",
- "vibeshine-display-engine",
- "vibeshine-sdk",
- "vibeshine-sdk-sandbox",
- "vibeshine-sdk-security",
+ "streaming-sandbox",
+ "streaming-security",
  "zeroize",
+]
+
+[[package]]
+name = "streaming-host-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
+name = "streaming-host-remote-sessions"
+version = "0.1.0"
+dependencies = [
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-sdk"
+version = "0.7.0"
+dependencies = [
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "streaming-host-seat-helpers"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "streaming-updates",
+ "tempfile",
 ]
 
 [[package]]
 name = "streaming-host-services"
 version = "0.1.0"
 dependencies = [
- "vibeshine-network-reporting",
- "vibeshine-sdk",
+ "streaming-host-network-reporting",
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-steam-library"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libc",
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-virtual-screen"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+ "rustix",
+ "serde",
+ "serde_json",
+ "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-web-console"
+version = "0.1.0"
+dependencies = [
+ "streaming-updates",
 ]
 
 [[package]]
 name = "streaming-input"
 version = "0.1.0"
-dependencies = [
- "libloading",
- "serde_json",
- "streaming-updates",
-]
 
 [[package]]
-name = "streaming-layers"
-version = "0.1.0"
+name = "streaming-portable"
+version = "1.0.0"
+
+[[package]]
+name = "streaming-portable-session"
+version = "1.0.0"
 dependencies = [
- "vibeshine-sdk",
+ "streaming-host-sdk",
+ "streaming-portable",
 ]
 
 [[package]]
 name = "streaming-redirection"
 version = "0.1.0"
 dependencies = [
- "vibeshine-desktop-clipboard",
+ "streaming-host-desktop-clipboard",
+]
+
+[[package]]
+name = "streaming-sandbox"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "streaming-host-sdk",
+ "streaming-security",
+ "streaming-worker-windows",
 ]
 
 [[package]]
@@ -1342,12 +1532,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "streaming-seat-helpers"
+name = "streaming-security"
 version = "0.1.0"
 dependencies = [
- "sha2",
- "streaming-updates",
- "tempfile",
+ "serde",
+ "streaming-host-sdk",
 ]
 
 [[package]]
@@ -1372,10 +1561,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "streaming-web-console"
+name = "streaming-worker-windows"
 version = "0.1.0"
 dependencies = [
- "streaming-updates",
+ "streaming-host-sdk",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1511,15 +1701,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsuki-sdk"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1593,28 +1774,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vibeshine"
 version = "0.1.0"
 dependencies = [
+ "streaming-host-network-reporting",
+ "streaming-host-sdk",
  "streaming-host-services",
- "vibeshine-network-reporting",
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-apollo"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-audio"
-version = "0.1.0"
-dependencies = [
- "cc",
- "libloading",
- "vibeshine-sdk",
- "windows",
 ]
 
 [[package]]
@@ -1640,28 +1802,28 @@ dependencies = [
  "serde_json",
  "socket2",
  "streaming-abi",
- "streaming-device-output",
+ "streaming-host-apollo",
+ "streaming-host-audio",
+ "streaming-host-device-output",
+ "streaming-host-display-engine",
+ "streaming-host-encode",
+ "streaming-host-encode-pyrowave",
+ "streaming-host-input-devices",
+ "streaming-host-network-reporting",
+ "streaming-host-priority",
+ "streaming-host-remote-sessions",
+ "streaming-host-sdk",
+ "streaming-host-steam-library",
+ "streaming-portable-session",
  "streaming-redirection",
  "streaming-sdk",
+ "streaming-security",
  "streaming-usbip",
  "subtle",
  "vibeshine",
- "vibeshine-apollo",
- "vibeshine-audio",
- "vibeshine-display-engine",
- "vibeshine-encode",
- "vibeshine-encode-pyrowave",
  "vibeshine-gamepad-reports",
- "vibeshine-input-devices",
  "vibeshine-module-state",
  "vibeshine-multiuser",
- "vibeshine-network-reporting",
- "vibeshine-portable-session",
- "vibeshine-priority",
- "vibeshine-remote-sessions",
- "vibeshine-sdk",
- "vibeshine-sdk-security",
- "vibeshine-steam-library",
  "vibeshine-windows-capture",
  "webpki-roots",
  "windows",
@@ -1671,71 +1833,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "vibeshine-desktop-clipboard"
-version = "0.1.0"
-dependencies = [
- "vibeshine-sdk",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vibeshine-display-engine"
-version = "0.1.0"
-dependencies = [
- "cc",
- "rustix",
- "serde",
- "serde_json",
- "vibeshine-sdk",
- "vibeshine-virtual-screen",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vibeshine-encode"
-version = "0.1.0"
-dependencies = [
- "cc",
- "libc",
- "libloading",
- "pkg-config",
- "rustix",
- "streaming-updates",
- "vibeshine-encode-pyrowave",
- "vibeshine-encode-truehdr",
- "vibeshine-priority",
- "vibeshine-sdk",
- "windows",
-]
-
-[[package]]
-name = "vibeshine-encode-pyrowave"
-version = "0.1.0"
-dependencies = [
- "libloading",
- "rustix",
- "vibeshine-encode-truehdr",
- "vibeshine-priority",
- "vibeshine-sdk",
- "windows",
-]
-
-[[package]]
-name = "vibeshine-encode-truehdr"
-version = "0.1.0"
-dependencies = [
- "cc",
- "libloading",
- "vibeshine-sdk",
- "windows",
-]
-
-[[package]]
 name = "vibeshine-gamepad-reports"
 version = "0.1.0"
 dependencies = [
- "vibeshine-sdk",
+ "streaming-host-sdk",
 ]
 
 [[package]]
@@ -1746,41 +1847,26 @@ dependencies = [
  "rustix",
  "serde_json",
  "streaming-abi",
- "streaming-device-output",
- "streaming-input",
+ "streaming-host-apollo",
+ "streaming-host-device-output",
+ "streaming-host-input",
+ "streaming-host-network-reporting",
+ "streaming-host-priority",
+ "streaming-host-remote-sessions",
+ "streaming-host-sdk",
+ "streaming-host-seat-helpers",
+ "streaming-host-web-console",
+ "streaming-portable-session",
  "streaming-redirection",
  "streaming-sdk",
- "streaming-seat-helpers",
+ "streaming-security",
  "streaming-updates",
- "streaming-web-console",
  "vibeshine",
- "vibeshine-apollo",
  "vibeshine-core",
  "vibeshine-module-state",
  "vibeshine-multiuser",
- "vibeshine-network-reporting",
- "vibeshine-portable-session",
- "vibeshine-priority",
- "vibeshine-remote-sessions",
- "vibeshine-sdk",
- "vibeshine-sdk-security",
  "vibeshine-windows-capture",
  "zeroize",
-]
-
-[[package]]
-name = "vibeshine-input-devices"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "libc",
- "rustix",
- "streaming-device-output",
- "streaming-input",
- "streaming-layers",
- "streaming-usbip",
- "vibeshine-sdk",
- "windows",
 ]
 
 [[package]]
@@ -1799,11 +1885,11 @@ dependencies = [
  "sha2",
  "streaming-abi",
  "streaming-host-plugins",
+ "streaming-host-sdk",
+ "streaming-sandbox",
  "streaming-sdk",
+ "streaming-security",
  "vibeshine",
- "vibeshine-sdk",
- "vibeshine-sdk-sandbox",
- "vibeshine-sdk-security",
  "webpki-roots",
 ]
 
@@ -1812,96 +1898,12 @@ name = "vibeshine-multiuser"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
- "streaming-seat-helpers",
+ "streaming-host-sdk",
+ "streaming-host-seat-helpers",
  "vibeshine",
  "vibeshine-gamepad-reports",
- "vibeshine-sdk",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "vibeshine-network-reporting"
-version = "0.1.0"
-
-[[package]]
-name = "vibeshine-portable"
-version = "1.0.0"
-
-[[package]]
-name = "vibeshine-portable-session"
-version = "1.0.0"
-dependencies = [
- "vibeshine-portable",
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-priority"
-version = "0.1.0"
-dependencies = [
- "libc",
- "rustix",
-]
-
-[[package]]
-name = "vibeshine-remote-sessions"
-version = "0.1.0"
-dependencies = [
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-sdk"
-version = "0.7.0"
-dependencies = [
- "rustix",
- "semver",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vibeshine-sdk-sandbox"
-version = "0.1.0"
-dependencies = [
- "rustix",
- "serde",
- "serde_json",
- "vibeshine-sdk",
- "vibeshine-sdk-security",
- "vibeshine-worker-windows",
-]
-
-[[package]]
-name = "vibeshine-sdk-security"
-version = "0.1.0"
-dependencies = [
- "serde",
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-steam-library"
-version = "0.1.0"
-dependencies = [
- "image",
- "libc",
- "vibeshine-sdk",
-]
-
-[[package]]
-name = "vibeshine-virtual-screen"
-version = "0.1.0"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
- "rustix",
- "serde",
- "serde_json",
- "vibeshine-sdk",
 ]
 
 [[package]]
@@ -1911,18 +1913,10 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "streaming-host-sdk",
  "streaming-updates",
  "vibeshine",
- "vibeshine-sdk",
  "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vibeshine-worker-windows"
-version = "0.1.0"
-dependencies = [
- "vibeshine-sdk",
  "windows-sys 0.61.2",
 ]
 

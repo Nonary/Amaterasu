@@ -31,7 +31,7 @@ def build(root, package, example=None):
     command += ["build" if example else "test", "-p", package, "--release",
                 "--locked", "--offline", "--message-format=json-render-diagnostics"]
     command += ["--example", example] if example else ["--lib", "--no-run"]
-    if package == "vibeshine-sdk":
+    if package == "streaming-host-sdk":
         command += ["--features", "worker"]
     output = subprocess.check_output(command, cwd=root, text=True)
     messages = (json.loads(line) for line in output.splitlines() if line.startswith("{"))
@@ -108,7 +108,7 @@ def main():
     tools = {"receiver": str(Path(shutil.which(args.receiver)).resolve()),
              "ffmpeg": str(Path(shutil.which(args.ffmpeg)).resolve()),
              "worker": build(ROOT, "vibeshine-core", "ffmpeg_worker"),
-             "plan": build(ROOT / "sdk/host", "vibeshine-sdk", "frame_plan"),
+             "plan": build(ROOT / "sdk/host", "streaming-host-sdk", "frame_plan"),
              "test": build(ROOT, "vibeshine-core")}
     manifests = {k: hashlib.sha256(Path(v).read_bytes()).hexdigest() for k, v in tools.items()}
     (out / "sha256.json").write_text(json.dumps(manifests, indent=2) + "\n")

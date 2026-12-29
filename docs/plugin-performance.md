@@ -163,7 +163,7 @@ done
 
 Each timed sample sends an eight-byte token through capture and video workers with the selected number of hooks per stage. The harness checks hook order and token identity outside the timer. Discarded warmup samples precede the CSV. This measures scheduling, queues and callbacks. It excludes codec work, OS isolation and GPU transfer.
 
-For an offscreen GPU comparison set `VIBESHINE_PYROWAVE_LIBRARY` to the selected runtime and `VIBESHINE_TEST_PYROWAVE_ADAPTER` to the render node. The following Linux test submits a repeated DMA-BUF pattern at 157 fps. It measures submit through poll at 1440p output, with alternating 1440p and 4K sources. Each leg warms up for 32 frames.
+For an offscreen GPU comparison set `STREAMING_PYROWAVE_LIBRARY` to the selected runtime and `VIBESHINE_TEST_PYROWAVE_ADAPTER` to the render node. The following Linux test submits a repeated DMA-BUF pattern at 157 fps. It measures submit through poll at 1440p output, with alternating 1440p and 4K sources. Each leg warms up for 32 frames.
 
 ```sh
 PYRO_SAMPLES=785 PYRO_PACED=1 codex-project-build cargo test --locked --release \

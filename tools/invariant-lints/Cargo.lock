@@ -452,6 +452,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "streaming-host-network-reporting"
+version = "0.1.0"
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -560,16 +564,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
-name = "vibeshine-network-reporting"
-version = "0.1.0"
-
-[[package]]
 name = "vibeshine_invariants"
 version = "0.1.0"
 dependencies = [
  "clippy_utils",
  "dylint_linting",
- "vibeshine-network-reporting",
+ "streaming-host-network-reporting",
 ]
 
 [[package]]

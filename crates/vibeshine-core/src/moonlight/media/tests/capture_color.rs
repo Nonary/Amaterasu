@@ -145,7 +145,7 @@ fn live_pyrowave_hdr_launch_qualifies_real_output() {
     let catalog = serde_json::to_value(settings.catalog().unwrap()).unwrap();
     for (id, values) in [
         (
-            "vibeshine.virtual-screen",
+            "streaming.virtual-screen",
             [("connector".into(), json!(connector))].into(),
         ),
         (

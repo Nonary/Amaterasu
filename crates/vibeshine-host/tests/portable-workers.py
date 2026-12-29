@@ -54,7 +54,7 @@ def exercise(directory, legacy, v2):
     # Verify a normal release-sized package inside the existing startup budget.
     worker = build("session_hooks", "--manifest-path", SDK / "Cargo.toml", "--release",
                    "--features", "worker", "--example", "session_hooks")
-    runtime = ctypes.CDLL(str(build("vibeshine_portable", "--manifest-path",
+    runtime = ctypes.CDLL(str(build("streaming_portable", "--manifest-path",
                                     SDK / "portable/Cargo.toml", "--lib")))
     runtime.vs_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
     runtime.vs_close.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
@@ -84,9 +84,9 @@ def exercise(directory, legacy, v2):
     # Only a freshly built SDK sample and a disposable publisher enter this deployment.
     os.umask(0o077)
     shutil.copyfile(SDK / "examples/session_hooks.json", directory / "session.json")
-    grants = [dict(interface="vibeshine.worker", major=1, operation=op)
+    grants = [dict(interface="streaming.worker", major=1, operation=op)
               for op in ("state", "settings")]
-    grants.append(dict(interface="vibeshine.session", major=1, operation="current"))
+    grants.append(dict(interface="streaming.session", major=1, operation="current"))
     manifest = dict(version=2, drivers=[], reuse="after_process_exit",
                     privileges=dict(level="user", required=grants))
     (directory / "manifest").write_text(json.dumps(manifest))

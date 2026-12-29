@@ -39,7 +39,7 @@ fn host_channels_persist_across_processes_and_respect_custom_sources() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["id"] == "host.ui" && entry["configured"] == true)
+            .any(|entry| entry["id"] == "host.management.console" && entry["configured"] == true)
     );
     for channel in ["pre-release", "stable"] {
         assert_eq!(report(&["channel", channel], false)["channel"], channel);
@@ -89,7 +89,7 @@ fn launcher_selects_only_the_installed_verified_bundle() {
     )
     .unwrap();
     // A disposable executable acknowledges exactly the arguments it received.
-    let image = b"#!/bin/sh\nprintf '%s\\n' \"$@\" \"$VIBESHINE_PYROWAVE_LIBRARY\"\n";
+    let image = b"#!/bin/sh\nprintf '%s\\n' \"$@\" \"$STREAMING_PYROWAVE_LIBRARY\"\n";
     fs::write(root.join("fixture"), image).unwrap();
     let target = format!("linux-{}", std::env::consts::ARCH);
     assert!(
@@ -124,7 +124,7 @@ fn launcher_selects_only_the_installed_verified_bundle() {
         Command::new(env!("CARGO_BIN_EXE_vibeshine-core"))
             .current_dir(&root)
             .args(["serve", "test.sqlite", "--init-port", "50001"])
-            .env_remove("VIBESHINE_PYROWAVE_LIBRARY")
+            .env_remove("STREAMING_PYROWAVE_LIBRARY")
             .env("VIBESHINE_BUNDLE_UPDATES", root.join("bundle.json"))
             .env("VIBESHINE_WEB_DIR", root.join("missing-assets"))
             .output()

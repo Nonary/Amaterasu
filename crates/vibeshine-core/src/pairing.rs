@@ -463,7 +463,7 @@ impl Pairing {
             return false;
         }
         let expected = hash(&[
-            b"Tsuki-QR-v1",
+            b"Streaming-QR-v1",
             &hash(&[&self.host.cert]),
             &hash(&[&attempt.cert]),
             secret,
@@ -660,7 +660,7 @@ impl Pairing {
         attempt.stage = Stage::Approved(approval.key);
         attempt.expires = Instant::now() + lifetime;
         let marker = if approval.qr {
-            "<TsukiPairQR>1</TsukiPairQR>"
+            "<PairingQRApproved>1</PairingQRApproved>"
         } else {
             ""
         };

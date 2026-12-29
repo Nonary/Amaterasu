@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [target.'cfg(windows)'.dependencies]
-streaming-seat-helpers = { path = "../../sdk/modules/seat-helpers" }
+streaming-seat-helpers = { package = "streaming-host-seat-helpers", path = "../../sdk/modules/seat-helpers" }
 getrandom = "0.3"
 zeroize = "1"
 vibeshine-gamepad-reports = { path = "../gamepad-reports" }
@@ -40,7 +40,7 @@ windows-sys = { version = "0.61", features = [
 windows-sys = { version = "0.61", features = ["Win32_UI_Input"] }
 
 [dev-dependencies]
-streaming-seat-helpers = { path = "../../sdk/modules/seat-helpers" }
+streaming-seat-helpers = { package = "streaming-host-seat-helpers", path = "../../sdk/modules/seat-helpers" }
 vibeshine-gamepad-reports = { path = "../gamepad-reports" }
 vibeshine = { path = "../.." }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests", "json", "interfaces"] }

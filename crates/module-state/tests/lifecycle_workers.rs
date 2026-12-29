@@ -166,9 +166,9 @@ mod linux {
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         let protocol = if legacy {
-            "vibeshine.interfaces.v1"
+            "streaming.interfaces.v1"
         } else {
-            "vibeshine.interfaces.v3"
+            "streaming.interfaces.v3"
         };
         send(
             &mut output,

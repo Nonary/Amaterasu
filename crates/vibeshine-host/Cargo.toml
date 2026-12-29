@@ -19,19 +19,19 @@ bundled = ["dep:vibeshine-apollo"]
 [dependencies]
 streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers"] }
 streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
-streaming-web-console = { path = "../../sdk/modules/web-console" }
-streaming-device-output = { path = "../../sdk/modules/device-output" }
-streaming-input = { path = "../../sdk/modules/input", features = ["updates"] }
+streaming-web-console = { package = "streaming-host-web-console", path = "../../sdk/modules/web-console" }
+streaming-device-output = { package = "streaming-host-device-output", path = "../../sdk/modules/device-output" }
+streaming-host-input = { path = "../../sdk/modules/host/input" }
 streaming-updates.workspace = true
-vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions", optional = true }
+vibeshine-remote-sessions = { package = "streaming-host-remote-sessions", path = "../../sdk/modules/host/remote-sessions", optional = true }
 vibeshine = { path = "../.." }
-vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat", optional = true }
+vibeshine-apollo = { package = "streaming-host-apollo", path = "../../sdk/modules/host/apollo-compat", optional = true }
 vibeshine-core = { path = "../vibeshine-core" }
 streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"], optional = true }
 vibeshine-module-state = { path = "../module-state" }
-vibeshine-priority = { path = "../../sdk/modules/host/priority" }
+vibeshine-priority = { package = "streaming-host-priority", path = "../../sdk/modules/host/priority" }
 vibeshine-sdk = { workspace = true, features = ["interfaces"] }
-vibeshine-network-reporting = { path = "../../sdk/host-plugins/reporting" }
+vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "../../sdk/host-plugins/reporting" }
 serde_json = "1"
 zeroize = "1"
 
@@ -42,7 +42,7 @@ ctrlc = { version = "3.5", features = ["termination"] }
 vibeshine-windows-capture = { path = "../windows-capture" }
 
 [target.'cfg(windows)'.dependencies]
-streaming-seat-helpers = { path = "../../sdk/modules/seat-helpers" }
+streaming-seat-helpers = { package = "streaming-host-seat-helpers", path = "../../sdk/modules/seat-helpers" }
 vibeshine-multiuser = { path = "../multiuser", optional = true }
 
 vibeshine-sdk-security = { workspace = true, optional = true }

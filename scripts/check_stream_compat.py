@@ -10,8 +10,8 @@ import tempfile
 
 HOST = Path(__file__).resolve().parents[1]
 TESTS = [
-    "pyrowave_m7_selects_v3_from_real_describe_and_serverinfo_bits",
-    "pyrowave_m7_receives_native_and_repairs_foundation_groups",
+    "pyrowave_streaming_selects_v3_from_real_describe_and_serverinfo_bits",
+    "pyrowave_streaming_receives_native_and_repairs_foundation_groups",
     "moonlight_recovers_a_lost_pyrowave_critical_packet",
     "moonlight_recovers_pyrowave_with_capture_timing",
     "moonlight_reassembles_pyrowave_with_detail_loss_and_length_framing",
@@ -26,19 +26,19 @@ def library(source):
     )
     for line in result.stdout.splitlines():
         msg = json.loads(line)
-        if msg.get("target", {}).get("name") == "stream_compat":
+        if msg.get("target", {}).get("name") == "streaming_compat":
             for filename in msg.get("filenames", []):
                 if filename.endswith(".a"):
                     return filename
-    raise RuntimeError("Cargo did not produce the stream-compat static library")
+    raise RuntimeError("Cargo did not produce the streaming-compat static library")
 
 
 def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
     oracle = tmp / "receiver"
     extra = []
     if pyro_dir:
-        extra = ["-DCHECK_PYRO_PIXELS", "-I", source.parent / "native/pyro",
-                 pyro_dir / "libm7pyro.a", "-lstdc++", "-lSDL2"]
+        extra = ["-DCHECK_PYRO_PIXELS", "-I", source.parents[1] / "modules/client/pyro",
+                 pyro_dir / "libstreaming_client_pyro.a", "-lstdc++", "-lSDL2"]
     if pyrolight_src:
         extra.extend(["-DCHECK_PYROLIGHT", "-I", pyrolight_src])
     if foundation_src:
@@ -54,7 +54,7 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
     tests = TESTS.copy()
     if pyro_dir:
         env["VIBESHINE_TEST_PYROWAVE_FRAMES"] = str(tmp)
-        tests.append("pyrowave_m7_decodes_packetized_codec_fixtures")
+        tests.append("pyrowave_streaming_decodes_packetized_codec_fixtures")
         for profile in range(4):
             subprocess.run([pyro_dir / "fixture", str(profile >> 1), str(profile & 1),
                             tmp / f"picture{profile}"], check=True, timeout=90)
@@ -91,12 +91,9 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    client = HOST.parent / "Tsuki"
-    if not client.is_dir() and (HOST.parent / "moonlight-7").is_dir():
-        client = HOST.parent / "moonlight-7"
-    parser.add_argument("--library", type=Path, default=client / "client/streaming")
+    parser.add_argument("--library", type=Path, default=HOST / "sdk/runtime/streaming")
     parser.add_argument("--standard", action="store_true", help="also verify H.264, HEVC and AV1 via FFmpeg")
-    parser.add_argument("--pyrowave-dir", type=Path, help="M7 native build with fixture and libm7pyro.a for reference pixel checks")
+    parser.add_argument("--pyrowave-dir", type=Path, help="Client native build with fixture and libstreaming_client_pyro.a for reference pixel checks")
     parser.add_argument("--foundation-src", type=Path, help="also parse V3 packets with the Foundation client's unmodified PyrowaveProtocol.c")
     parser.add_argument("--pyrolight-src", type=Path, help="also negotiate V3 offers with Pyrolight's unmodified PyroWave.h")
     args = parser.parse_args()

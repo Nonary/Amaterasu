@@ -103,7 +103,10 @@ mod tests {
             .join()
             .unwrap()?;
         assert_eq!(saved["revision"], 8);
-        assert_eq!(records.get(key)?.unwrap(), br#"[8,"off"]"#);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&records.get(key)?.unwrap())?,
+            json!([8, {"mode": "off", "previews": []}])
+        );
         assert_eq!(control.status()?["revision"], 8);
         assert!(matches!(
             control.save(json!({"revision":7,"mode":"off"})),

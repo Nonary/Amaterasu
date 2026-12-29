@@ -1,6 +1,10 @@
 //! Built-in Moonlight Gen 7 pairing over host-granted HTTP and HTTPS listeners.
 // Pull the C symbol provider into the embedded host.
 extern crate streaming_abi as _;
+
+// The SDK example sources included by our tests import their published crate name.
+#[cfg(test)]
+extern crate vibeshine_sdk as streaming_host_sdk;
 mod admin;
 mod artwork;
 #[cfg(target_os = "linux")]

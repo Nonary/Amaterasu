@@ -1559,13 +1559,13 @@ fn live_moonlight_virtual_screen_plays_and_relaunches() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["id"] == "vibeshine.virtual-screen")
+        .find(|entry| entry["id"] == "streaming.virtual-screen")
         .unwrap()["revision"]
         .as_u64()
         .unwrap();
     settings
         .save(
-            "vibeshine.virtual-screen",
+            "streaming.virtual-screen",
             revision,
             [("connector".into(), serde_json::json!(connector))].into(),
         )
@@ -1896,13 +1896,13 @@ fn moonlight_encrypted_launch_audits_unavailable_capture_and_releases_reservatio
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["id"] == "vibeshine.virtual-screen")
+        .find(|entry| entry["id"] == "streaming.virtual-screen")
         .unwrap()["revision"]
         .as_u64()
         .unwrap();
     settings
         .save(
-            "vibeshine.virtual-screen",
+            "streaming.virtual-screen",
             revision,
             [("card".into(), serde_json::json!((1 << 20) - 1))].into(),
         )

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('sign in once, review again with the cookie, name and approve', async ({ page }) => {
-  const link = process.env.TSUKI_PAIR_FIXTURE;
+  const link = process.env.STREAMING_PAIR_FIXTURE;
   test.skip(!link, 'Requires the isolated loopback phone_in_browser fixture');
   await page.setViewportSize({ width: 360, height: 740 });
   page.setDefaultTimeout(6000);
@@ -31,7 +31,7 @@ test('sign in once, review again with the cookie, name and approve', async ({ pa
   await expect(page.getByRole('status')).toContainText('Approved');
   // The loopback fixture uses the same hostname on both ports, so the
   // browser sends its pairing cookie to the console as well.
-  const admin = process.env.TSUKI_LOCAL_CONSOLE;
+  const admin = process.env.STREAMING_LOCAL_CONSOLE;
   if (admin) {
     const status = await page.request.get(admin + '/api/auth/status');
     expect((await status.json()).authenticated).toBe(false);

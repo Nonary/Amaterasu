@@ -22,10 +22,10 @@ resolver = "3"
 streaming-updates = { path = "sdk/modules/updates" }
 # 0.39 bundles SQLite 3.51.3, including the concurrent WAL reset fix.
 rusqlite = { version = "0.39", features = ["bundled", "fallible_uint"] }
-vibeshine-sdk-security = { path = "sdk/host/security" }
-vibeshine-sdk = { version = "=0.7.0", path = "sdk/host" }
+vibeshine-sdk-security = { package = "streaming-security", path = "sdk/host/security" }
+vibeshine-sdk = { package = "streaming-host-sdk", version = "=0.7.0", path = "sdk/host" }
 
-vibeshine-portable-session = { version = "=1.0.0", path = "sdk/host/portable/session" }
+vibeshine-portable-session = { package = "streaming-portable-session", version = "=1.0.0", path = "sdk/host/portable/session" }
 
 [workspace.metadata.dylint]
 libraries = [{ path = "tools/invariant-lints" }]
@@ -34,7 +34,7 @@ libraries = [{ path = "tools/invariant-lints" }]
 streaming_host_services = { package = "streaming-host-services", path = "sdk/host-plugins/services" }
 
 [dev-dependencies]
-vibeshine-network-reporting = { path = "sdk/host-plugins/reporting" }
+vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "sdk/host-plugins/reporting" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
 [workspace.lints.rust]

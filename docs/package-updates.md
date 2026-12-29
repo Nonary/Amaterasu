@@ -32,7 +32,7 @@ for provisioning, scheduling and the JSON command interface.
 ```sh
 vibeshine-core modules updater status
 vibeshine-core modules updater check
-vibeshine-core modules updater update host.ui
+vibeshine-core modules updater update host.management.console
 vibeshine-core modules updater policy check
 ```
 
@@ -43,17 +43,17 @@ distribution bundle keep their own update settings. For example, to change only 
 after configuring its trusted publisher, run
 
 ```sh
-vibeshine-core modules check host.ui
-vibeshine-core modules update host.ui
-vibeshine-core modules status host.ui
+vibeshine-core modules check host.management.console
+vibeshine-core modules update host.management.console
+vibeshine-core modules status host.management.console
 ```
 
 Restart the management listener and reload the browser to see the new build.
-Use `vibeshine-core modules rollback host.ui` and restart the listener to undo it.
+Use `vibeshine-core modules rollback host.management.console` and restart the listener to undo it.
 Keep the original web directory installed. A running listener holds one verified
 asset set. Incompatible API changes require a matching host release.
 
-On Linux, the regular `host.input` feed updates the keyboard map. To update
+On Linux, the regular `host.input.devices` feed updates the keyboard map. To update
 the native input stack, audio, display, encoder and other linked providers
 independently, build the modular distribution from the host checkout.
 
@@ -73,13 +73,13 @@ has its own machine-wide approval and installation requirements.
 Amaterasu uses the [Streaming-SDK update queue](../sdk/host-plugins/src/queue.rs) and keeps the existing management routes, timer, settings namespace and network broker. The [publisher command](../scripts/publish_plugin_update.py) forwards to the SDK. Other hosts can use the [standalone manager](../sdk/host-plugins/README.md) with their own bundle IDs and storage.
 
 For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
-For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input` and restart when sessions are idle.
+For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input.devices` and restart when sessions are idle.
 Use a trusted native publisher with `"native": true` for the combined input release. The [migration table](https://github.com/Nonary/Streaming-SDK/tree/main/modules#migration) covers renamed IDs and replacement feeds.
 The console controls below apply to registered worker packages.
 
 ## Encoding and HDR
 
-The SDK groups FFmpeg, native encoders, PyroWave, NVIDIA TrueHDR and Windows Auto HDR under `host.encode`. Windows builds include both HDR providers. A Windows host first tries native HDR. A game with explicit `rtx_hdr: true` in its application overrides can also use SDR capture with a negotiated 10-bit HDR stream. The encoder defaults to TrueHDR on NVIDIA and Auto HDR on other adapters. Set the host environment variable `STREAMING_HDR_PROVIDER=auto-hdr` to select Auto HDR on NVIDIA. This choice does not enable processing on its own.
+The SDK groups FFmpeg, native encoders, PyroWave, NVIDIA TrueHDR and Windows Auto HDR under `host.video.encoder`. Windows builds include both HDR providers. A Windows host first tries native HDR. A game with explicit `rtx_hdr: true` in its application overrides can also use SDR capture with a negotiated 10-bit HDR stream. The encoder defaults to TrueHDR on NVIDIA and Auto HDR on other adapters. Set the host environment variable `STREAMING_HDR_PROVIDER=auto-hdr` to select Auto HDR on NVIDIA. This choice does not enable processing on its own.
 
 Auto HDR uses the local Windows DXGI transform only when its shader and parameter hashes match known versions. While loading or if unavailable, the converter uses neutral SDR-to-PQ. An incompatible capture or encoder can still fall back to ordinary SDR. Linux keeps its existing TrueHDR path. Independent host library delivery currently requires the modular Linux build.
 

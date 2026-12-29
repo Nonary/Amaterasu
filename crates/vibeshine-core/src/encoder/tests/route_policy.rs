@@ -20,29 +20,29 @@ fn dma_buf() -> EncoderConfig {
 fn color_plan_requires_a_qualified_sdr_conversion() {
     let mut config = dma_buf();
     for route in [
-        "vibeshine.nvenc/nvenc",
-        "vibeshine.encode/nvenc_legacy",
-        "vibeshine.encode/software",
-        "vibeshine.pyrowave/pyrowave",
+        "streaming.nvenc/nvenc",
+        "streaming.encode/nvenc_legacy",
+        "streaming.encode/software",
+        "streaming.pyrowave/pyrowave",
     ] {
         assert!(playback::supports_color_matrix(route, &config));
     }
-    for route in ["vibeshine.encode/vaapi", "external/software"] {
+    for route in ["streaming.encode/vaapi", "external/software"] {
         assert!(!playback::supports_color_matrix(route, &config));
     }
     config.color.space = ColorSpace::Bt601;
     assert!(!playback::supports_color_matrix(
-        "vibeshine.pyrowave/pyrowave",
+        "streaming.pyrowave/pyrowave",
         &config
     ));
     assert!(playback::supports_color_matrix(
-        "vibeshine.nvenc/nvenc",
+        "streaming.nvenc/nvenc",
         &config
     ));
     for space in [ColorSpace::Bt2020, ColorSpace::Bt2020Pq] {
         config.color.space = space;
         assert!(!playback::supports_color_matrix(
-            "vibeshine.nvenc/nvenc",
+            "streaming.nvenc/nvenc",
             &config
         ));
     }
@@ -51,13 +51,13 @@ fn color_plan_requires_a_qualified_sdr_conversion() {
         .tuning
         .insert("rtx_hdr_active".into(), TuningValue::Bool(true));
     assert!(!playback::supports_color_matrix(
-        "vibeshine.nvenc/nvenc",
+        "streaming.nvenc/nvenc",
         &config
     ));
     config.tuning.clear();
     config.input = FrameKind::Cpu(PixelFormat::Bgra8);
     assert!(!playback::supports_color_matrix(
-        "vibeshine.encode/software",
+        "streaming.encode/software",
         &config
     ));
 }

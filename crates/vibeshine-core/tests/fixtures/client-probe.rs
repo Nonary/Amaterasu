@@ -1,6 +1,6 @@
 //! An external contract probe with one dependency, the packaged SDK.
 //! Wire examples belong here. The host has no knowledge of these formats.
-use vibeshine_sdk::{
+use streaming_host_sdk::{
     client::*,
     logging::{FailureAction, Logger, Warning},
     outcome::Decision,
@@ -369,6 +369,6 @@ impl Protocol for Probe {
 }
 
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
-    vibeshine_sdk::client::worker::router(Probe::default())?.publish()?;
+    streaming_host_sdk::client::worker::router(Probe::default())?.publish()?;
     Ok(())
 }

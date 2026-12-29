@@ -171,7 +171,7 @@ fn converter(logger: &Logger) -> streaming_device_output::Pointer {
     streaming_device_output::Pointer::selected().unwrap_or_else(|_| {
         let _ = logger.log_warning(
             "Pointer provider update unavailable",
-            "The selected host.pointer release could not be verified or loaded",
+            "The selected host.input.pointer release could not be verified or loaded",
             "The session uses the bundled mouse, touch and pen conversion",
         );
         streaming_device_output::Pointer::default()

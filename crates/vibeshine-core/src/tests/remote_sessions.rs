@@ -1007,7 +1007,7 @@ fn monitor_play_requires_an_owned_output_and_keeps_the_other_client_available() 
         let catalog = serde_json::to_value(settings.catalog().unwrap()).unwrap();
         for (module, key, value) in [
             (vibeshine_display_engine::MODULE_ID, "manage", json!(false)),
-            ("vibeshine.virtual-screen", "card", json!((1 << 20) - 1)),
+            ("streaming.virtual-screen", "card", json!((1 << 20) - 1)),
         ] {
             let revision = catalog
                 .as_array()
@@ -1754,7 +1754,7 @@ fn live_private_connector() {
     let settings = s.pairing.plugin_settings();
     for (module, values) in [
         (
-            "vibeshine.virtual-screen",
+            "streaming.virtual-screen",
             [
                 ("card", json!(card)),
                 ("connector", json!(if connector == 1 { 8 } else { 1 })),

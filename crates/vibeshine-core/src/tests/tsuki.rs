@@ -27,7 +27,7 @@ fn run_seats(single: bool) -> Result<(), Error> {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    let profiles = root.join("config/moonlight-7");
+    let profiles = root.join("config/tsuki");
     std::fs::create_dir_all(&profiles)?;
     let start = |db: &Database, capability| -> Result<WebServerLayer, Error> {
         let mut s = Service::configure(db, |p| {
@@ -91,7 +91,7 @@ fn run_seats(single: bool) -> Result<(), Error> {
             .open(profiles.join(format!("127.0.0.1_{port}.pair")))?;
         writeln!(
             file,
-            "moonlight-7-profile-v1\n{}\n{}\n{port:016x}\n{}\n{}\n{}",
+            "streaming-profile-v1\n{}\n{}\n{port:016x}\n{}\n{}\n{}",
             s.pairing.host.id,
             s.server.https_addr().port(),
             HEXLOWER.encode(&device.cert),
@@ -108,7 +108,7 @@ fn run_seats(single: bool) -> Result<(), Error> {
     };
     let status = std::process::Command::new("python3")
         .arg(client.join("scripts/test-multiseat.py"))
-        .arg(client.join("target/debug/moonlight-7"))
+        .arg(client.join("target/debug/tsuki"))
         .arg("--fixture")
         .arg(&root)
         .arg(local.http_addr().port().to_string())
@@ -132,12 +132,12 @@ pub(super) fn disable_capture(pairing: &Pairing) -> Result<(), Error> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["id"] == "vibeshine.virtual-screen")
+        .find(|e| e["id"] == "streaming.virtual-screen")
         .unwrap()["revision"]
         .as_u64()
         .unwrap();
     settings.save(
-        "vibeshine.virtual-screen",
+        "streaming.virtual-screen",
         rev,
         [("card".into(), serde_json::json!((1 << 20) - 1))].into(),
     )?;

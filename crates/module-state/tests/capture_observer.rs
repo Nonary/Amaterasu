@@ -42,7 +42,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
     if std::env::args().next().as_deref() == Some("/worker") {
         assert!(!Path::new("/dev/dri").exists());
         assert!(vibeshine_sdk::state::worker::private().is_err());
-        assert!(std::env::var_os("VIBESHINE_STREAMING_CHANNEL").is_none());
+        assert!(std::env::var_os("STREAMING_STREAMING_CHANNEL").is_none());
         assert!(std::env::var_os(vibeshine_sdk::state::worker::STDIO_SETTINGS_ENV).is_none());
         return Ok(publish_with_context(move |context| {
             let log = context.logger().clone();
@@ -310,8 +310,8 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
         VerifiedModule::read_artifact(&executable)?,
         br#"{
         "version":2, "drivers":[], "privileges":{"level":"user","required":[
-            {"interface":"vibeshine.worker","major":1,"operation":"observe"},
-            {"interface":"vibeshine.worker","major":1,"operation":"settings"}
+            {"interface":"streaming.worker","major":1,"operation":"observe"},
+            {"interface":"streaming.worker","major":1,"operation":"settings"}
         ]}
     }"#,
     )?;

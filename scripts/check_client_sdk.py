@@ -118,14 +118,14 @@ def main():
                         probe / "src/main.rs")
         (probe / "Cargo.toml").write_text(
             '[package]\nname = "client-probe"\nversion = "0.1.0"\nedition = "2024"\n'
-            '[dependencies]\nvibeshine-sdk = {workspace = true, features = ["worker"]}\n'
+            '[dependencies]\nstreaming-host-sdk = {workspace = true, features = ["worker"]}\n'
             '[lints]\nworkspace = true\n'
         )
         manifest = directory / "Cargo.toml"
         manifest.write_text(
             '[workspace]\nmembers = ["apollo", "menu", "probe"]\nresolver = "3"\n'
             f'exclude = ["{name}"]\n[workspace.dependencies]\n'
-            f'vibeshine-sdk = {{path = "{name}", version = "={package["version"]}"}}\n'
+            f'streaming-host-sdk = {{path = "{name}", version = "={package["version"]}"}}\n'
             '[workspace.lints.rust]\nunsafe_code = "deny"\n'
         )
         subprocess.run([*command, "generate-lockfile", "--offline", "--manifest-path", manifest],
@@ -143,12 +143,12 @@ def main():
             for target, variable in targets.items():
                 env[variable] = artifacts[target]
 
-        build({"vibeshine-apollo-worker": "VIBESHINE_TEST_APOLLO_WORKER"},
+        build({"streaming-host-apollo-worker": "VIBESHINE_TEST_APOLLO_WORKER"},
               "build", "--manifest-path", directory / "apollo/Cargo.toml", "--features", "worker",
-              "--bin", "vibeshine-apollo-worker")
-        build({"vibeshine-session-menu-worker": "VIBESHINE_TEST_REMOTE_MENU"},
+              "--bin", "streaming-host-apollo-worker")
+        build({"streaming-host-session-menu-worker": "VIBESHINE_TEST_REMOTE_MENU"},
               "build", "--manifest-path", directory / "menu/Cargo.toml", "--features", "worker",
-              "--bin", "vibeshine-session-menu-worker")
+              "--bin", "streaming-host-session-menu-worker")
         build({"client-probe": "VIBESHINE_TEST_CLIENT_PROBE"},
               "build", "--manifest-path", probe / "Cargo.toml")
         build(EXAMPLES, "build", "--manifest-path", directory / name / "Cargo.toml",

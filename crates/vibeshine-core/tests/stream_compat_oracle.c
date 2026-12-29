@@ -1,4 +1,4 @@
-/* M7 receiver for the host wire fixtures. Optional checks use independent
+/* SDK receiver for the host wire fixtures. Optional checks use independent
  * client protocol sources or the native Vulkan decoder in this test only. */
 #include "stream_compat.h"
 #include <stdio.h>
@@ -19,17 +19,17 @@ static int check_pixels(const VsFrameV1 *f, unsigned profile) {
     unsigned ten = profile >> 1, full = profile & 1;
     size_t luma = 1280 * 720, samples = full ? luma * 3 : luma * 3 / 2;
     size_t capacity = samples * (ten + 1);
-    Provider *decoder = m7_pyro_open_v2(0x10000u << profile, 1280, 720);
+    Provider *decoder = streaming_pyro_open_v2(0x10000u << profile, 1280, 720);
     if (!decoder) return 0;
     uint8_t *pixels = malloc(capacity);
-    M7PyroPacket *packets = calloc(f->count, sizeof(*packets));
+    StreamingPyroPacket *packets = calloc(f->count, sizeof(*packets));
     int ok = pixels && (packets || !f->count);
     if (ok) {
         for (size_t i = 0; i < f->count; ++i)
-            packets[i] = (M7PyroPacket){f->packets[i].size, f->packets[i].flags};
-        ok = m7_pyro_decode_v2(decoder, f->data, f->bytes, packets, f->count,
+            packets[i] = (StreamingPyroPacket){f->packets[i].size, f->packets[i].flags};
+        ok = streaming_pyro_decode_v2(decoder, f->data, f->bytes, packets, f->count,
                                f->critical, pixels, capacity) == (int)capacity;
-        if (!ok) fprintf(stderr, "Decoder rejected picture: %s\n", m7_pyro_last_failure(decoder));
+        if (!ok) fprintf(stderr, "Decoder rejected picture: %s\n", streaming_pyro_last_failure(decoder));
         for (size_t i = 0; ok && i < samples; i += 157) {
             int code = ten ? (pixels[2*i] | pixels[2*i + 1] << 8) / 4 : pixels[i];
             int target = i < luma ? 16 + (int)(i % 1280 % 210) : 128;
@@ -38,7 +38,7 @@ static int check_pixels(const VsFrameV1 *f, unsigned profile) {
     }
     free(pixels);
     free(packets);
-    m7_pyro_close(decoder);
+    streaming_pyro_close(decoder);
     return ok;
 }
 #endif

@@ -141,8 +141,8 @@ Use v2 if a worker must run without state or settings. Existing v2 decisions sta
   "drivers": [],
   "privileges": {
     "level": "user",
-    "required": [{"interface":"vibeshine.worker","major":1,"operation":"state"}],
-    "optional": [{"interface":"vibeshine.worker","major":1,"operation":"settings"}]
+    "required": [{"interface":"streaming.worker","major":1,"operation":"state"}],
+    "optional": [{"interface":"streaming.worker","major":1,"operation":"settings"}]
   }
 }
 ```
@@ -227,7 +227,7 @@ Revoking through the console or `decide-permissions` closes broker access and re
 
 ### Granted resources and revocation
 
-`vibeshine.worker` major 1 is reserved for host channels. A manifest cannot create a resource the deployment did not configure.
+`streaming.worker` major 1 is reserved for host channels. A manifest cannot create a resource the deployment did not configure.
 
 | Operation | Additional condition |
 | --- | --- |
@@ -277,8 +277,8 @@ An operator can add `permission_combinations` to the interface graph or the sign
   "permission_combinations": [{
     "id": "keep-profile-local",
     "action": "deny",
-    "left": [{"interface":"vibeshine.worker","major":1,"operation":"file.read.profile"}],
-    "right": [{"interface":"vibeshine.worker","major":1,"operation":"network.tcp.telemetry"}]
+    "left": [{"interface":"streaming.worker","major":1,"operation":"file.read.profile"}],
+    "right": [{"interface":"streaming.worker","major":1,"operation":"network.tcp.telemetry"}]
   }]
 }
 ```
@@ -307,8 +307,8 @@ The plugin signs a v3 manifest with a read request for `input` and an optional w
   "version":3, "drivers":[],
   "privileges":{
     "level":"user",
-    "required":[{"interface":"vibeshine.worker","major":1,"operation":"file.read.input"}],
-    "optional":[{"interface":"vibeshine.worker","major":1,"operation":"file.write.output"}]
+    "required":[{"interface":"streaming.worker","major":1,"operation":"file.read.input"}],
+    "optional":[{"interface":"streaming.worker","major":1,"operation":"file.write.output"}]
   }
 }
 ```

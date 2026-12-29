@@ -1426,7 +1426,7 @@ impl PairingHandler {
                     let fingerprint =
                         data_encoding::HEXLOWER.encode(&crate::identity::hash(&[&host.cert]));
                     format!(
-                        "<TsukiPairVersion>1</TsukiPairVersion><TsukiPairPort>{port}</TsukiPairPort><TsukiPairCert>{fingerprint}</TsukiPairCert>"
+                        "<PairingQRVersion>1</PairingQRVersion><PairingQRPort>{port}</PairingQRPort><PairingQRCert>{fingerprint}</PairingQRCert>"
                     )
                 } else {
                     String::new()

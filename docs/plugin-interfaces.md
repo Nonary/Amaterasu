@@ -13,8 +13,8 @@ Build the SDK [Admin consumer](https://github.com/Nonary/Streaming-SDK/blob/main
   "consumers": [{
     "package": {"id":"example.display","pinned_key":"publisher.pem","signature":"display.sig","executable":"display.worker"},
     "grants": [
-      {"interface":"vibeshine.display","major":1,"operation":"prepare"},
-      {"interface":"vibeshine.display","major":1,"operation":"release"}
+      {"interface":"streaming.display","major":1,"operation":"prepare"},
+      {"interface":"streaming.display","major":1,"operation":"release"}
     ]
   }]
 }
@@ -28,7 +28,7 @@ Embedders can bind one trusted provider through `SessionInterfaces::register_dis
 
 ## Run a signed Linux encoder
 
-Publish `vibeshine.encoder/1` with the SDK worker API and sign the complete worker executable under its module ID. Supply an operator-owned configuration to `vibeshine-core encode-check DATABASE --provider CONFIG`. Add `--synthetic` for a CPU frame or use the saved Virtual Screen source for DMA-BUF input. The package paths are relative to the configuration file. A root host also needs a `worker_account` with the approved non-root UID and GID. The optional `media.encoder` grant selects the render node and installed libraries available to the worker.
+Publish `streaming.encoder/1` with the SDK worker API and sign the complete worker executable under its module ID. Supply an operator-owned configuration to `vibeshine-core encode-check DATABASE --provider CONFIG`. Add `--synthetic` for a CPU frame or use the saved Virtual Screen source for DMA-BUF input. The package paths are relative to the configuration file. A root host also needs a `worker_account` with the approved non-root UID and GID. The optional `media.encoder` grant selects the render node and installed libraries available to the worker.
 
 ```json
 {
@@ -48,7 +48,7 @@ The check reports the actual selected provider and backend. When the configured 
 On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
 
 ```json
-{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"vibeshine.worker","major":1,"operation":"encoder"}]}}
+{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}
 ```
 
 The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
@@ -66,7 +66,7 @@ On Linux, `ProcessorConfig::review` binds a signed User package with required `p
 On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
 
 ```json
-{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"vibeshine.worker","major":1,"operation":"encoder"}]}}
+{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}
 ```
 
 The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
@@ -112,12 +112,12 @@ use vibeshine_sdk::settings::peer::Setting;
 pub const RUMBLE: Setting<u8> = Setting::new("example.controller", 1, "rumble_percent");
 ```
 
-The target registers its schema at startup with `settings::worker::register(schema)`. A signed provider needs its own approved `vibeshine.worker` v1 `settings` channel. For a built-in, register the settings before the API with the same plugin ID. The host automatically handles the field on the live interface. The plugin continues to own its regular methods.
+The target registers its schema at startup with `settings::worker::register(schema)`. A signed provider needs its own approved `streaming.worker` v1 `settings` channel. For a built-in, register the settings before the API with the same plugin ID. The host automatically handles the field on the live interface. The plugin continues to own its regular methods.
 
 The caller lists the following exact operation in its signed request and its configured grants, then receives operator approval. A provider calling a dependency uses `access.grants`. A one-shot consumer uses `grants`.
 
 ```json
-{"interface":"example.controller","major":1,"operation":"vibeshine.settings.set.rumble_percent"}
+{"interface":"example.controller","major":1,"operation":"streaming.settings.set.rumble_percent"}
 ```
 
 Call `RUMBLE.revision(services)?` and pass that revision to `RUMBLE.set(services, revision, 70)?`. A successful reply reports the saved revision. On `Reply::Conflict`, reconsider the change before retrying. The controller profile reads the value at the next PLAY. The operation exposes no sibling values, console controls, device settings, raw state or credentials.
@@ -130,7 +130,7 @@ Call `RUMBLE.revision(services)?` and pass that revision to `RUMBLE.set(services
 
 Use `settings::worker::register_with_peer_edits(schema, policy)` or `PluginSettings::register_builtin_with_peer_edits(id, schema, policy)`. In Amaterasu, use `Pairing::register_plugin_settings_with_peer_edits` to preserve the existing one-time import from the host catalog. A signed provider can republish its policy while running. The broker checks the current policy and the live declaration again before saving. A restarted process must publish before accepting peer edits. Legacy workers cannot edit peers. A configured built-in caller has User clearance for these edits.
 
-To require Admin for one field, include that exact triple in the host's `admin_operations`. Keep privileged domain commands separate from ordinary methods and classify them too. The mediator understands the declared operation and SDK-defined effects. Only the plugin and its trusted adapter understand arbitrary application data. The `vibeshine.settings.set.` prefix belongs to the host and cannot be implemented by a router, wrapped in a layer or used as a hook participant. [Signed integration test](../crates/module-state/tests/linux/peer_settings.rs)
+To require Admin for one field, include that exact triple in the host's `admin_operations`. Keep privileged domain commands separate from ordinary methods and classify them too. The mediator understands the declared operation and SDK-defined effects. Only the plugin and its trusted adapter understand arbitrary application data. The `streaming.settings.set.` prefix belongs to the host and cannot be implemented by a router, wrapped in a layer or used as a hook participant. [Signed integration test](../crates/module-state/tests/linux/peer_settings.rs)
 
 ## Delegate a specific operation
 
@@ -145,13 +145,13 @@ For a narrow exception, the operator can add `delegations` to the session or use
       "origin": "publisher:<controller-fingerprint>:example.controller",
       "entry": {"interface":"example.screen","major":1,"operation":"open"},
       "provider": "publisher:<provider-fingerprint>:example.screen",
-      "effect": {"interface":"vibeshine.display","major":1,"operation":"prepare"}
+      "effect": {"interface":"streaming.display","major":1,"operation":"prepare"}
     },
     {
       "origin": "publisher:<controller-fingerprint>:example.controller",
       "entry": {"interface":"example.screen","major":1,"operation":"close"},
       "provider": "publisher:<provider-fingerprint>:example.screen",
-      "effect": {"interface":"vibeshine.display","major":1,"operation":"release"}
+      "effect": {"interface":"streaming.display","major":1,"operation":"release"}
     }
   ]
 }
@@ -175,7 +175,7 @@ This example lets one reviewed controller ask the screen provider to queue prepa
       "origin": "publisher:<controller-fingerprint>:example.controller",
       "entry": {"interface":"example.screen","major":1,"operation":"submit"},
       "provider": "publisher:<provider-fingerprint>:example.screen",
-      "effect": {"interface":"vibeshine.display","major":1,"operation":"prepare"}
+      "effect": {"interface":"streaming.display","major":1,"operation":"prepare"}
     }
   }]
 }
@@ -241,10 +241,10 @@ Use `access` on an individual provider or layer to let it call other services or
   "access": {
     "private_state": true,
     "grants": [
-      {"interface":"vibeshine.catalog","major":1,"operation":"list"},
-      {"interface":"vibeshine.events","major":1,"operation":"publish.example.level.v1"},
-      {"interface":"vibeshine.events","major":1,"operation":"read.example.level.v1"},
-      {"interface":"vibeshine.hooks","major":1,"operation":"example.scale.v1"},
+      {"interface":"streaming.catalog","major":1,"operation":"list"},
+      {"interface":"streaming.events","major":1,"operation":"publish.example.level.v1"},
+      {"interface":"streaming.events","major":1,"operation":"read.example.level.v1"},
+      {"interface":"streaming.hooks","major":1,"operation":"example.scale.v1"},
       {"interface":"example.math","major":1,"operation":"double"}
     ]
   }
@@ -270,10 +270,10 @@ The registry reserves these version-one interfaces. Its catalog lists only grant
 
 | Interface | Operation | Behavior |
 | --- | --- | --- |
-| `vibeshine.catalog` | `list` | Page through visible descriptors in ID and major order with `catalog::discover`. |
-| `vibeshine.hooks` | Hook name | Request a broadcast or chain. The host checks the hook grant and every configured participant grant before entering the first layer. |
-| `vibeshine.events` | `publish.<topic>` or `read.<topic>` | Publish or read a retained JSON event. The broker assigns the source and sequence. Readers keep independent cursors. |
-| `vibeshine.session` | `current` | Read the host snapshot when the graph has a registered session monitor. |
+| `streaming.catalog` | `list` | Page through visible descriptors in ID and major order with `catalog::discover`. |
+| `streaming.hooks` | Hook name | Request a broadcast or chain. The host checks the hook grant and every configured participant grant before entering the first layer. |
+| `streaming.events` | `publish.<topic>` or `read.<topic>` | Publish or read a retained JSON event. The broker assigns the source and sequence. Readers keep independent cursors. |
+| `streaming.session` | `current` | Read the host snapshot when the graph has a registered session monitor. |
 
 Each hook has one to eight distinct ordinary operations. Participants follow configuration order and share a 1–5,000 ms dispatch deadline. Each input or contribution can contain up to 2,048 JSON bytes. A broadcast delivers the original input to every participant. A chain advances on confirmed JSON contributions, skipping reported failures and invalid JSON. The host validates the envelope and returns separate results with their own decisions. Validate the application schema in each handler. A timed-out operation may still have taken effect. No automatic replay occurs.
 
@@ -317,7 +317,7 @@ For per-frame capture and encoding, build a typed hook stack on the provider thr
 
 On Linux, enable the SDK's `worker` feature and call `vibeshine_sdk::encoder::worker::publish` with your `EncoderProvider`. Verify the package with the operator-pinned public key and construct `SignedEncoderProvider::with_network` with the intended worker account, `WorkerMedia`, and the embedding host's `NetworkHost`. Register the result as an encoder provider in the ordinary session registry. A worker receives media only on that encoder route. The `encoder` device grant below lets the operator authorize a specific GPU when required. [Encoder worker SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs) · [Host adapter](../sdk/host-plugins/src/interfaces/encoder.rs)
 
-The host checks the `vibeshine.encoder` interface and major version for each isolated process. Control messages carry operation settings and typed results. The private media channel carries CPU frame bytes, DMA-BUF descriptors and acquire fences, and encoded access-unit bytes. It bounds CPU frames at 128 MiB and access units at 64 MiB. The provider owns accepted frame references through its final read. A busy response leaves the submitting host with the original frame. A broken exchange retires only that worker and returns its local failure to the host's encoder selection policy.
+The host checks the `streaming.encoder` interface and major version for each isolated process. Control messages carry operation settings and typed results. The private media channel carries CPU frame bytes, DMA-BUF descriptors and acquire fences, and encoded access-unit bytes. It bounds CPU frames at 128 MiB and access units at 64 MiB. The provider owns accepted frame references through its final read. A busy response leaves the submitting host with the original frame. A broken exchange retires only that worker and returns its local failure to the host's encoder selection policy.
 
 Encoder protocol 1.4 lets the host request a control reply that carries any fallback or degradation alongside `Applied`. Use `EncoderSession::control_reported` to supply the reason and effect, such as sending a keyframe when reference invalidation fails. The worker also accepts the original request format and sends replies compatible with encoder protocol 1.3 and earlier.
 
@@ -366,8 +366,8 @@ For a transport worker that requires video delivery and can run without telemetr
   "version": 2,
   "drivers": [],
   "privileges": {
-    "required": [{"interface":"vibeshine.worker","major":1,"operation":"network.udp.video"}],
-    "optional": [{"interface":"vibeshine.worker","major":1,"operation":"network.tcp.telemetry"}]
+    "required": [{"interface":"streaming.worker","major":1,"operation":"network.udp.video"}],
+    "optional": [{"interface":"streaming.worker","major":1,"operation":"network.tcp.telemetry"}]
   }
 }
 ```
@@ -388,7 +388,7 @@ For a named connection opened inside a provider or layer, the original caller, e
 
 ### Select an encoder device
 
-On Linux, add `"gpu": "/dev/dri/renderD128"` and `"encoder": {"libraries": []}` to `media` as required. An encoder without outbound networking can omit `peers`. Use a signed v2 or v3 request for `vibeshine.worker` major 1 `gpu` to approve the GPU separately. Require `encoder` for a playback encoder. Make `gpu` optional when software encoding can satisfy the request. With GPU approval withheld, the worker can still load its approved software libraries. If an explicitly granted device cannot be provisioned, that launch fails and the host can choose another provider. A GPU grant by itself gives no capture, frame channel, file, network or Admin operations.
+On Linux, add `"gpu": "/dev/dri/renderD128"` and `"encoder": {"libraries": []}` to `media` as required. An encoder without outbound networking can omit `peers`. Use a signed v2 or v3 request for `streaming.worker` major 1 `gpu` to approve the GPU separately. Require `encoder` for a playback encoder. Make `gpu` optional when software encoding can satisfy the request. With GPU approval withheld, the worker can still load its approved software libraries. If an explicitly granted device cannot be provisioned, that launch fails and the host can choose another provider. A GPU grant by itself gives no capture, frame channel, file, network or Admin operations.
 
 Existing `media.encoder.render_node` deployments use a combined encoder and device permission. Move the selector to `media.gpu` when requesting the separate `gpu` permission. Amaterasu rejects mixed selectors. Inspect the device in the review scope before approval.
 

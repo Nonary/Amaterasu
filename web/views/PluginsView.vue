@@ -21,7 +21,7 @@ const failed = ref(false);
 const lifetime = new AbortController();
 const dirtyPlugins = reactive(new Set<string>());
 const absentPlugins = shallowRef<ReadonlySet<string>>(new Set());
-const virtualScreenId = 'vibeshine.virtual-screen';
+const virtualScreenId = 'streaming.virtual-screen';
 
 function jumpToSettings(event: Event) {
   const select = event.target as HTMLSelectElement;

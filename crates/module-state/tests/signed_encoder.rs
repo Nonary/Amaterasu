@@ -34,7 +34,7 @@ fn main() -> Result<(), vibeshine_module_state::Error> {
             assert!(vibeshine_sdk::state::worker::private().is_err());
             assert_eq!(grants.level(), vibeshine_sdk::privileges::Level::User);
             assert_eq!(grants.operations().len(), 1);
-            assert!(grants.allows("vibeshine.worker", 1, "encoder"));
+            assert!(grants.allows("streaming.worker", 1, "encoder"));
         }
         publish(Fixture::default())?;
         return Ok(());

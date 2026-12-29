@@ -50,8 +50,8 @@ fn registry_codes_are_permanent_unique_and_round_trip() {
 
 #[test]
 fn base_plugin_apis_have_no_dependencies_and_the_host_uses_both() {
-    let reporting = "vibeshine-network-reporting";
-    let sdk = "vibeshine-sdk";
+    let reporting = "streaming-host-network-reporting";
+    let sdk = "streaming-host-sdk";
     for (directory, root, allowed) in [
         ("sdk/host-plugins", reporting, BTreeSet::from([reporting])),
         ("sdk/host", sdk, BTreeSet::from([sdk])),

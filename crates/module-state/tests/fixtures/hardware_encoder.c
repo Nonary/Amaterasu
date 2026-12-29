@@ -90,7 +90,7 @@ static int encode(const char *node) {
 // Exercise the current worker protocol independently of the Rust SDK client.
 // A process exit status alone cannot confirm a one-shot operation.
 static bool complete(bool success, const char *action, const char *warning) {
-    const char *version = getenv("VIBESHINE_WORKER_COMPLETION");
+    const char *version = getenv("STREAMING_WORKER_COMPLETION");
     if (!version || strcmp(version, "2") != 0) return false;
 
     char decision[512];
@@ -119,7 +119,7 @@ static bool complete(bool success, const char *action, const char *warning) {
 }
 
 int main(void) {
-    const char *node = getenv("VIBESHINE_RENDER_NODE");
+    const char *node = getenv("STREAMING_RENDER_NODE");
     int line = encode(node);
     bool acknowledged;
     if (line) {

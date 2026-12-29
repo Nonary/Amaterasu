@@ -124,7 +124,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
       });
     }
     const pluginPath = '/api/plugins/settings';
-    const virtualScreenId = 'vibeshine.virtual-screen';
+    const virtualScreenId = 'streaming.virtual-screen';
     if (process.platform === 'linux') {
       expect((await request.get(url + pluginPath)).status()).toBe(401);
       await page.goto(url + '/plugins');

@@ -14,8 +14,8 @@ fn pending(db: &Database, level: &str) {
         .unwrap();
     let manifest = json!({"version":2, "drivers":[], "privileges":{
         "level":level,
-        "required":[{"interface":"vibeshine.worker","major":1,"operation":"state"}],
-        "optional":[{"interface":"vibeshine.worker","major":1,"operation":"settings"}]
+        "required":[{"interface":"streaming.worker","major":1,"operation":"state"}],
+        "optional":[{"interface":"streaming.worker","major":1,"operation":"settings"}]
     }});
     let bytes = package_worker(
         b"review fixture".to_vec(),
@@ -59,7 +59,7 @@ fn optional_read(db: &Database, fixture: &Fixture) {
     use std::fs;
     let key = SigningKey::from_bytes(&[27; 32]);
     let manifest = json!({"version":3, "drivers":[], "privileges":{
-        "level":"user","optional":[{"interface":"vibeshine.worker","major":1,"operation":"file.read.profile"}]
+        "level":"user","optional":[{"interface":"streaming.worker","major":1,"operation":"file.read.profile"}]
     }});
     let package = package_worker(
         b"review only".to_vec(),
@@ -93,8 +93,8 @@ fn decision(review: &Value, action: &str) -> Value {
 }
 
 fn pending_combination(fixture: &Fixture) -> (Value, Value, Value) {
-    let state = json!({"interface":"vibeshine.worker","major":1,"operation":"state"});
-    let settings = json!({"interface":"vibeshine.worker","major":1,"operation":"settings"});
+    let state = json!({"interface":"streaming.worker","major":1,"operation":"state"});
+    let settings = json!({"interface":"streaming.worker","major":1,"operation":"settings"});
     let manifest = json!({"version":2, "drivers":[], "privileges":{
         "level":"user", "required":[state], "optional":[settings]
     }});
@@ -301,7 +301,7 @@ fn pending_expansion(db: &Database) {
     let review = |required: Value| {
         let manifest = json!({"version":2, "drivers":[], "privileges":{
             "level":"user","required":required,
-            "optional":[{"interface":"vibeshine.worker","major":1,"operation":"settings"}]
+            "optional":[{"interface":"streaming.worker","major":1,"operation":"settings"}]
         }});
         let bytes = package_worker(vec![1], &serde_json::to_vec(&manifest).unwrap()).unwrap();
         let signature = key.sign(&signing_message(id, &bytes).unwrap());
@@ -325,7 +325,7 @@ fn pending_expansion(db: &Database) {
         },
     )
     .unwrap();
-    review(json!([{"interface":"vibeshine.worker","major":1,"operation":"state"}]));
+    review(json!([{"interface":"streaming.worker","major":1,"operation":"state"}]));
 }
 
 #[test]

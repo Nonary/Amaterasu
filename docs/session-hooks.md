@@ -235,9 +235,9 @@ Build `session_hooks` with the SDK's `worker` feature for the target OS. The con
 {
   "version": 2, "drivers": [], "reuse": "after_process_exit",
   "privileges": {"level": "user", "required": [
-    {"interface":"vibeshine.worker","major":1,"operation":"state"},
-    {"interface":"vibeshine.worker","major":1,"operation":"settings"},
-    {"interface":"vibeshine.session","major":1,"operation":"current"}
+    {"interface":"streaming.worker","major":1,"operation":"state"},
+    {"interface":"streaming.worker","major":1,"operation":"settings"},
+    {"interface":"streaming.session","major":1,"operation":"current"}
   ]}
 }
 ```
@@ -271,13 +271,13 @@ The host reads up to 1 MiB of JSON and constructs the graph once at startup. The
 
 ## Read state without subscribing
 
-On Linux a client protocol, extension or dialect graph already has a session monitor. A signed provider with an explicit `vibeshine.session/1 current` grant can call `session::CURRENT.call(host, &())` using the [worker connection](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs). The host records PLAY, pause and release even when the graph declares no session callbacks. Reading the snapshot does not require private storage or a dummy listener.
+On Linux a client protocol, extension or dialect graph already has a session monitor. A signed provider with an explicit `streaming.session/1 current` grant can call `session::CURRENT.call(host, &())` using the [worker connection](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs). The host records PLAY, pause and release even when the graph declares no session callbacks. Reading the snapshot does not require private storage or a dummy listener.
 
 This snapshot follows the primary session, with one active attempt and one retained slot. Concurrent viewers, input connections and separate monitors still get their own lifecycle events. Starting or releasing them leaves the primary revision alone. A selected protocol needing its paired caller's connected streams can declare [a granted read](client-fork-gaps.md#reconcile-a-callers-live-streams). It cannot enumerate participants, identify the requesting peer, select a specific game or authorize a transition. A grant to the worker does not confer permission on a paired device. Use a separate device policy and caller-relative facts for a peer response.
 
 ## What a listener receives
 
-The operator lists ordinary provider methods under `session.prepare.v1` and `session.event.v1` in the `hooks` array. Either hook can be omitted. The host grants `builtin:moonlight` these hook calls and exactly their configured participants. `session::worker::publish` verifies that caller before executing either callback. The worker's own outbound grants are separate. The example needs `vibeshine.session/1 current` for its read-only check and `access.private_state` for the counter.
+The operator lists ordinary provider methods under `session.prepare.v1` and `session.event.v1` in the `hooks` array. Either hook can be omitted. The host grants `builtin:moonlight` these hook calls and exactly their configured participants. `session::worker::publish` verifies that caller before executing either callback. The worker's own outbound grants are separate. The example needs `streaming.session/1 current` for its read-only check and `access.private_state` for the counter.
 
 The [SDK contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/session.rs) describes every field. `StreamInfo` reports the requested mode, app ID, codec, color, bitrate, audio and controller capabilities. It omits peer identity, addresses, keys and application commands. Negotiated capabilities do not establish that a physical device or a fallback provider is available.
 

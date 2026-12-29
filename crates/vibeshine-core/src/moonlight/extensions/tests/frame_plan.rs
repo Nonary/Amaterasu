@@ -202,7 +202,7 @@ fn signed_frame_plan_requires_specific_authority_on_every_play() -> Result<(), c
     let settings = pairing.plugin_settings.clone();
     let load = || session_config::load(&path, settings.clone(), network.clone());
     // The correct publisher and callback are insufficient without a grant.
-    sign(br#"{"version":2,"drivers":[],"privileges":{"level":"user","optional":[{"interface":"vibeshine.worker","major":1,"operation":"frame_plan"}]}}"#)?;
+    sign(br#"{"version":2,"drivers":[],"privileges":{"level":"user","optional":[{"interface":"streaming.worker","major":1,"operation":"frame_plan"}]}}"#)?;
     let denied = decide(
         session_config::review(&store, &path)?.remove(0),
         Action::Approve,
@@ -293,7 +293,7 @@ pub(super) fn encode_keyframe(
     let mut registry = EncoderRegistry::default();
     let logger = Logger::stderr("frame-plan");
     registry.add_builtin(
-        "vibeshine.encode",
+        "streaming.encode",
         Arc::new(vibeshine_encode::FfmpegProvider::default()),
         logger.clone(),
     );

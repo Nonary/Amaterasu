@@ -8,17 +8,17 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use vibeshine_module_state::{
-    Database, Error, VerifiedModule,
-    interfaces::processor::ProcessorConfig,
-    permissions::{self, Action, Decision, Review, Status},
-};
-use vibeshine_sdk::{
+use streaming_host_sdk::{
     frame_processor::{self, Format, Frame, Processor},
     logging::{FailureAction, Logger, Warning},
     outcome::Decision as Outcome,
     privileges::EFFECTIVE_GRANTS_ENV,
     stream::dmabuf::{DmaBufFrame, DmaBufPlane, FrameColor},
+};
+use vibeshine_module_state::{
+    Database, Error, VerifiedModule,
+    interfaces::processor::ProcessorConfig,
+    permissions::{self, Action, Decision, Review, Status},
 };
 
 const FORMAT: Format = Format {

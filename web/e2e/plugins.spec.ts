@@ -180,7 +180,7 @@ test('plugin forms isolate declarations, validate edits, and resolve a stale sav
 
 test('the built-in Virtual Screen checks the saved capture source', async ({ page }) => {
   const builtin = {
-    id: 'vibeshine.virtual-screen',
+    id: 'streaming.virtual-screen',
     title: 'Virtual Screen capture',
     revision: 0,
     fields: [{ key: 'connector', kind: 'integer', label: 'Virtual connector number', default: 1, min: 1 }],
@@ -284,7 +284,7 @@ const bundle: PluginPackage = {
 };
 const checked = { mode: 'off', revision: 0, lastCheck: Math.floor(Date.now() / 1000) };
 const plugin = {
-  id: 'vibeshine.display', title: 'Display management', revision: 0,
+  id: 'streaming.display', title: 'Display management', revision: 0,
   fields: [{ key: 'name', kind: 'text', label: 'Display name', default: '', maxLength: 32 }],
   components: [{ kind: 'field', key: 'name' }], values: { name: 'Monitor' },
 };
@@ -320,11 +320,11 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
 }
 
 test('core modules check, update and roll back independently of worker updates', async ({ page }) => {
-  const module = { id: 'host.ui', configured: true, bundled: '1.0.0', selected: '1.0.0',
+  const module = { id: 'host.management.console', configured: true, bundled: '1.0.0', selected: '1.0.0',
     available: null as string | null, can_rollback: false, error: null as string | null, changed: false };
   const other = { ...module, id: 'host.input' };
   const report = { mode: 'off', last_check: null as number | null, next_check: null as number | null,
-    modules: [module, other, { ...module, id: 'host.pointer', configured: false }] };
+    modules: [module, other, { ...module, id: 'host.input.pointer', configured: false }] };
   const changes: unknown[] = [];
   const errors: Error[] = [];
   page.on('pageerror', (error) => errors.push(error));
@@ -357,7 +357,7 @@ test('core modules check, update and roll back independently of worker updates',
     return route.fulfill({ json: { busy: false, report, error: null } });
   });
   const panel = page.getByRole('region', { name: 'Core module updates' });
-  const check = panel.getByRole('button', { name: 'Check host.ui' });
+  const check = panel.getByRole('button', { name: 'Check host.management.console' });
   const mode = panel.getByLabel('Automatic module updates');
   await expect(mode).toHaveValue('off');
   await mode.selectOption('check');
@@ -367,8 +367,8 @@ test('core modules check, update and roll back independently of worker updates',
   await expect(mode).toBeDisabled();
   await expect(panel.getByText('Selected 1.0.0 → 1.1.0')).toHaveCount(1);
   await expect(page.locator('.package-count')).toHaveText('2');
-  await panel.getByRole('button', { name: 'Update host.ui' }).click();
-  const rollback = panel.getByRole('button', { name: 'Roll back host.ui' });
+  await panel.getByRole('button', { name: 'Update host.management.console' }).click();
+  const rollback = panel.getByRole('button', { name: 'Roll back host.management.console' });
   await expect(rollback).toBeVisible();
   await expect(panel.getByText("Selection updated")).toBeVisible();
   await expect(page.locator('.package-count')).toHaveText('1');
@@ -386,8 +386,8 @@ test('core modules check, update and roll back independently of worker updates',
   await expect(rollback).toBeEnabled();
   await page.setViewportSize({ width: 320, height: 720 });
   await panel.getByText('1 module without a source').click();
-  await expect(panel.getByText('host.pointer')).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Check host.pointer' })).toHaveCount(0);
+  await expect(panel.getByText('host.input.pointer')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Check host.input.pointer' })).toHaveCount(0);
   await packageLayout(page, 'core-modules-mobile');
   await mode.selectOption('install');
   await expect(mode).toBeEnabled();
@@ -396,8 +396,8 @@ test('core modules check, update and roll back independently of worker updates',
   await expect(mode).toBeEnabled();
   await expect(mode).toHaveValue('off');
   expect(changes).toEqual([
-    { action: 'policy', mode: 'check' }, { action: 'check', id: 'host.ui' },
-    { action: 'update', id: 'host.ui' }, { action: 'rollback', id: 'host.ui' },
+    { action: 'policy', mode: 'check' }, { action: 'check', id: 'host.management.console' },
+    { action: 'update', id: 'host.management.console' }, { action: 'rollback', id: 'host.management.console' },
     { action: 'check' }, { action: 'update' }, { action: 'policy', mode: 'install' }, { action: 'policy', mode: 'off' },
   ]);
   expect(errors).toEqual([]);
@@ -411,7 +411,7 @@ test('core module channels preserve the automatic policy and show independent ve
     false, [plugin], async (route) => {
       const request = route.request();
       const report = { channel, mode: 'check', last_check: null, next_check: null,
-        modules: [{ id: 'host.ui', configured: true, bundled: '1.0.0', selected: versions[channel],
+        modules: [{ id: 'host.management.console', configured: true, bundled: '1.0.0', selected: versions[channel],
           available: null, can_rollback: channel !== 'stable', changed: false, error: null }] };
       if (request.method() === 'POST') {
         expect(request.headers()['x-csrf-token']).toBe('authorized-operator');
@@ -448,7 +448,7 @@ test('core module channels preserve the automatic policy and show independent ve
 
 test('uncertain core module requests refresh status without retrying a selection', async ({ page }) => {
   const report = { mode: 'off', channel: null, last_check: null, next_check: null,
-    modules: [{ id: 'host.ui', configured: true, selected: '1.0.0', bundled: '1.0.0', available: '1.1.0',
+    modules: [{ id: 'host.management.console', configured: true, selected: '1.0.0', bundled: '1.0.0', available: '1.1.0',
       can_rollback: false, error: null }] };
   let posts = 0;
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
@@ -462,7 +462,7 @@ test('uncertain core module requests refresh status without retrying a selection
       return route.fulfill({ json: { report, busy: false, error: null } });
     });
   const panel = page.getByRole('region', { name: 'Core module updates' });
-  const update = panel.getByRole('button', { name: 'Update host.ui' });
+  const update = panel.getByRole('button', { name: 'Update host.management.console' });
   await expect(update).toBeEnabled();
   await expect(panel.getByLabel('Module release channel')).toHaveCount(0);
   await update.click();
@@ -475,7 +475,7 @@ test('uncertain core module requests refresh status without retrying a selection
 
 test('core modules without pins show the bundled inventory without update controls', async ({ page }) => {
   const report = { mode: 'off', last_check: null, next_check: null,
-    modules: [{ id: 'host.ui', configured: false, selected: '1.0.0', bundled: '1.0.0', available: null,
+    modules: [{ id: 'host.management.console', configured: false, selected: '1.0.0', bundled: '1.0.0', available: null,
       can_rollback: false, changed: false, error: null }] };
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
     false, [plugin], async (route) => {
@@ -893,7 +893,7 @@ test('permission reviews pin identity, limit approvals and recover from stale de
 
 test('permission combinations require fresh consent for the selected grants and preserve revocation', async ({ page }) => {
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
-  const op = (operation: string) => ({ interface: 'vibeshine.worker', major: 1, operation });
+  const op = (operation: string) => ({ interface: 'streaming.worker', major: 1, operation });
   const video = op('network.udp.video');
   const telemetry = op('network.tcp.telemetry');
   const profile = op('file.read.profile');
@@ -931,7 +931,7 @@ test('permission combinations require fresh consent for the selected grants and 
   const refresh = panel.getByRole('button', { name: 'Refresh permissions' });
   const approve = panel.getByRole('button', { name: 'Approve' });
   const option = (name: string) => panel.getByRole('checkbox', {
-    name: name === 'file.read.profile' ? 'Read profile' : name === 'file.write.profile' ? 'Write profile' : 'vibeshine.worker v1 · ' + name,
+    name: name === 'file.read.profile' ? 'Read profile' : name === 'file.write.profile' ? 'Write profile' : 'streaming.worker v1 · ' + name,
     exact: true,
   });
   const files = panel.getByRole('checkbox', { name: 'Allow combination network-file-read' });
@@ -944,7 +944,7 @@ test('permission combinations require fresh consent for the selected grants and 
   await option(profile.operation).check();
   await expect(approve).toBeDisabled();
   await expect(panel.getByText(/could send data from the selected files/)).toBeVisible();
-  await expect(panel.getByText('vibeshine.worker v1 · network.udp.video + Read profile')).toBeVisible();
+  await expect(panel.getByText('streaming.worker v1 · network.udp.video + Read profile')).toBeVisible();
   await files.check();
   await expect(approve).toBeEnabled();
   await option(encoder.operation).check();
@@ -1021,7 +1021,7 @@ test('isolation follows the host process snapshot independently of approval on d
 
 test('Root needs local approval and a startup pin, but the console can deny and revoke it', async ({ page }) => {
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
-  const optional = { interface: 'vibeshine.worker', major: 1, operation: 'settings' };
+  const optional = { interface: 'streaming.worker', major: 1, operation: 'settings' };
   const identity = {
     owner: `publisher:${'a'.repeat(64)}:example.native`, artifact: 'b'.repeat(64), scope: 'Native provider · full trust',
   };
@@ -1108,7 +1108,7 @@ test('a successful update shows additional read permissions without granting the
   const install = packages.getByRole('button', { name: 'Install example.reader' });
   await expect(install).toBeEnabled();
   const [settings, state, first, extra] = ['settings', 'state', 'file.read.profile', 'file.read.report']
-    .map(operation => ({ interface: 'vibeshine.worker', major: 1, operation }));
+    .map(operation => ({ interface: 'streaming.worker', major: 1, operation }));
   await page.route('**/api/plugins/permissions', (route) => {
     expect(route.request().method()).toBe('GET');
     return route.fulfill({ json: { reviews: installed ? [{

@@ -1,6 +1,6 @@
 # Windows desktop capture module
 
-`host.capture` implements Windows Graphics Capture, Desktop Duplication and GDI. The host pins the monitor, reserves the worker, binds the desktop, retains the DPI scope, and decides which route and frame format are permitted. The signed DLL implements the same provider as the bundled default.
+`host.video.capture` implements Windows Graphics Capture, Desktop Duplication and GDI. The host pins the monitor, reserves the worker, binds the desktop, retains the DPI scope, and decides which route and frame format are permitted. The signed DLL implements the same provider as the bundled default.
 
 ## Publish one implementation
 
@@ -8,21 +8,21 @@ Run these commands from the Windows x64 host checkout. Use the target printed by
 
 ```powershell
 cargo build --release --locked -p vibeshine-windows-capture --example windows_capture
-python sdk/modules/publish.py C:/releases/capture C:/keys/capture.pem target/release/examples/windows_capture.dll host.capture windows-capture/1 x86_64-pc-windows-msvc 0.1.1
+python sdk/modules/publish.py C:/releases/capture C:/keys/capture.pem target/release/examples/windows_capture.dll host.video.capture windows-capture/1 x86_64-pc-windows-msvc 0.1.1
 ```
 
 Publish only the feed directory. The service operator pins the publisher's raw Ed25519 public key and the dedicated feed in the absolute configuration file named by `STREAMING_MODULES`. The selected native DLL runs with the host's privileges. Use a private, operator-controlled store.
 
 ```json
 {
-  "host.capture": {
+  "host.video.capture": {
     "repository": "https://updates.example.org/windows-x64/capture",
     "key": "<64 hex digits>"
   }
 }
 ```
 
-Use `vibeshine-core modules check host.capture`, then `vibeshine-core modules update host.capture`. Restart the host after active sessions finish. Use `vibeshine-core modules rollback host.capture` and restart to restore the prior selection.
+Use `vibeshine-core modules check host.video.capture`, then `vibeshine-core modules update host.video.capture`. Restart the host after active sessions finish. Use `vibeshine-core modules rollback host.video.capture` and restart to restore the prior selection.
 
 ## Lifetime and fallback
 

@@ -110,7 +110,7 @@ pub fn serve(role: &str) -> Result<(), Error> {
                 .iter()
                 .map(|descriptor| descriptor.id.as_str())
                 .collect();
-            assert_eq!(names, ["fixture.math", "vibeshine.catalog", EVENTS, HOOKS]);
+            assert_eq!(names, ["fixture.math", "streaming.catalog", EVENTS, HOOKS]);
             assert_eq!(visible[0].operations, ["apply", "double"]);
             assert!(APPLY.available(services)?);
             assert!(PIPELINE.available(services)?);

@@ -680,8 +680,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires M7 codec fixtures and a Vulkan decoder"]
-    fn pyrowave_m7_decodes_packetized_codec_fixtures() {
+    #[ignore = "requires client codec fixtures and a Vulkan decoder"]
+    fn pyrowave_streaming_decodes_packetized_codec_fixtures() {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let dir =
@@ -739,8 +739,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the M7 receiver test executable"]
-    fn pyrowave_m7_receives_native_and_repairs_foundation_groups() {
+    #[ignore = "requires the SDK receiver test executable"]
+    fn pyrowave_streaming_receives_native_and_repairs_foundation_groups() {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let (picture, wrapped, metadata) = wrapped_picture();

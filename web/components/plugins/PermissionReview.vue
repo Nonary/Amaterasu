@@ -57,12 +57,12 @@ const readNotice = computed(() => {
 });
 
 function included(op: Operation) {
-  return props.review.private_defaults && op.interface === 'vibeshine.worker' && op.major === 1 &&
+  return props.review.private_defaults && op.interface === 'streaming.worker' && op.major === 1 &&
     ['state', 'settings'].includes(op.operation) &&
     (!props.review.previous_grants || has(props.review.previous_grants, op));
 }
 function fileOperation(op: Operation) {
-  return op.interface === 'vibeshine.worker' && op.major === 1
+  return op.interface === 'streaming.worker' && op.major === 1
     ? /^file\.(read|write)\.(.+)$/.exec(op.operation) : null;
 }
 

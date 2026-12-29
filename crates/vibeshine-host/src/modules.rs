@@ -71,7 +71,7 @@ fn inventory() -> Vec<Module<'static>> {
     // The distribution bootstrap handles the combined libraries, including
     // their rollback path. Do not expose a second contract under the same ID.
     if std::env::var_os("STREAMING_MODULAR_HOST").is_none() {
-        modules.push(streaming_input::HOST);
+        modules.push(streaming_host_input::HOST);
         if let Some(encoder) = vibeshine_core::encoder_module() {
             modules.push(encoder);
         }

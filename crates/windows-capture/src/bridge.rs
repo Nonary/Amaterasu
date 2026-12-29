@@ -1,4 +1,4 @@
-//! Native ABI for the signed host.capture module. Only the open request and
+//! Native ABI for the signed host.video.capture module. Only the open request and
 //! occasional diagnostics use JSON. No Rust reference, object layout, allocator
 //! or unwinding crosses the DLL boundary. The capture thread owns the session.
 //! A frame lease may outlive it and retire on an encoder callback thread.
@@ -16,7 +16,7 @@ use vibeshine_sdk::{
 };
 
 pub const MODULE: streaming_updates::Module<'static> = streaming_updates::Module {
-    id: "host.capture",
+    id: "host.video.capture",
     contract: "windows-capture/1",
     bundled: env!("CARGO_PKG_VERSION"),
     target: streaming_updates::TARGET,

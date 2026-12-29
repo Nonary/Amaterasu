@@ -193,7 +193,7 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
         Ok(json!({
             "mode":argument.filter(|_| action == "policy").unwrap_or("off"),
             "channel":argument.filter(|_| action == "channel").unwrap_or("stable"),
-            "modules":[{"id":"host.ui","configured":true,"available":(action == "check").then_some("1.2.3"),"error":null}]
+            "modules":[{"id":"host.management.console","configured":true,"available":(action == "check").then_some("1.2.3"),"error":null}]
         }))
     });
     let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -252,11 +252,11 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
     client.csrf = token;
     for invalid in [
         json!({"action":"check","repository":"https://untrusted.example"}),
-        json!({"action":"policy","mode":"install","id":"host.ui"}),
+        json!({"action":"policy","mode":"install","id":"host.management.console"}),
         json!({"action":"policy","mode":"unsupported"}),
         json!({"action":"channel","channel":"canary"}),
         json!({"action":"channel","channel":"stable","repository":"https://untrusted.example"}),
-        json!({"action":"channel","channel":"pre-release","id":"host.ui"}),
+        json!({"action":"channel","channel":"pre-release","id":"host.management.console"}),
         json!({"action":"channel","channel":null}),
         json!({"action":"tick"}),
         json!({"action":"rollback"}),
@@ -299,9 +299,12 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
     client.json(
         "POST",
         ROUTE,
-        Some(json!({"action":"update","id":"host.ui"})),
+        Some(json!({"action":"update","id":"host.management.console"})),
     );
-    assert_eq!(next(), ("update".into(), Some("host.ui".into())));
+    assert_eq!(
+        next(),
+        ("update".into(), Some("host.management.console".into()))
+    );
     let failed = settled(&client);
     assert!(failed["error"].is_string());
     assert!(!failed.to_string().contains("private directory"));
@@ -321,9 +324,12 @@ fn core_updates_share_one_authenticated_background_job_and_recover() {
     client.json(
         "POST",
         ROUTE,
-        Some(json!({"action":"rollback","id":"host.ui"})),
+        Some(json!({"action":"rollback","id":"host.management.console"})),
     );
-    assert_eq!(next(), ("rollback".into(), Some("host.ui".into())));
+    assert_eq!(
+        next(),
+        ("rollback".into(), Some("host.management.console".into()))
+    );
     assert!(settled(&client)["error"].is_null());
 }
 
@@ -841,7 +847,7 @@ fn signed_updates_carry_only_current_grants_from_original_through_automatic_inst
     let db = vibeshine_module_state::Database::open(&fixture.db.0).unwrap();
     let configs = crate::capture_plugins::packages(&fixture.root.join("capture.json")).unwrap();
     let package = configs[0].update_package(&fixture.root).unwrap().unwrap();
-    let operation = |name: &str| json!({"interface":"vibeshine.worker","major":1,"operation":name});
+    let operation = |name: &str| json!({"interface":"streaming.worker","major":1,"operation":name});
     let image = |v, required: &[&str], optional: &[&str]| {
         let manifest = json!({"version":2,"drivers":[],"privileges":{
             "level":"user",
@@ -958,7 +964,7 @@ fn standard_updates_show_optional_reads_and_hold_new_required_files() {
     )
     .unwrap();
     let read = |name: &str| {
-        json!({"interface":"vibeshine.worker","major":1,
+        json!({"interface":"streaming.worker","major":1,
         "operation":format!("file.read.{name}")})
     };
     let image = |v, required: Value, optional: Value| {

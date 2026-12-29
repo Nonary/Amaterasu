@@ -8,17 +8,17 @@ build = "../host-platform.rs"
 [dependencies]
 streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers", "host-console"] }
 streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
-streaming-device-output = { path = "../../sdk/modules/device-output" }
+streaming-device-output = { package = "streaming-host-device-output", path = "../../sdk/modules/device-output" }
 vibeshine-sdk-security.workspace = true
-vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices" }
+vibeshine-input-devices = { package = "streaming-host-input-devices", path = "../../sdk/modules/host/input-devices" }
 vibeshine = { path = "../.." }
-vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["updates"] }
+vibeshine-encode = { package = "streaming-host-encode", path = "../../sdk/modules/host/encode", features = ["updates"] }
 vibeshine-gamepad-reports = { path = "../gamepad-reports" }
 vibeshine-module-state = { path = "../module-state" }
-vibeshine-priority = { path = "../../sdk/modules/host/priority" }
+vibeshine-priority = { package = "streaming-host-priority", path = "../../sdk/modules/host/priority" }
 vibeshine-sdk = { workspace = true, features = ["worker"] }
-vibeshine-network-reporting = { path = "../../sdk/host-plugins/reporting" }
-vibeshine-steam-library = { path = "../../sdk/modules/host/steam-library" }
+vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "../../sdk/host-plugins/reporting" }
+vibeshine-steam-library = { package = "streaming-host-steam-library", path = "../../sdk/modules/host/steam-library" }
 aws-lc-rs = "1.18"
 data-encoding = "2"
 form_urlencoded = "1"
@@ -37,11 +37,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["capture"] }
+vibeshine-display-engine = { package = "streaming-host-display-engine", path = "../../sdk/modules/host/display-engine", features = ["capture"] }
 libc = "0.2"
 nix = { version = "0.32", features = ["process"] }
 rustix = { version = "1.1", features = ["net", "process", "thread", "time"] }
-vibeshine-audio = { path = "../../sdk/modules/host/audio" }
+vibeshine-audio = { package = "streaming-host-audio", path = "../../sdk/modules/host/audio" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
 mdns-sd = { version = "0.21", default-features = false }
@@ -51,32 +51,32 @@ socket2 = "0.6"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 vibeshine-windows-capture = { path = "../windows-capture" }
-vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["software-av1"] }
-vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine" }
-vibeshine-audio = { path = "../../sdk/modules/host/audio" }
+vibeshine-encode = { package = "streaming-host-encode", path = "../../sdk/modules/host/encode", features = ["software-av1"] }
+vibeshine-display-engine = { package = "streaming-host-display-engine", path = "../../sdk/modules/host/display-engine" }
+vibeshine-audio = { package = "streaming-host-audio", path = "../../sdk/modules/host/audio" }
 windows = { version = "0.62", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_System_IO", "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Performance", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Environment", "Win32_System_RemoteDesktop", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_LibraryLoader", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-vibeshine-encode = { path = "../../sdk/modules/host/encode", features = ["pyrowave"] }
-vibeshine-encode-pyrowave = { path = "../../sdk/modules/host/encode-pyrowave" }
+vibeshine-encode = { package = "streaming-host-encode", path = "../../sdk/modules/host/encode", features = ["pyrowave"] }
+vibeshine-encode-pyrowave = { package = "streaming-host-encode-pyrowave", path = "../../sdk/modules/host/encode-pyrowave" }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dev-dependencies]
 vibeshine-windows-capture = { path = "../windows-capture", features = ["test-devices"] }
 vibeshine-multiuser = { path = "../multiuser" }
 
 [dev-dependencies]
-vibeshine-input-devices = { path = "../../sdk/modules/host/input-devices", features = ["test-devices"] }
-vibeshine-remote-sessions = { path = "../../sdk/modules/host/remote-sessions" }
+vibeshine-input-devices = { package = "streaming-host-input-devices", path = "../../sdk/modules/host/input-devices", features = ["test-devices"] }
+vibeshine-remote-sessions = { package = "streaming-host-remote-sessions", path = "../../sdk/modules/host/remote-sessions" }
 streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"] }
-vibeshine-apollo = { path = "../../sdk/modules/host/apollo-compat" }
+vibeshine-apollo = { package = "streaming-host-apollo", path = "../../sdk/modules/host/apollo-compat" }
 vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 streaming-usbip = { path = "../../sdk/modules/usbip" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-vibeshine-display-engine = { path = "../../sdk/modules/host/display-engine", features = ["test-capture"] }
+vibeshine-display-engine = { package = "streaming-host-display-engine", path = "../../sdk/modules/host/display-engine", features = ["test-capture"] }
 
 [target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dev-dependencies]
 vibeshine-portable-session.workspace = true

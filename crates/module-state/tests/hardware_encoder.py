@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as temp:
     run("openssl", "pkey", "-in", "key", "-pubout", "-out", "pub")
     package = dict(id="test.encoder", pinned_key="pub", signature="sig", executable="encoder")
     if args.reviewed:
-        operation = dict(interface="vibeshine.worker", major=1, operation="encoder")
+        operation = dict(interface="streaming.worker", major=1, operation="encoder")
         gpu = dict(operation, operation="gpu")
         privileges = dict(level="user", required=[operation], optional=[gpu] if args.split_gpu else [])
         Path(temp, "manifest").write_text(json.dumps(dict(
