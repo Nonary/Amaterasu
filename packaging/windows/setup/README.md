@@ -30,6 +30,11 @@ The eleven files listed in drivers.sha256 belong to the Core MSI feature. Driver
 
 ## Build and test
 
+The MSI stage accepts the fixed FFmpeg and Opus DLL list. A [portable
+ZIP](../../../docs/package-updates.md) built with additional locked runtime
+DLLs cannot be used as this installer stage. Use a runtime that satisfies
+the MSI list and test it without the compiler toolchain on PATH.
+
 Use an independently verified Amaterasu-Windows-x64 tree and the corresponding signed driver directory. Never harvest a running host. The Windows build needs MSVC 14.44, the Windows 10.0.26100.0 SDK with SignTool, and the tools in [SETUP.md](SETUP.md). Build-Drivers.ps1 checks the pinned file list, catalog publishers and every INF, DLL and SYS catalog membership before compiling the native action. In Windows PowerShell, from this directory run
 
     $csc = 'C:\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe'

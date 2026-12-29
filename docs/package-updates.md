@@ -71,6 +71,46 @@ cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --tar
 cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-multiuser --example seat_pacing
 ```
 
+Windows media builds such as MSYS2 UCRT64 can import additional DLLs. For
+a self-contained x64 ZIP, stage the five normal FFmpeg and Opus DLLs plus
+their dependencies in `runtime`. Include the usual licenses and a reviewed
+`runtime/licenses/Runtime-NOTICES.txt` for the extra dependencies. Keep a
+separately reviewed `runtime.sha256` file with one line per DLL and one for
+`licenses/Runtime-NOTICES.txt`. Use a lowercase SHA-256 digest, two spaces and
+the lowercase DLL basename or the exact notice path. Check the licenses
+and distribution requirements before approving those files.
+
+```powershell
+python packaging/windows/package.py target/release/vibeshine-core.exe runtime host.zip `
+  --module-state target/release/vibeshine-module-state.exe `
+  --peer-worker target/release/streaming-peer-worker.exe `
+  --runtime-lock runtime.sha256 --objdump C:\msys64\ucrt64\bin\objdump.exe
+```
+
+Run this on x64 Windows with a trusted GNU objdump. The packager follows
+static imports from each executable, DLL and seat add-on. It rejects
+unapproved dependencies, unused approvals and mismatched digests. The peer
+worker and game helpers must import only API sets and installed System32
+dependencies. The host runtime stays outside their search paths. Omitting
+both options retains the original five-DLL package list without checking
+imports.
+
+Extract the ZIP to a new trusted test folder and launch the packaged worker
+tests from an x64 Windows developer shell. The compiler remains on PATH for
+the fixture build. The test gives the host and worker only Windows paths.
+
+```powershell
+$hostDir = (Resolve-Path .\Amaterasu-Windows-x64).Path
+python sdk/scripts/test-plugin-groups.py --system-path --cc gcc `
+  --app "amaterasu=$hostDir\vibeshine-core.exe" `
+  --adapter "$hostDir\libexec\streaming-peer-worker.exe"
+```
+
+This is a portable ZIP check. The [MSI collector](../packaging/windows/setup/README.md)
+rejects supplemental DLLs even if listed in the ZIP lock. Use the separately
+qualified five-DLL build for the installer. Removing required imports from
+the ZIP would prevent the host from launching.
+
 The signed capture, VHF, pointer, keyboard and mouse providers use separate
 release IDs. The [managed seat package](../sdk/modules/seat-helpers/README.md)
 has its own machine-wide approval and installation requirements.

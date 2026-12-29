@@ -150,9 +150,9 @@ try {
             $env:VIBESHINE_TEST_X264_WORKER = Join-Path $Bin 'isolated-x264.exe'
             Invoke-Fixture x264 streaming_host_core "signed_cpu_encoder_matches_same_executable_and_rechecks_approval $ignored" 'Signed x264 CPU worker matched the same executable'
         }
-        Invoke-Fixture endpoints streaming_host_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
+        Invoke-Fixture endpoints streaming_host_core "signed_endpoint_plans $ignored" '(?s)(?=.*signed_endpoint_plans_apply_channel_curves_and_withdraw_together)(?=.*signed_endpoint_plans_bind_client_and_seat_at_each_play)'
         Invoke-Fixture controls streaming_host_core "extensions::controls::tests:: launch_plan_ $serial" $passed
-        Invoke-Fixture audio streaming_host_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'
+        Invoke-Fixture audio streaming_host_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" '(?s)channel_curve_matches_a_reference_encoder_through_withdrawal.*test result: ok\. 5 passed; 0 failed; 0 ignored'
         if ($privileged) {
             Invoke-Fixture fulltrust streaming_worker_windows "full_trust_worker_rechecks_identity_approval_and_cleanup $ignored" $passed
             Invoke-Fixture native streaming_host_core "signed_native_provider $ignored" 'test result: ok\. 2 passed'

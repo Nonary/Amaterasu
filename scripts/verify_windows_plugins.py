@@ -167,7 +167,8 @@ def verify(path, isolation_only=False):
                    "Named UDP/TCP grants, caller scope, recovery, revocation and AppContainer isolation passed."],
         "broker": ["retirement_unblocks_tcp_write_without_affecting_another_worker",
                    "old_combined_approval_requires_new_consent_but_single_grant_stays_active"],
-        "endpoints": ["signed_endpoint_plans_bind_client_and_seat_at_each_play",
+        "endpoints": ["signed_endpoint_plans_apply_channel_curves_and_withdraw_together",
+                      "signed_endpoint_plans_bind_client_and_seat_at_each_play",
                       "signed_endpoint_plans_follow_approval_and_play_lifetime",
                       "signed_endpoint_plans_respect_slot_and_operation_scope",
                       "signed_endpoint_plans_keep_launch_optional_and_bound_to_the_reviewed_scope"],
@@ -183,7 +184,8 @@ def verify(path, isolation_only=False):
     if isolation_only:
         return {"mode": report["mode"], "passed": sorted(names), "grant_checks": phases}
     audio = (path / "audio.out").read_text(encoding="utf-8")
-    check("test result: ok. 4 passed; 0 failed; 0 ignored;" in audio, "Incomplete Opus tests")
+    check("channel_curve_matches_a_reference_encoder_through_withdrawal" in audio
+          and "test result: ok. 5 passed; 0 failed; 0 ignored;" in audio, "Incomplete Opus tests")
     check_frames(path)
     summary = {"mode": report["mode"], "passed": sorted(names), "decoded_pictures": 4}
     if "x264" in names:

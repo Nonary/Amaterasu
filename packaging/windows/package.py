@@ -1,6 +1,8 @@
 """Bundle a release host, built web console and licensed Windows runtime files."""
 
 import argparse
+import os
+import subprocess
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -20,7 +22,11 @@ def main():
     parser.add_argument("--remote-display", type=Path, help="optional built SunshineSeatDisplay.dll")
     parser.add_argument("--peer-worker", type=Path, help="optional built streaming-peer-worker.exe")
     parser.add_argument("--module-state", type=Path, help="optional trusted vibeshine-module-state.exe")
+    parser.add_argument("--runtime-lock", type=Path, help="reviewed SHA256SUMS for all runtime DLLs and Runtime-NOTICES.txt")
+    parser.add_argument("--objdump", type=Path, help="GNU objdump.exe to check x64 imports with --runtime-lock")
     args = parser.parse_args()
+    if bool(args.runtime_lock) != bool(args.objdump):
+        parser.error("--runtime-lock and --objdump must be used together")
     web = ROOT / "web/dist"
     files = {
         "vibeshine-core.exe": args.host,
@@ -65,6 +71,16 @@ def main():
     for path in files.values():
         if not path.is_file():
             parser.error(f"missing package input {path}")
+    if args.runtime_lock:
+        from runtime_imports import complete_runtime
+        if os.name != "nt":
+            parser.error("runtime import verification requires native Windows")
+        try:
+            images = complete_runtime(files, args.runtime, args.runtime_lock, args.objdump,
+                                      Path(os.environ["SystemRoot"]) / "System32")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        print(f"Verified Windows runtime imports for {images} images")
     with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as archive:
         for name, path in files.items():
             archive.write(path, f"{NAME}/{name}")
