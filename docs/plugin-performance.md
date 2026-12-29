@@ -4,7 +4,7 @@ Use the same build options, selected provider, GPU and driver, capture mode, cod
 
 ## Record one run
 
-1. Add `VIBESHINE_VIDEO_TRACE_SECONDS=150` to the test host's environment before startup. Keep its database and log directory private. The setting is off by default.
+1. Add `STREAMING_VIDEO_TRACE_SECONDS=150` to the test host's environment before startup. Keep its database and log directory private. The setting is off by default.
 2. Stream moving content for the full 150 seconds. The collector starts timing when it receives the first terminal video flow. Each process creates one `video-<run>.jsonl` in `DATABASE.logs`. Check that its last line contains `"finished":true` before stopping the host.
 3. Save the trace alongside the configuration and test notes. Start a fresh host for each recording. Unset the variable for ordinary playback and repeat key checks without recording.
 
@@ -49,11 +49,13 @@ Use a disposable Windows test host. Build from reviewed sources, record both rev
 Build release fixtures with the Windows FFmpeg dependencies from the [Windows CI job](../.github/workflows/network-decision.yml). For a cross-build, use the project build helper and the same Windows target on every command. Native Cargo commands follow.
 
 ```powershell
-cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p vibeshine-worker-windows
-cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p vibeshine-sdk-sandbox --features security
-cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib --test combinations -p vibeshine-sdk-security
-cargo test --release --locked --no-run --message-format=json --lib -p vibeshine-core -p vibeshine-audio -p vibeshine-module-state --test worker_isolation --test admin_display --test permissions --test mixed_authorities --test session_worker
-cargo build --release --locked --message-format=json -p vibeshine-module-state --example qualification_worker
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p streaming-worker-windows
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib -p streaming-sandbox --features security
+cargo test --release --locked --manifest-path sdk/host/Cargo.toml --no-run --message-format=json --lib --test combinations -p streaming-security
+cargo test --release --locked --manifest-path sdk/modules/Cargo.toml --no-run --message-format=json --lib -p streaming-host-audio
+cargo test --release --locked --manifest-path sdk/host-plugins/Cargo.toml --no-run --message-format=json --lib -p streaming-host-plugins --all-features
+cargo test --release --locked --manifest-path sdk/host-runtime/Cargo.toml --no-run --message-format=json --lib -p streaming-host-core -p streaming-host-module-state --test worker_isolation --test admin_display --test permissions --test mixed_authorities --test session_worker
+cargo build --release --locked --message-format=json --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --example qualification_worker
 cargo build --release --locked --message-format=json -p vibeshine --example plugin_baseline
 cargo test --manifest-path sdk/host/Cargo.toml --release --locked --no-run --message-format=json --lib --features worker
 cargo build --manifest-path sdk/host/Cargo.toml --release --locked --message-format=json --features worker --example session_hooks --example session_processing --example frame_plan --example native_provider --example qualification_prepare
@@ -70,16 +72,16 @@ powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Deskto
 python scripts/verify_windows_plugins.py .\desktop-perf
 ```
 
-To check AppContainer separately, build just the release targets `vibeshine_worker_windows`, `vibeshine_module_state`, `worker_isolation`, `permissions` and `qualification_worker`. Use the same account and staging rules. This focused run skips native full-trust plugins, media tests and benchmarks.
+To check AppContainer separately, build just the release targets `streaming_worker_windows`, `streaming_host_plugins`, `worker_isolation`, `permissions` and `qualification_worker`. Use the same account and staging rules. This focused run skips native full-trust plugins, media tests and benchmarks.
 
 ```powershell
 powershell.exe -NoProfile -File scripts/qualify_windows_plugins.ps1 -Mode Desktop -Bin .\bin -OutputDirectory .\sandbox -IsolationOnly
 python scripts/verify_windows_plugins.py .\sandbox --isolation-only
 ```
 
-The [v3 probe](../crates/module-state/tests/worker_isolation.rs) keeps one signed package and deployment. It starts with private storage, adds a file read, file write, TCP destination and UDP destination one at a time, then revokes access and starts again with private storage only. The host checks fresh random bytes, the resulting file and both loopback receivers. Direct file access and direct network delivery must remain blocked throughout. The file check applies to the private test directory. Windows paths with different access control lists can behave differently.
+The [v3 probe](../sdk/host-runtime/crates/module-state/tests/worker_isolation.rs) keeps one signed package and deployment. It starts with private storage, adds a file read, file write, TCP destination and UDP destination one at a time, then revokes access and starts again with private storage only. The host checks fresh random bytes, the resulting file and both loopback receivers. Direct file access and direct network delivery must remain blocked throughout. The file check applies to the private test directory. Windows paths with different access control lists can behave differently.
 
-The full functional run also checks scoped Admin display access on a test adapter, signed PLAY plans with client and seat restrictions, control and launch defaults, and Opus. The runner exports the first and resumed pictures for the separate decoder check. Desktop must refuse a Root approval. Privileged runs also check native provider and layer pins, revocation, and the [mixed graph](../crates/module-state/tests/mixed_authorities.rs). Each withdrawal leaves both other roles usable. Reapproval alone cannot revive a stale endpoint.
+The full functional run also checks scoped Admin display access on a test adapter, signed PLAY plans with client and seat restrictions, control and launch defaults, and Opus. The runner exports the first and resumed pictures for the separate decoder check. Desktop must refuse a Root approval. Privileged runs also check native provider and layer pins, revocation, and the [mixed graph](../sdk/host-runtime/crates/module-state/tests/mixed_authorities.rs). Each withdrawal leaves both other roles usable. Reapproval alone cannot revive a stale endpoint.
 
 Keep profiles separate. Each performance series uses five fresh processes per workload. For prepare, compare the same typed request and response over built-in dispatch and three independently signed deployments of the SDK example. Each trial rotates order for 64 warmups and 512 measured rounds. A separate Admin probe reads the session snapshot. The User workload uses the Linux comparison below. The verifier reports median trial p99 and the average within-trial change in microseconds. Check the raw trace and hook samples alongside each report. These tests exclude worker startup, live input devices, GPU capture, game pacing and client presentation.
 
@@ -107,11 +109,11 @@ The signed worker checks the DNS reply ID, question, response code and presence 
 
 ### Check HTTPS on Windows
 
-The [HTTPS fixture](../crates/module-state/tests/fixtures/https_host.rs) requires an unused IPv6 loopback port 443 and public IPv4 HTTPS access to `example.com`. Build the `vibeshine-module-state` library tests and `https_worker` example with the same release flags. Use the same private staging rules. Run this test separately for each identity.
+The [HTTPS fixture](../sdk/host-plugins/tests/fixtures/https_host.rs) requires an unused IPv6 loopback port 443 and public IPv4 HTTPS access to `example.com`. Build the `streaming-host-plugins` library tests as above and run `cargo build --release --locked --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --example https_worker --message-format=json` to locate the worker executable. Use the same private staging rules. Run this test separately for each identity.
 
 ```powershell
-$env:VIBESHINE_TEST_HTTPS_WORKER = (Resolve-Path .\bin\https_worker.exe).Path
-.\bin\vibeshine_module_state.exe --ignored --exact module::backend::https_test::appcontainer_https_permissions --test-threads=1 --nocapture
+$env:STREAMING_TEST_HTTPS_WORKER = (Resolve-Path .\bin\https_worker.exe).Path
+.\bin\streaming_host_plugins.exe --ignored --exact module::backend::https_test::appcontainer_https_permissions --test-threads=1 --nocapture
 ```
 
 Require one passing test. The host checks both servers before and after the grant sequence. The signed worker attempts both direct and brokered connections. Direct Internet connections must return Winsock 10013. IPv6 loopback can also time out. The local server must accept exactly the two controls and two authorized requests. Only the specific approved connections can complete a certificate-verified TLS handshake and receive HTTP 200. The client trusts the temporary localhost certificate only for the IPv6 test endpoint. No system trust store changes are needed.
@@ -126,12 +128,12 @@ python3 scripts/verify_windows_egress.py probe.out events.json --https https.out
 
 ### Check HTTPS on Linux
 
-Run as a non-root user with Bubblewrap, IPv6 loopback and public IPv4 HTTPS access to `example.com:443`. This opt-in test uses the same [signed worker](../crates/module-state/tests/fixtures/https_worker.rs) and production session API as the Windows test. The host binds two temporary ports on `::1` and uses a fresh database. No changes to the system trust store or installed permissions are needed.
+Run as a non-root user with Bubblewrap, IPv6 loopback and public IPv4 HTTPS access to `example.com:443`. This opt-in test uses the same [signed worker](../sdk/host-plugins/tests/fixtures/https_worker.rs) and production session API as the Windows test. The host binds two temporary ports on `::1` and uses a fresh database. No changes to the system trust store or installed permissions are needed.
 
 ```sh
-codex-project-build cargo build --offline --locked --release -p vibeshine-module-state --example https_worker
-VIBESHINE_TEST_HTTPS_WORKER="$(codex-project-build cargo-dir)/release/examples/https_worker" \
-  codex-project-build cargo test --offline --locked --release -p vibeshine-module-state --lib -- \
+codex-project-build cargo build --offline --locked --release --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --example https_worker
+STREAMING_TEST_HTTPS_WORKER="$(codex-project-build cargo-dir)/release/examples/https_worker" \
+  codex-project-build cargo test --offline --locked --release --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --lib -- \
   --ignored --exact module::backend::https_test::linux_https_permissions --nocapture --test-threads=1
 ```
 
@@ -144,10 +146,10 @@ Run as a non-root user with Bubblewrap and the locked dependencies available. Fr
 ```sh
 (cd sdk/host && codex-project-build cargo build --locked --offline --release --features worker --example session_processing)
 export VIBESHINE_TEST_PROCESSING_WORKER="$(cd sdk/host && codex-project-build cargo-dir)/release/examples/session_processing"
-codex-project-build cargo test --locked --offline --release -p vibeshine-core --lib signed_processing_latency -- --ignored --nocapture --test-threads=1
+codex-project-build cargo test --locked --offline --release --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_processing_latency -- --ignored --nocapture --test-threads=1
 ```
 
-The [fixture](../crates/vibeshine-core/src/moonlight/extensions/tests/processing_perf.rs) prints a `PROCESSING` JSON record. The 128 paired PLAY samples in `play_setup_ns` include all four plan requests on the signed route. They exclude registration, worker startup and game creation. Each phase alternates the order of the unconfigured and signed routes, checks the outputs, then repeats on the same providers after revocation. For direct pointer, stick and 5 ms stereo work divide the recorded batch time by the corresponding `batch` value. Queued stick and feedback samples are individual in-memory round trips. Report the first withdrawn operation and synchronous revoke separately. Repeat in fresh processes on an idle machine and compare paired run percentiles. These timings exclude physical devices, codecs, game launch and client latency.
+The [fixture](../sdk/host-runtime/crates/core/src/moonlight/extensions/tests/processing_perf.rs) prints a `PROCESSING` JSON record. The 128 paired PLAY samples in `play_setup_ns` include all four plan requests on the signed route. They exclude registration, worker startup and game creation. Each phase alternates the order of the unconfigured and signed routes, checks the outputs, then repeats on the same providers after revocation. For direct pointer, stick and 5 ms stereo work divide the recorded batch time by the corresponding `batch` value. Queued stick and feedback samples are individual in-memory round trips. Report the first withdrawn operation and synchronous revoke separately. Repeat in fresh processes on an idle machine and compare paired run percentiles. These timings exclude physical devices, codecs, game launch and client latency.
 
 ## Repeatable component checks
 
@@ -163,19 +165,19 @@ done
 
 Each timed sample sends an eight-byte token through capture and video workers with the selected number of hooks per stage. The harness checks hook order and token identity outside the timer. Discarded warmup samples precede the CSV. This measures scheduling, queues and callbacks. It excludes codec work, OS isolation and GPU transfer.
 
-For an offscreen GPU comparison set `STREAMING_PYROWAVE_LIBRARY` to the selected runtime and `VIBESHINE_TEST_PYROWAVE_ADAPTER` to the render node. The following Linux test submits a repeated DMA-BUF pattern at 157 fps. It measures submit through poll at 1440p output, with alternating 1440p and 4K sources. Each leg warms up for 32 frames.
+For an offscreen GPU comparison set `STREAMING_PYROWAVE_LIBRARY` to the selected runtime and `STREAMING_TEST_PYROWAVE_ADAPTER` to the render node. The following Linux test submits a repeated DMA-BUF pattern at 157 fps. It measures submit through poll at 1440p output, with alternating 1440p and 4K sources. Each leg warms up for 32 frames.
 
 ```sh
 PYRO_SAMPLES=785 PYRO_PACED=1 codex-project-build cargo test --locked --release \
-  -p vibeshine-encode-pyrowave --lib actual_dmabuf_downscale_157 -- --ignored --nocapture
+  --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode-pyrowave --lib actual_dmabuf_downscale_157 -- --ignored --nocapture
 ```
 
-To exercise the trace writer with a local stream, build the [independent receiver](apollo-compatibility.md) and set `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE` and `VIBESHINE_TEST_FFMPEG` to the executable paths. Use an empty, private directory for the trace.
+To exercise the trace writer with a local stream, build the [independent receiver](apollo-compatibility.md) and set `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE` and `STREAMING_TEST_FFMPEG` to the executable paths. Use an empty, private directory for the trace.
 
 ```sh
 trace_dir=$(mktemp -d)
-VIBESHINE_TEST_VIDEO_TRACE_DIR="$trace_dir" VIBESHINE_VIDEO_TRACE_SECONDS=1 \
-  codex-project-build cargo test --locked -p vibeshine-core --lib \
+VIBESHINE_TEST_VIDEO_TRACE_DIR="$trace_dir" STREAMING_VIDEO_TRACE_SECONDS=1 \
+  codex-project-build cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib \
   tests::remote_sessions::vibeshine_input_delivers_continuous_black_video_without_a_desktop \
   -- --exact --ignored --nocapture
 python3 scripts/plugin_performance.py "$trace_dir"/video-*.jsonl

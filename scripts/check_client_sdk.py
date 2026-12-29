@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "sdk/host-runtime"
 SDK = ROOT / "sdk/host"
 EXAMPLES = {
     "client_extension": "VIBESHINE_TEST_CLIENT_WORKER",
@@ -71,7 +72,7 @@ def main():
         check_console(args.console_only)
         return
     if args.browser:
-        check_console(Path(os.environ.get("VIBESHINE_WEB_DIR", ROOT / "web/dist")))
+        check_console(Path(os.environ.get("STREAMING_WEB_DIR", ROOT / "web/dist")))
     helper = shutil.which("codex-project-build")
     command = [helper, "cargo"] if helper else ["cargo"]
 
@@ -114,7 +115,7 @@ def main():
         # built as an ordinary third-party binary with just one dependency.
         probe = directory / "probe"
         (probe / "src").mkdir(parents=True)
-        shutil.copyfile(ROOT / "crates/vibeshine-core/tests/fixtures/client-probe.rs",
+        shutil.copyfile(RUNTIME / "crates/core/tests/fixtures/client-probe.rs",
                         probe / "src/main.rs")
         (probe / "Cargo.toml").write_text(
             '[package]\nname = "client-probe"\nversion = "0.1.0"\nedition = "2024"\n'
@@ -131,7 +132,7 @@ def main():
         subprocess.run([*command, "generate-lockfile", "--offline", "--manifest-path", manifest],
                        cwd=ROOT, check=True)
         cargo("test", "--manifest-path", manifest, "--workspace")
-        env = os.environ.copy()
+        env = dict(os.environ, STREAMING_TEST_APP_ROOT=str(ROOT))
 
         def build(targets, *flags):
             result = cargo(*flags, "--message-format=json-render-diagnostics", capture=True)
@@ -159,8 +160,9 @@ def main():
         build({"vibeshine-core": "VIBESHINE_TEST_UNBUNDLED_BIN"}, "build",
               "--target-dir", output / "independent",
               "-p", "vibeshine-host", "--no-default-features", "--bin", "vibeshine-core")
-        build({"vibeshine-core": "VIBESHINE_TEST_MINIMAL_HOST"}, "test", "--no-run",
-              "-p", "vibeshine-host", "--no-default-features", "--bin", "vibeshine-core")
+        build({"streaming_host_runtime": "VIBESHINE_TEST_MINIMAL_HOST"}, "test", "--no-run",
+              "--manifest-path", RUNTIME / "Cargo.toml", "-p", "streaming-host-runtime",
+              "--no-default-features", "--lib")
 
         for variable, terms in MARKERS.items():
             worker = Path(env[variable]).read_bytes()
@@ -174,7 +176,8 @@ def main():
         def verify(*filters, ignored=False):
             # Cargo flags precede the libtest arguments.
             subprocess.run(
-                [*command, "test", "--offline", "--locked", "-p", "vibeshine-core", "--lib",
+                [*command, "test", "--offline", "--locked", "--manifest-path", RUNTIME / "Cargo.toml",
+                 "-p", "streaming-host-core", "--lib",
                  "--", *filters, *(["--ignored"] if ignored else []), "--test-threads=1"],
                 cwd=ROOT, env=env, check=True,
             )

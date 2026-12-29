@@ -148,7 +148,7 @@ try {
     } elseif ($actions.ContainsKey('ConfigureStreamingDrivers') -or (Test-Path 'unpack\Binary\DriverActions')) {
         throw 'Unexpected driver action in client'
     } else {
-        $launcher = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Output\payload\UI\Moonlight7.exe")
+        $launcher = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Output\payload\UI\Tsuki.exe")
         if ($launcher.ProductName -ne 'Tsuki' -or $launcher.FileVersion -ne "$($spec.Version).0") { throw 'Tsuki app version mismatch' }
         "Tsuki app version $($launcher.FileVersion)"
     }

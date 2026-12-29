@@ -37,7 +37,7 @@ int wmain(int argc,wchar_t** argv) {
         auto locks=verifyBundle(argv[1]);
         check(locks.size()==12,L"Eleven locked driver files plus the approved display service verified");
         bool failed=false;
-        try { auto ignored=checkedFile(wstring(argv[1])+L"\\amaterasu-display.exe", DriverDigests[0].digest); }
+        try { auto ignored=checkedFile(wstring(argv[1])+L"\\streaming-host-display.exe", DriverDigests[0].digest); }
         catch (const Failure&) { failed=true; }
         check(failed,L"Wrong service digest rejected");
         Fixture fresh;

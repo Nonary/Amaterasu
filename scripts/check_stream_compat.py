@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 HOST = Path(__file__).resolve().parents[1]
+RUNTIME = HOST / "sdk/host-runtime"
 TESTS = [
     "pyrowave_streaming_selects_v3_from_real_describe_and_serverinfo_bits",
     "pyrowave_streaming_receives_native_and_repairs_foundation_groups",
@@ -46,7 +47,7 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
                       foundation_src / "PyrowaveProtocol.c"])
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", HOST / "sdk/client/include",
-         "crates/vibeshine-core/tests/stream_compat_oracle.c", library(source), *extra,
+         RUNTIME / "crates/core/tests/stream_compat_oracle.c", library(source), *extra,
          "-lm", "-ldl", "-lpthread", "-o", oracle],
         cwd=HOST, check=True,
     )
@@ -78,8 +79,8 @@ def check(source, tmp, standard, pyro_dir, foundation_src, pyrolight_src):
     helper = shutil.which("codex-project-build")
     cargo = [helper, "cargo"] if helper else ["cargo"]
     run = subprocess.run(
-        [*cargo, "test", "--offline", "--locked", "-p",
-         "vibeshine-core", "--lib", "--", "--include-ignored", *tests],
+        [*cargo, "test", "--offline", "--locked", "--manifest-path", RUNTIME / "Cargo.toml",
+         "-p", "streaming-host-core", "--lib", "--", "--include-ignored", *tests],
         env=env, cwd=HOST, text=True, stdout=subprocess.PIPE,
     )
     print(run.stdout, end="")
@@ -93,7 +94,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, default=HOST / "sdk/runtime/streaming")
     parser.add_argument("--standard", action="store_true", help="also verify H.264, HEVC and AV1 via FFmpeg")
-    parser.add_argument("--pyrowave-dir", type=Path, help="Client native build with fixture and libstreaming_client_pyro.a for reference pixel checks")
+    parser.add_argument("--pyrowave-dir", type=Path, help="the client native build with fixture and libstreaming_client_pyro.a for reference pixel checks")
     parser.add_argument("--foundation-src", type=Path, help="also parse V3 packets with the Foundation client's unmodified PyrowaveProtocol.c")
     parser.add_argument("--pyrolight-src", type=Path, help="also negotiate V3 offers with Pyrolight's unmodified PyroWave.h")
     args = parser.parse_args()

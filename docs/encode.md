@@ -11,7 +11,7 @@ codec, format and adapter before opening a session. [Encoder SDK](https://github
 | Windows | Native NVENC, Quick Sync, native AMD AMF, FFmpeg AMF, Media Foundation, and the optional PyroWave provider |
 | macOS | FFmpeg VideoToolbox, including native Core Video input |
 | FreeBSD | FFmpeg NVIDIA, Vulkan Video and VA-API routes exposed by the build and installed drivers |
-| All | FFmpeg x264 and x265. Windows x64 Core enables the SVT-AV1 provider when the linked FFmpeg supplies it. Other builds can opt in with `vibeshine-encode/software-av1`. |
+| All | FFmpeg x264 and x265. Windows x64 Core enables the SVT-AV1 provider when the linked FFmpeg supplies it. Other builds can opt in with `streaming-host-encode/software-av1`. |
 
 Build the FFmpeg routes against development packages for `libavcodec`,
 `libavutil` and `libswscale`, with their pkg-config metadata on the build path.
@@ -105,14 +105,14 @@ When only repeats arrive, the host checks for two advancing pictures from
 the alternate provider before switching. A fresh update from the current
 provider cancels this check.
 
-To exercise both directions, build the [Moonlight receiver](../crates/vibeshine-core/tests/windows_moonlight_codec_oracle.c)
+To exercise both directions, build the [Moonlight receiver](../sdk/host-runtime/crates/core/tests/windows_moonlight_codec_oracle.c)
 with `VIBESHINE_TEST_RECOVERY` defined and link Moonlight Common C, ENet,
 libavcodec and libavutil. Set `VIBESHINE_TEST_RECOVERY_ORACLE` to that executable.
 Run the following test alone in a presenting Windows session with a moving
 window on the primary monitor. The test receiver decodes H.264 in memory.
 
 ```powershell
-cargo test --locked -p vibeshine-core --lib windows_capture_stall_recovers_while_moonlight_keeps_decoding -- --ignored --nocapture --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib windows_capture_stall_recovers_while_moonlight_keeps_decoding -- --ignored --nocapture --test-threads=1
 ```
 
 Check the session log for each starting provider, the temporary provider and
@@ -317,7 +317,7 @@ render device.
 On Apple Silicon macOS 26.6.2, the native SDK fixture encoded IOSurface-backed
 NV12 H.264 SDR and P010 HEVC Main10 PQ through VideoToolbox. Independent
 decoding verified source timing, dimensions, color signaling, and pixels.
-The locked core build also selected `vibeshine.encode/videotoolbox` for both
+The locked core build also selected `streaming.encode/videotoolbox` for both
 320×180 SDR checks, which decoded independently.
 
 On HostPC, the Radeon 890M at `dxgi:00000000:00011577` reported support for
@@ -339,10 +339,10 @@ Media Foundation H.264 through the AMD hardware encoder.
 The linked `amdvce_ffmpeg` route also passed the shared-D3D11 fixture for
 BGRA H.264 SDR and FP16 scRGB HEVC Main10 PQ, including fence backpressure
 and independent decode.
-The locked Windows core selected `vibeshine.encode/amdvce_ffmpeg` for both
+The locked Windows core selected `streaming.encode/amdvce_ffmpeg` for both
 synthetic H.264 and HEVC checks and produced independently decoded
 320×180 BT.709 limited-range keyframes with the original timestamps.
-The same core selected `vibeshine.pyrowave/pyrowave` for its PyroWave check,
+The same core selected `streaming.pyrowave/pyrowave` for its PyroWave check,
 and a separate decoder verified the saved frame's luma gradient.
 Windows NVENC and Quick Sync passed MSVC cross-checks. Their hardware runs
 remain pending on Windows NVIDIA and Intel adapters, respectively.
@@ -356,25 +356,25 @@ for Radeon `1002:7340` with AMF `1.4.31.x`. It applies only during codec open
 on the private AMF device context and restores the reported runtime version.
 
 On a Windows GPU runner with FFmpeg and FFprobe on `PATH`, set
-`VIBESHINE_TEST_WINDOWS_ENCODER_ADAPTER` to the adapter's `dxgi:<high>:<low>`
+`STREAMING_TEST_WINDOWS_ENCODER_ADAPTER` to the adapter's `dxgi:<high>:<low>`
 identity. Run one of the following tests to exercise a real shared D3D11
 texture, a producer fence, and an independent decode. Set
-`VIBESHINE_TEST_WINDOWS_ENCODER_CODEC` to `h264`, `hevc`, or `av1`. Input
-defaults to `bgra8`. Set `VIBESHINE_TEST_WINDOWS_ENCODER_INPUT=scrgb` with HEVC
+`STREAMING_TEST_WINDOWS_ENCODER_CODEC` to `h264`, `hevc`, or `av1`. Input
+defaults to `bgra8`. Set `STREAMING_TEST_WINDOWS_ENCODER_INPUT=scrgb` with HEVC
 or AV1 to check 10-bit PQ output from FP16 scRGB input. The fixture defaults
-to 320×180. Set `VIBESHINE_TEST_WINDOWS_ENCODER_SIZE=640x384` for an alternate
+to 320×180. Set `STREAMING_TEST_WINDOWS_ENCODER_SIZE=640x384` for an alternate
 even frame size. With hardware and
-codec support, set `VIBESHINE_TEST_WINDOWS_ENCODER_CHROMA=444` to exercise
-4:4:4, or `VIBESHINE_TEST_WINDOWS_ENCODER_DEPTH=10` to exercise 10-bit SDR
+codec support, set `STREAMING_TEST_WINDOWS_ENCODER_CHROMA=444` to exercise
+4:4:4, or `STREAMING_TEST_WINDOWS_ENCODER_DEPTH=10` to exercise 10-bit SDR
 from BGRA. For the 8-bit AMD AMF test, set
-`VIBESHINE_TEST_WINDOWS_AMF_LOOKAHEAD=2` to verify that PreAnalysis starts
+`STREAMING_TEST_WINDOWS_AMF_LOOKAHEAD=2` to verify that PreAnalysis starts
 emitting frames after its lookahead queue fills and preserves source timing.
 
 ```powershell
-cargo test --locked -p vibeshine-encode native_nvenc_shared_texture_roundtrip -- --ignored --nocapture
-cargo test --locked -p vibeshine-encode native_amf_shared_texture_roundtrip -- --ignored --nocapture
-cargo test --locked -p vibeshine-encode ffmpeg_amf_shared_texture_roundtrip -- --ignored --nocapture
-cargo test --locked -p vibeshine-encode ffmpeg_quicksync_shared_texture_roundtrip -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode native_nvenc_shared_texture_roundtrip -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode native_amf_shared_texture_roundtrip -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode ffmpeg_amf_shared_texture_roundtrip -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode ffmpeg_quicksync_shared_texture_roundtrip -- --ignored --nocapture
 ```
 
 The FFmpeg AMF test also requires the linked FFmpeg development libraries.
@@ -384,7 +384,7 @@ frames as H.264 SDR and HEVC PQ through hardware VideoToolbox. It verifies
 the coded timing, color signaling, and pixels with independent FFmpeg tools.
 
 ```sh
-cargo test --locked -p vibeshine-encode native_videotoolbox_iosurface_roundtrip -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/modules/Cargo.toml -p streaming-host-encode native_videotoolbox_iosurface_roundtrip -- --ignored --nocapture
 ```
 
 The Windows PyroWave provider uses a high-priority D3D12 compute queue for

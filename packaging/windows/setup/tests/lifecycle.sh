@@ -12,7 +12,7 @@ test -f "$runtime"
 if test -f "$source_dir/AmaterasuSetup.exe"; then product=Amaterasu; else product=Tsuki; fi
 case "$product" in
     Amaterasu) appdir='Amaterasu'; exe='Amaterasu.exe'; profile='Amaterasu';;
-    Tsuki) appdir='Tsuki'; exe='UI/Moonlight7.exe'; profile='moonlight-7';;
+    Tsuki) appdir='Tsuki'; exe='UI/Tsuki.exe'; profile='tsuki';;
     *) exit 2;;
 esac
 run=$(mktemp -d "$PWD/check-$product-XXXXXX")
@@ -117,7 +117,7 @@ cmp "$app/$exe" "$run/original-launcher"
 if [ "$product" = Tsuki ];then test ! -e "$app/LICENSE-Next.txt";fi
 test -n "$(find "$drive/users" -path "*/Desktop/$appdir.lnk" -print -quit)"
 if [ "$product" = Tsuki ]; then
-    (cd "$app" && timeout 30s wine ./moonlight-7-ui-backend.exe fixture) > "$run/restored-backend.out" 2>&1 || {
+    (cd "$app" && timeout 30s wine ./tsuki-ui-backend.exe fixture) > "$run/restored-backend.out" 2>&1 || {
         cat "$run/restored-backend.out"
         exit 1
     }

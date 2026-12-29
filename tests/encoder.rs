@@ -3,22 +3,22 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use vibeshine::encoder::{EncoderFailure, EncoderRegistry, EncoderSelection};
-use vibeshine::stream_layers::LayerError;
-use vibeshine::{Decision, HostEvidence, MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
-use vibeshine_network_reporting::{Condition, ReasonCode};
-use vibeshine_sdk::encoder::{
+use streaming_host_network_reporting::{Condition, ReasonCode};
+use streaming_host_sdk::encoder::{
     AccessUnit, Codec, ColorInfo, ControlResult, CpuFrame, CpuPlane, DrainResult, EncoderCandidate,
     EncoderConfig, EncoderControl, EncoderError, EncoderErrorKind, EncoderFrame, EncoderHooks,
     EncoderProvider, EncoderResult, EncoderSession, FrameKind, FrameRate, PixelFormat,
     SubmitResult,
 };
-use vibeshine_sdk::lifecycle::{
+use streaming_host_sdk::lifecycle::{
     CleanupResult, ProviderContext, ResourceReuse,
     contract::{self, Fixture},
 };
-use vibeshine_sdk::logging::{Diagnostic, FailureAction, Logger, Warning};
-use vibeshine_sdk::outcome::{Decision as OperationDecision, Disposition};
+use streaming_host_sdk::logging::{Diagnostic, FailureAction, Logger, Warning};
+use streaming_host_sdk::outcome::{Decision as OperationDecision, Disposition};
+use vibeshine::encoder::{EncoderFailure, EncoderRegistry, EncoderSelection};
+use vibeshine::stream_layers::LayerError;
+use vibeshine::{Decision, HostEvidence, MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
 
 const INPUT: FrameKind = FrameKind::Cpu(PixelFormat::Rgba8);
 
@@ -409,7 +409,7 @@ impl EncoderSession for BlockingSession {
     fn submit_reported(
         &mut self,
         frame: EncoderFrame,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> EncoderResult<SubmitResult> {
         if let Some(release) = self.release.take() {
             self.entered.send(()).unwrap();
@@ -482,11 +482,11 @@ fn output_poll_receipt_is_bounded_while_video_worker_is_busy() {
 fn a_timed_out_encoder_cannot_reject_a_later_play_attempt() {
     use std::io::{self, Read, Write};
     use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
-    use vibeshine::{PluginNetworkGrants, RtspExchangeCodec, RtspExchangeReply};
-    use vibeshine_sdk::{
+    use streaming_host_sdk::{
         network::Purpose,
         rtsp::{RtspResponse, RtspServer},
     };
+    use vibeshine::{PluginNetworkGrants, RtspExchangeCodec, RtspExchangeReply};
 
     struct Loopback;
     impl RtspExchangeCodec for Loopback {
@@ -705,7 +705,7 @@ fn incomplete_gpu_identity_leaves_admission_unresolved_even_for_a_software_nativ
     let mut registry = EncoderRegistry::default();
     let mut native = Provider::new(None, false);
     let mut config = config();
-    config.input = FrameKind::Native(vibeshine_sdk::encoder::NativeFormat::D3d11Texture(
+    config.input = FrameKind::Native(streaming_host_sdk::encoder::NativeFormat::D3d11Texture(
         PixelFormat::Bgra8,
     ));
     Arc::get_mut(&mut native).unwrap().input = config.input;
@@ -1745,7 +1745,7 @@ fn alternate_capture_input_keeps_original_admission_pending() {
 
 #[test]
 fn a_pending_recovery_reports_the_usable_route_without_consuming_input() {
-    use vibeshine_sdk::lifecycle::RecoveryRoute;
+    use streaming_host_sdk::lifecycle::RecoveryRoute;
     for fallback in [false, true] {
         let (host, _) = authority();
         let mut registry = EncoderRegistry::default();
@@ -1837,7 +1837,7 @@ fn exclusive_probe_still_retiring_skips_open_and_audits_independent_fallback() {
 
 #[test]
 fn verified_probe_opens_encoder_while_probe_resources_are_still_retiring() {
-    use vibeshine_sdk::logging::FailureAction;
+    use streaming_host_sdk::logging::FailureAction;
 
     let (host, audit) = authority();
     let provider = Provider::new(None, false);
@@ -1882,7 +1882,7 @@ fn verified_probe_opens_encoder_while_probe_resources_are_still_retiring() {
 
 #[test]
 fn runtime_replacement_proceeds_while_the_old_provider_is_still_releasing_resources() {
-    use vibeshine_sdk::logging::FailureAction;
+    use streaming_host_sdk::logging::FailureAction;
 
     let (host, audit) = authority();
     let stalled = Provider::new(None, true);

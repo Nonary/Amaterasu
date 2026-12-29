@@ -3,14 +3,6 @@
 version = 4
 
 [[package]]
-name = "streaming-host-network-reporting"
-version = "0.1.0"
-
-[[package]]
-name = "streaming-host-sdk"
-version = "0.7.0"
-
-[[package]]
 name = "streaming-host-services"
 version = "0.1.0"
 dependencies = [
@@ -29,7 +21,15 @@ dependencies = [
 name = "vibeshine-invariant-fixtures"
 version = "0.1.0"
 dependencies = [
+ "vibeshine",
  "streaming-host-network-reporting",
  "streaming-host-sdk",
- "vibeshine",
 ]
+
+[[package]]
+name = "streaming-host-network-reporting"
+version = "0.1.0"
+
+[[package]]
+name = "streaming-host-sdk"
+version = "0.7.0"

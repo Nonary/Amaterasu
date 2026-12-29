@@ -83,7 +83,7 @@ Each VHF attachment reserves its own machine-wide driver ID. The plugin takes th
 
 **Experimental isolation.** The plugin verifies that its first pad appears alone at XInput index 0. It asks active VHF hosts in other sessions to confirm that their XInput slot lists stayed unchanged during attachment. Missing confirmation retires the new controller. Processes can cache different device lists. On AllyTwo, with the embedded pad active, an existing XInput reader could see the joining player's stick on a higher slot even when the host saw no change. The plugin now rejects that occupied starting state. Verify the actual games before relying on input separation.
 
-**Use `sdl` only with games that honor the profile.** The [settings](src/lib.rs) enable [SDL HIDAPI](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_HIDAPI), disable competing input backends including [Raw Input](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT), and [filter by USB model](https://wiki.libsdl.org/SDL3/SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT). On AllyTwo, HID enumeration in the desktop session separated two identical USB/IP controllers. The model filter keeps unrelated controllers such as AllyTwo's built-in gamepad from taking player one. Other wired DualSense devices in that desktop can still appear.
+**Use `sdl` only with games that honor the profile.** The [settings](../../sdk/host-runtime/crates/multiuser/src/lib.rs) enable [SDL HIDAPI](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_HIDAPI), disable competing input backends including [Raw Input](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT), and [filter by USB model](https://wiki.libsdl.org/SDL3/SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT). On AllyTwo, HID enumeration in the desktop session separated two identical USB/IP controllers. The model filter keeps unrelated controllers such as AllyTwo's built-in gamepad from taking player one. Other wired DualSense devices in that desktop can still appear.
 
 Treat these modes as game compatibility features. In the USB/IP test, Windows Raw Input listed both test devices, and an ordinary process with a known path could open the other controller. Steam Input, other remappers and games that ignore SDL settings need separate testing. Keep separate players in different Windows sessions.
 
@@ -191,7 +191,7 @@ On remote desktops, all multiuser modes require a WASAPI render device with a Wi
 
 Run the child launcher in its own PowerShell process. Its embedded RDP client normally plays child audio into the parent mixer, where a console stream could pick it up. Before connecting, the launcher mutes its own process-local playback session on the default console endpoint. It checks that mute and endpoint during the connection and restores a mute it applied on normal exit. Leave that playback device selected. A changed device or lost mute interrupts the supervised child. Check for changes in the app volume mixer after an abnormal exit. A separately managed RDP client needs its own playback isolation.
 
-On two reserved, otherwise quiet desktops, run the ignored `wasapi::tests::paired_session_loopback` test from the Windows audio crate with `libopus-0.dll` alongside the test executable. Set `VIBESHINE_TEST_START_MS` in both processes to the same future Unix time in milliseconds, less than a minute ahead. Set `VIBESHINE_TEST_WASAPI_WAVE` to a different local notification WAV on each desktop lasting between one and three seconds. The four legs play console only, child only, both and neither. Each reopens WASAPI and decodes Opus locally. Compare both logs. An inactive leg must have no decoded signal above 256 on the signed 16-bit scale, and the paired active peaks should match their distinct solo peaks. This checks Windows mixing and capture separately from network delivery and client playback.
+On two reserved, otherwise quiet desktops, run the ignored `wasapi::tests::paired_session_loopback` test from the Windows audio crate with `libopus-0.dll` alongside the test executable. Set `STREAMING_TEST_START_MS` in both processes to the same future Unix time in milliseconds, less than a minute ahead. Set `STREAMING_TEST_WASAPI_WAVE` to a different local notification WAV on each desktop lasting between one and three seconds. The four legs play console only, child only, both and neither. Each reopens WASAPI and decodes Opus locally. Compare both logs. An inactive leg must have no decoded signal above 256 on the signed 16-bit scale, and the paired active peaks should match their distinct solo peaks. This checks Windows mixing and capture separately from network delivery and client playback.
 
 Multiuser disables automatic desktop text access. A manual host can opt into specific operations through `VIBESHINE_DESKTOP_TEXT_GRANTS`. The launcher always clears those grants.
 
@@ -222,7 +222,14 @@ Launch both copies of the same game at once with distinct ceilings and borrowing
 - With a 60% budget and borrowing off, verify a stable cap near 60% seat use, a decrease near 75%, and gradual recovery near 30% when the console uses 50%. At 95% total with the seat at 35%, expect a hold. At full load with the seat at 30%, check that only sustained delivery loss triggers a reduction. Try borrowing with the console idle, then resume its load.
 - Pause and resume Moonlight, disconnect and reconnect the remote desktop, quit and relaunch the game, and try a game without the add-on. Verify the old cap clears and a new one requires fresh measurements. Repeat with the other game busy on a separate adapter. Test CPU-limited scenes and games with additional swap chains separately.
 
-For a source build, run `cargo build --release --locked -p vibeshine-multiuser --bin amaterasu-seat --example seat_pacing` with the same Windows x64 target and output directory as the release host. The Windows packager places `amaterasu-seat.exe` beside the host and includes `examples/seat_pacing.dll` under `addons`. Update the host, helper and managed controller scripts together.
+For a source build, run both commands from the Amaterasu root. Use the same Windows x64 target and output directory as the release host. These commands assume the host uses the default `target` directory.
+
+```powershell
+cargo build --release --locked -p vibeshine-multiuser --bin amaterasu-seat
+cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-multiuser --example seat_pacing
+```
+
+The Windows packager places `amaterasu-seat.exe` beside the host and includes `examples/seat_pacing.dll` under `addons`. Update the host, helper and managed controller scripts together.
 
 ## Manual host startup
 
@@ -232,7 +239,7 @@ For a source build, run `cargo build --release --locked -p vibeshine-multiuser -
 
 ```powershell
 $env:VIBESHINE_MULTIUSER = 'vhf'
-$env:VIBESHINE_WEB_DIR = (Resolve-Path .\web).Path
+$env:STREAMING_WEB_DIR = (Resolve-Path .\web).Path
 $port = 48089
 $peer = '192.0.2.10'  # Replace with the Moonlight client's IPv4 address.
 $state = Join-Path $env:LOCALAPPDATA "Amaterasu\multiuser-$port"
@@ -269,7 +276,7 @@ The plugin serializes starts across hosts and checks live Windows processes agai
 From an elevated PowerShell in each interactive Windows session, run the test below with a temporary directory writable by that desktop user. It checks the child processes' Windows integrity level and profile through preparation, game launch, a detached command and rollback.
 
 ```powershell
-cargo test --locked -p vibeshine-core --lib desktop_profile_applies_to_preparation_game_detached_and_rollback -- --ignored
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib desktop_profile_applies_to_preparation_game_detached_and_rollback -- --ignored
 ```
 
 Run `packaging/windows/tests/SteamStartup.ps1` on Windows to check restoration and competing edits with a disposable key. For a same-account child, record the console Steam PID and creation time before opening the child. Confirm that the same process survives sign-in, game launch, reconnect and sign-out. Verify the original startup value after one minute. Check a standalone game and a refused same-profile Steam bootstrap separately.
@@ -280,16 +287,16 @@ With separate Windows profiles, start the same remembered Steam login on both de
 
 ### VHF and XInput
 
-To test device assignment and removal alone, run `cargo test --locked -p vibeshine-multiuser --lib windows::vhf::neutral_device_lifecycle -- --exact --ignored --nocapture` in elevated PowerShell on an idle desktop. This creates and removes three neutral controllers in sequence. It leaves the embedded controller alone and cannot establish which XInput slot a game uses.
+To test device assignment and removal alone, run `cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib windows::vhf::neutral_device_lifecycle -- --exact --ignored --nocapture` in elevated PowerShell on an idle desktop. This creates and removes three neutral controllers in sequence. It leaves the embedded controller alone and cannot establish which XInput slot a game uses.
 
-Build the [live fixtures](src/tests/live.rs) before starting. Run the console test in elevated PowerShell, then create the RDP child and run its test within the 45-second console window.
+Build the [live fixtures](../../sdk/host-runtime/crates/multiuser/src/tests/live.rs) before starting. Run the console test in elevated PowerShell, then create the RDP child and run its test within the 45-second console window.
 
 ```powershell
-cargo test --locked -p vibeshine-multiuser --lib --no-run
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib --no-run
 # Console
-cargo test --locked -p vibeshine-multiuser --lib tests::live::vhf_active_player -- --exact --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib tests::live::vhf_active_player -- --exact --ignored --nocapture
 # Child
-cargo test --locked -p vibeshine-multiuser --lib tests::live::vhf_joining_player -- --exact --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib tests::live::vhf_joining_player -- --exact --ignored --nocapture
 ```
 
 Confirm the tests overlap. The console sends positive right-stick X values. The child sends negative values during two connections. Each process must see only its own changes on XInput 0 and no devices on slots 1–3. Check an ordinary game or XInput reader in both desktops through both unplug events. Verify the console keeps its slot and the child returns to an empty controller list.
@@ -299,18 +306,18 @@ Confirm the tests overlap. The console sends positive right-stick X values. The 
 On clean desktops without other wired DualSense controllers, run the following tests from elevated PowerShell in the workspace root. The first test uses two real USB/IP imports in **one** desktop to check different stick values, rumble routing, unplug, reconnect and cleanup.
 
 ```powershell
-cargo test --locked -p vibeshine-multiuser --lib tests::live::two_real_imports_sdl -- --exact --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib tests::live::two_real_imports_sdl -- --exact --ignored --nocapture
 ```
 
-Next, run the two [live fixtures](src/tests/live.rs) in **different** interactive desktops. Build both first so that the runs overlap. Use a gamepad observer with the same SDL settings as the game.
+Next, run the two [live fixtures](../../sdk/host-runtime/crates/multiuser/src/tests/live.rs) in **different** interactive desktops. Build both first so that the runs overlap. Use a gamepad observer with the same SDL settings as the game.
 
 ```powershell
 # Both desktops, before the test
-cargo test --locked -p vibeshine-multiuser --lib --no-run
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib --no-run
 # Desktop A
-cargo test --locked -p vibeshine-multiuser --lib tests::live::sdl_active_player -- --exact --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib tests::live::sdl_active_player -- --exact --ignored --nocapture
 # Desktop B, while the first pad is moving
-cargo test --locked -p vibeshine-multiuser --lib tests::live::sdl_joining_player -- --exact --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --lib tests::live::sdl_joining_player -- --exact --ignored --nocapture
 ```
 
 A alternates raw left X between 133 and 134 about every 200 ms. B attaches four times at 122. During all four cycles the game in A should retain one controller, the same instance and player index zero, with continuous positive motion and no device changes. Send rumble from A only. Check the count in A and require zero in B. Check the timestamps and discard a run unless all four guest cycles occurred while the first game was polling. Windows may take several seconds to finish an unplug. Swap roles and repeat. These fixtures test HID and feedback. The game observer must check its own input and events.
@@ -319,7 +326,7 @@ Finally test the actual games with two streams. Move both sticks, press differen
 
 ### Separate device access diagnostic
 
-To investigate Windows device visibility, build `cargo build --locked -p vibeshine-multiuser --example multiuser-check`. Run `multiuser-check.exe` on both desktops at game privilege, then repeat with the other desktop's quoted HID path as the argument. It compares HID and Raw Input and checks read and write opens without sending reports. A sharing violation or missing device is inconclusive. SDL compatibility does not imply that this stricter diagnostic passes.
+To investigate Windows device visibility, build `cargo build --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-multiuser --example multiuser-check`. Run `multiuser-check.exe` on both desktops at game privilege, then repeat with the other desktop's quoted HID path as the argument. It compares HID and Raw Input and checks read and write opens without sending reports. A sharing violation or missing device is inconclusive. SDL compatibility does not imply that this stricter diagnostic passes.
 
 ## What the plugin checks
 
@@ -327,4 +334,4 @@ The [driver attach request](https://github.com/vadimgrn/usbip-win2/blob/55e1fa7f
 
 Ambiguous identity, a conflicting session or lost ownership stops that attachment. Reconnect the controller to retry. The plugin never switches to VHF, changes the shared USB hub, detaches by a reusable port number or terminates the stream. The SDK worker closes its connection and cancels retries for its exact location. Keyboard and pointer paths continue normally.
 
-Windows can publish a device before assignment finishes. On Windows 11 Home build 26300 with usbip-win2 0.9.8.1, SDL 3.4.12 and the SDL2 compatibility library kept the active desktop's pad at player one during four synthetic joins and removals. The other pad used a service-session fixture. Two simultaneous interactive desktops and individual games still need qualification. See [transport and lifecycle tests](src/tests.rs) and [driver ABI notice](NOTICES.txt).
+Windows can publish a device before assignment finishes. On Windows 11 Home build 26300 with usbip-win2 0.9.8.1, SDL 3.4.12 and the SDL2 compatibility library kept the active desktop's pad at player one during four synthetic joins and removals. The other pad used a service-session fixture. Two simultaneous interactive desktops and individual games still need qualification. See [transport and lifecycle tests](../../sdk/host-runtime/crates/multiuser/src/tests.rs) and [driver ABI notice](../../sdk/host-runtime/crates/multiuser/NOTICES.txt).

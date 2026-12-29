@@ -1,9 +1,13 @@
 """Application-scoped launch defaults and compatibility with older Core replies."""
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import vibeshine_limiter as hook
+import install_hook
+
+with patch.object(sys, "path", [str(install_hook.HOOK_SOURCE.parent), *sys.path]):
+    import vibeshine_limiter as hook
 
 
 HDR = {"PROTON_ENABLE_HDR": "1", "DXVK_HDR": "1"}

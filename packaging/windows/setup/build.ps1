@@ -84,7 +84,7 @@ try {
             "/win32manifest:$root\launcher.manifest", 'Version.cs', "$root\HostLauncher.cs",
             "/r:$framework\System.Management.dll","$root\PrivateNetwork.cs")
     } else {
-        $app=[Diagnostics.FileVersionInfo]::GetVersionInfo("$out\payload\UI\Moonlight7.exe")
+        $app=[Diagnostics.FileVersionInfo]::GetVersionInfo("$out\payload\UI\Tsuki.exe")
         if ($app.ProductName -ne 'Tsuki' -or $app.ProductVersion -ne ($spec.Version.Split('-')[0]+'.0')) {
             throw 'Build the Tsuki launcher with the matching Cargo version and qmake VERSION before packaging.'
         }

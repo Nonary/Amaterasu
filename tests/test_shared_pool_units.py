@@ -35,7 +35,7 @@ class SharedPoolProfile(unittest.TestCase):
             self.assertEqual(config["Install"]["WantedBy"], "sockets.target")
             for key in ("After", "Requires", "Requisite", "Wants", "BindsTo", "Upholds"):
                 self.assertNotIn(key, config["Unit"])
-            self.assertEqual(config["Socket"][transport], f"/run/vibeshine-virtual-screen/{socket}.sock")
+            self.assertEqual(config["Socket"][transport], f"/run/streaming-host-virtual-screen/{socket}.sock")
             self.assertTrue(config["Socket"].getboolean("Accept"))
             self.assertEqual(config["Socket"]["SocketUser"], "root")
             self.assertEqual(config["Socket"]["SocketMode"], "0600")
@@ -50,7 +50,7 @@ class SharedPoolProfile(unittest.TestCase):
         self.assertIn(f"{CONTROL}.socket", capture["Unit"]["PartOf"].split())
         self.assertEqual(
             capture["Service"]["BindReadOnlyPaths"],
-            "/run/vibeshine-virtual-screen/control.sock:/run/vibeshine/vkms-control.sock",
+            "/run/streaming-host-virtual-screen/control.sock:/run/vibeshine/vkms-control.sock",
         )
 
 
@@ -89,7 +89,7 @@ class SharedPoolBootGraph(unittest.TestCase):
         for path in (
             "usr/bin/true",
             "usr/libexec/vibeshine/vibeshine-vkms-peercred",
-            "usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture",
+            "usr/local/libexec/vibeshine2/streaming-host-virtual-screen-capture",
         ):
             stub = self.root / path
             stub.parent.mkdir(parents=True, exist_ok=True)

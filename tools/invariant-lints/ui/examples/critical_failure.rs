@@ -1,5 +1,5 @@
 use ReasonCode::CaptureNoViableBackend as CaptureFailure;
-use vibeshine_network_reporting::{Classification, Condition, ReasonCode, Reporter};
+use streaming_host_network_reporting::{Classification, Condition, ReasonCode, Reporter};
 
 fn main() {
     let report = Reporter::new(|_, _| {});

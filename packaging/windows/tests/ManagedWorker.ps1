@@ -3,7 +3,11 @@
 # connection, scheduled task, profile write or player credential is needed.
 param([string]$Package = (Split-Path $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
-$sources = @((Join-Path $Package 'ChildDesktop.cs'), (Join-Path $Package 'ManagedSeatController.cs'))
+$helpers = $Package
+if (!$PSBoundParameters.ContainsKey('Package')) {
+    $helpers = Join-Path $Package '..\..\sdk\host-runtime\crates\multiuser\windows'
+}
+$sources = @((Join-Path $helpers 'ChildDesktop.cs'), (Join-Path $helpers 'ManagedSeatController.cs'))
 Add-Type -Path $sources -ReferencedAssemblies System.Windows.Forms,System.Drawing,Microsoft.CSharp,System.Core,System.Security
 
 $folder = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("Player's worker " + [guid]::NewGuid()))

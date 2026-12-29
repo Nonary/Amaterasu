@@ -41,17 +41,17 @@ Publish `streaming.encoder/1` with the SDK worker API and sign the complete work
 }
 ```
 
-The check reports the actual selected provider and backend. When the configured worker is unavailable, Vibeshine can open a verified compatible built-in. An embedder can pass the same configuration to `vibeshine_core::encoder::register_signed` before adding the built-ins. The host verifies package identity and scopes device access. The SDK moves frames and encoded bytes over the private media channel. [Encoder worker contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs)
+The check reports the actual selected provider and backend. When the configured worker is unavailable, Vibeshine can open a verified compatible built-in. An embedder can pass the same configuration to `streaming_host_core::encoder::register_signed` before adding the built-ins. The host verifies package identity and scopes device access. The SDK moves frames and encoded bytes over the private media channel. [Encoder worker contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs)
 
 ### Enable playback
 
-On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
+On Linux, build the [FFmpeg worker](../sdk/host-runtime/crates/core/examples/ffmpeg_worker.rs) with `cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
 
 ```json
 {"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}
 ```
 
-The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
+The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../sdk/host-runtime/crates/core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
 
 1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
 2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
@@ -59,17 +59,17 @@ The FFmpeg example also needs `media.encoder.libraries` in the operator configur
 
 ### Qualify a custom GPU processor
 
-On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
+On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 sdk/host-runtime/crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
 
 ### Enable playback
 
-On Linux, build the [FFmpeg worker](../crates/vibeshine-core/examples/ffmpeg_worker.rs) with `cargo build --release --locked -p vibeshine-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
+On Linux, build the [FFmpeg worker](../sdk/host-runtime/crates/core/examples/ffmpeg_worker.rs) with `cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
 
 ```json
 {"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}
 ```
 
-The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../crates/vibeshine-core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
+The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../sdk/host-runtime/crates/core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
 
 1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
 2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
@@ -77,7 +77,7 @@ The FFmpeg example also needs `media.encoder.libraries` in the operator configur
 
 ### Qualify a custom GPU processor
 
-On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
+On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 sdk/host-runtime/crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
 
 ## Run a general interface session
 
@@ -92,9 +92,10 @@ A host session owns a registry of operator-approved providers. Each signed provi
 For a working example, build the host and the independent SDK example packages:
 
 ```sh
-cargo build --locked -p vibeshine-module-state --bins --examples
+cargo build --locked -p vibeshine-module-state --bins
+cargo build --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-module-state --examples
 cargo build --manifest-path sdk/host/Cargo.toml --locked --workspace
-python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state \
+python3 sdk/host-runtime/crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state \
   sdk/host/target/debug/example-display-provider sdk/host/target/debug/example-display-consumer
 ```
 
@@ -107,7 +108,7 @@ Use `Worker::run_with_context` for a one-shot state worker or consumer. A suppor
 Publish a versioned API for your plugin. A shared client crate can expose typed methods for domain behavior and a [typed setting](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/settings/peer.rs) for each field callers should know about. For example, the [controller profile](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs) publishes `example.controller` v1. Its client crate could export
 
 ```rust
-use vibeshine_sdk::settings::peer::Setting;
+use streaming_host_sdk::settings::peer::Setting;
 
 pub const RUMBLE: Setting<u8> = Setting::new("example.controller", 1, "rumble_percent");
 ```
@@ -130,7 +131,7 @@ Call `RUMBLE.revision(services)?` and pass that revision to `RUMBLE.set(services
 
 Use `settings::worker::register_with_peer_edits(schema, policy)` or `PluginSettings::register_builtin_with_peer_edits(id, schema, policy)`. In Amaterasu, use `Pairing::register_plugin_settings_with_peer_edits` to preserve the existing one-time import from the host catalog. A signed provider can republish its policy while running. The broker checks the current policy and the live declaration again before saving. A restarted process must publish before accepting peer edits. Legacy workers cannot edit peers. A configured built-in caller has User clearance for these edits.
 
-To require Admin for one field, include that exact triple in the host's `admin_operations`. Keep privileged domain commands separate from ordinary methods and classify them too. The mediator understands the declared operation and SDK-defined effects. Only the plugin and its trusted adapter understand arbitrary application data. The `streaming.settings.set.` prefix belongs to the host and cannot be implemented by a router, wrapped in a layer or used as a hook participant. [Signed integration test](../crates/module-state/tests/linux/peer_settings.rs)
+To require Admin for one field, include that exact triple in the host's `admin_operations`. Keep privileged domain commands separate from ordinary methods and classify them too. The mediator understands the declared operation and SDK-defined effects. Only the plugin and its trusted adapter understand arbitrary application data. The `streaming.settings.set.` prefix belongs to the host and cannot be implemented by a router, wrapped in a layer or used as a hook participant. [Signed integration test](../sdk/host-runtime/crates/module-state/tests/linux/peer_settings.rs)
 
 ## Delegate a specific operation
 
@@ -189,7 +190,7 @@ Amaterasu retains up to 16 jobs per private connection and accepts one per effec
 
 Use a specific Admin method or the assigned display broker. Peer settings, worker channels, layered entry points and further delegation are excluded. Keep resource validation inside the trusted adapter. For a changing resource, include an immutable identity in the request and check that identity immediately before the effect. The existing encoder and capture channels keep their separate approvals.
 
-`SessionInterfaces::recent_calls()` distinguishes submission from execution and records the original path without payloads or receipt IDs. See the [signed display test](../crates/module-state/tests/admin_display.rs) and [operator policy test](../crates/module-state/tests/linux/deferred.rs).
+`SessionInterfaces::recent_calls()` distinguishes submission from execution and records the original path without payloads or receipt IDs. See the [signed display test](../sdk/host-runtime/crates/module-state/tests/admin_display.rs) and [operator policy test](../sdk/host-runtime/crates/module-state/tests/linux/deferred.rs).
 
 ## Configure an installed provider
 
@@ -232,7 +233,7 @@ For a provider timeout, look for `operation=interface.retire`. Its warning ident
 
 ## Compose services, hooks and events
 
-The [SDK examples](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#share-a-typed-method) use `Method<I, O>`, `Router`, `Hook<I, O>` and `Topic<T>`. A [working fixture](../crates/module-state/tests/fixtures/extensions.rs) calls identical Rust handlers through a signed layer, first in a worker and then as a trusted built-in. See [Moonlight session hooks](session-hooks.md) for the ready-to-run controller example.
+The [SDK examples](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#share-a-typed-method) use `Method<I, O>`, `Router`, `Hook<I, O>` and `Topic<T>`. A [working fixture](../sdk/host-runtime/crates/module-state/tests/fixtures/extensions.rs) calls identical Rust handlers through a signed layer, first in a worker and then as a trusted built-in. See [Moonlight session hooks](session-hooks.md) for the ready-to-run controller example.
 
 Use `access` on an individual provider or layer to let it call other services or use ordinary private state. These fields are optional. Without them the host grants neither. This example lets a provider read and publish one topic, discover its visible interfaces and invoke a hook with one participant.
 
@@ -307,7 +308,7 @@ Add `layers` to a provider entry in the operator configuration. The first matchi
 }
 ```
 
-A typed layer can use `layer::wrap_method` for one declared method or `layer::handle_method` inside a multi-operation wrapper. `next.original()` preserves additive fields on the input and returning the original response preserves the downstream bytes and decision. For the raw API, a layer executable calls `vibeshine_sdk::interfaces::worker::layer::wrap(descriptor, handler)`. The handler receives the original caller, operation, payload and a single-use `next`. Forward unchanged with `next.call(request.payload)`, encode a new input before forwarding, transform the reply after forwarding, or return an encoded reply directly. To replace the entire provider, configure the replacement package as the provider. [SDK layer API](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/interfaces/worker/layer.rs)
+A typed layer can use `layer::wrap_method` for one declared method or `layer::handle_method` inside a multi-operation wrapper. `next.original()` preserves additive fields on the input and returning the original response preserves the downstream bytes and decision. For the raw API, a layer executable calls `streaming_host_sdk::interfaces::worker::layer::wrap(descriptor, handler)`. The handler receives the original caller, operation, payload and a single-use `next`. Forward unchanged with `next.call(request.payload)`, encode a new input before forwarding, transform the reply after forwarding, or return an encoded reply directly. To replace the entire provider, configure the replacement package as the provider. [SDK layer API](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/interfaces/worker/layer.rs)
 
 The host checks the consumer's operation grant before entering the stack. Forwarding retains the authenticated caller and operation. Each layer runs with its own media grants. Its descriptor must cover the configured operations, major and provider minor version. Up to eight distinct layers can wrap an operation. The stack shares the existing five-second call deadline. A broken layer channel retires that instance for the session. Calls that reach the retired instance return `Unavailable`. Other operations continue on their own routes. If a required layer driver is unavailable or the layer worker cannot complete startup, discovery omits the affected operations and direct calls to them return `Unavailable`. Other granted operations on that provider remain usable. An announced descriptor that disagrees with the operator's configuration fails registration.
 
@@ -315,7 +316,7 @@ For per-frame capture and encoding, build a typed hook stack on the provider thr
 
 ## Supply an isolated encoder
 
-On Linux, enable the SDK's `worker` feature and call `vibeshine_sdk::encoder::worker::publish` with your `EncoderProvider`. Verify the package with the operator-pinned public key and construct `SignedEncoderProvider::with_network` with the intended worker account, `WorkerMedia`, and the embedding host's `NetworkHost`. Register the result as an encoder provider in the ordinary session registry. A worker receives media only on that encoder route. The `encoder` device grant below lets the operator authorize a specific GPU when required. [Encoder worker SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs) · [Host adapter](../sdk/host-plugins/src/interfaces/encoder.rs)
+On Linux, enable the SDK's `worker` feature and call `streaming_host_sdk::encoder::worker::publish` with your `EncoderProvider`. Verify the package with the operator-pinned public key and construct `SignedEncoderProvider::with_network` with the intended worker account, `WorkerMedia`, and the embedding host's `NetworkHost`. Register the result as an encoder provider in the ordinary session registry. A worker receives media only on that encoder route. The `encoder` device grant below lets the operator authorize a specific GPU when required. [Encoder worker SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs) · [Host adapter](../sdk/host-plugins/src/interfaces/encoder.rs)
 
 The host checks the `streaming.encoder` interface and major version for each isolated process. Control messages carry operation settings and typed results. The private media channel carries CPU frame bytes, DMA-BUF descriptors and acquire fences, and encoded access-unit bytes. It bounds CPU frames at 128 MiB and access units at 64 MiB. The provider owns accepted frame references through its final read. A busy response leaves the submitting host with the original frame. A broken exchange retires only that worker and returns its local failure to the host's encoder selection policy.
 
@@ -336,7 +337,7 @@ An operator can supply a separate list of signed capture observers to `vibeshine
 }
 ```
 
-Enable the SDK `worker` feature and call `vibeshine_sdk::interfaces::capture_observer::publish` with a handler for `Observation`. Both phases carry an attempt number and the selected connector. The after phase reports frame metadata, no fresh frame, or provider failure. Observers receive no pixels, native handles, raw HDR metadata, provider errors, or media capabilities. A reply acknowledges receipt. Vibeshine keeps source selection and the frame result on the native capture path. Register and read the observer's own settings before capture with `settings::worker::register` and `settings::worker::reader`. [SDK observer contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/interfaces/capture_observer.rs)
+Enable the SDK `worker` feature and call `streaming_host_sdk::interfaces::capture_observer::publish` with a handler for `Observation`. Both phases carry an attempt number and the selected connector. The after phase reports frame metadata, no fresh frame, or provider failure. Observers receive no pixels, native handles, raw HDR metadata, provider errors, or media capabilities. A reply acknowledges receipt. Vibeshine keeps source selection and the frame result on the native capture path. Register and read the observer's own settings before capture with `settings::worker::register` and `settings::worker::reader`. [SDK observer contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/interfaces/capture_observer.rs)
 
 The host loads the first four configured packages. Each observer can declare host-checked requirements in its package's `drivers` list. A missing required driver skips that observer. The sandbox starts with a 250 ms handshake deadline. Before notifications follow configuration order and after notifications use reverse order. Each phase shares a two-millisecond IPC budget across the remaining observers. Keep callbacks brief and use a bounded SDK helper for longer work. An observer that fails or misses its deadline is retired for the session while the selected source continues. Its warning explains the cause and says that notifications stop for the rest of the session. Updated workers can report a typed failure such as `Busy`. Older workers can report a generic failure. An embedder can still attach trusted in-process hooks through the typed capture layer when it needs to work with owned frames.
 
@@ -380,11 +381,11 @@ On Linux, existing `media.udp_peers` and `media.tcp_peers` lists keep their coll
 
 ### Send and receive packets
 
-Use the SDK's [StreamingSender](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#send-to-a-named-destination) with the negotiated transport, literal address and a log-safe purpose. The host retains the socket and checks the exact endpoint on open. One grant covers both directions on that connected socket. It cannot open a listener or select another peer. TCP supports standard Rust `Read` and `Write`, including TLS clients. Receive UDP datagrams with `recv` or `try_recv`. See the [HTTPS worker](../crates/module-state/tests/fixtures/https_worker.rs) and its [rustls client](../crates/module-state/tests/fixtures/https_client.rs) for a complete exchange.
+Use the SDK's [StreamingSender](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#send-to-a-named-destination) with the negotiated transport, literal address and a log-safe purpose. The host retains the socket and checks the exact endpoint on open. One grant covers both directions on that connected socket. It cannot open a listener or select another peer. TCP supports standard Rust `Read` and `Write`, including TLS clients. Receive UDP datagrams with `recv` or `try_recv`. See the [HTTPS worker](../sdk/host-plugins/tests/fixtures/https_worker.rs) and its [rustls client](../sdk/host-plugins/tests/fixtures/https_client.rs) for a complete exchange.
 
 An open denial includes the original reason and audit ID. When the worker has no approved destinations, the named network channel is unavailable. Embedded hosts can use `SessionInterfaces::with_network` to share the session audit recorder.
 
-For a named connection opened inside a provider or layer, the original caller, every intermediary and the handler each need approval for that peer. A built-in caller's service grant alone cannot authorize a worker sender. Open and use the sender during the same call. The host checks the live caller chain in memory on each send and before and after each receive. Returning, timing out, cancellation or losing any participating approval invalidates the sender. A later call must open a fresh sender. One-shot consumers and dedicated encoders can use a sender for their own worker activation. [Signed loopback tests](../crates/module-state/tests/fixtures/network.rs)
+For a named connection opened inside a provider or layer, the original caller, every intermediary and the handler each need approval for that peer. A built-in caller's service grant alone cannot authorize a worker sender. Open and use the sender during the same call. The host checks the live caller chain in memory on each send and before and after each receive. Returning, timing out, cancellation or losing any participating approval invalidates the sender. A later call must open a fresh sender. One-shot consumers and dedicated encoders can use a sender for their own worker activation. [Signed loopback tests](../sdk/host-runtime/crates/module-state/tests/fixtures/network.rs)
 
 ### Select an encoder device
 
@@ -392,14 +393,14 @@ On Linux, add `"gpu": "/dev/dri/renderD128"` and `"encoder": {"libraries": []}` 
 
 Existing `media.encoder.render_node` deployments use a combined encoder and device permission. Move the selector to `media.gpu` when requesting the separate `gpu` permission. Amaterasu rejects mixed selectors. Inspect the device in the review scope before approval.
 
-For hardware encoding, choose the render node for the actual GPU. The launcher checks access as the worker account and sets `VIBESHINE_RENDER_NODE` in the sandbox. For Intel and AMD PCI GPUs it provisions the installed VA-API runtime and matching drivers. For the proprietary NVIDIA driver it maps the selected PCI device to its NVIDIA device node, provisions NVENC and CUDA, and sets `CUDA_VISIBLE_DEVICES` to that GPU's UUID. The grant exposes the driver's ordinary user-mode GPU operations. The worker owns codec selection and encoder settings.
+For hardware encoding, choose the render node for the actual GPU. The launcher checks access as the worker account and sets `STREAMING_RENDER_NODE` in the sandbox. For Intel and AMD PCI GPUs it provisions the installed VA-API runtime and matching drivers. For the proprietary NVIDIA driver it maps the selected PCI device to its NVIDIA device node, provisions NVENC and CUDA, and sets `CUDA_VISIBLE_DEVICES` to that GPU's UUID. The grant exposes the driver's ordinary user-mode GPU operations. The worker owns codec selection and encoder settings.
 
 Encoder provisioning uses `ldconfig` and `readelf`. Add the system library names your plugin links or loads, such as the installed SONAME of `libavcodec`. The launcher mounts those objects and their ELF dependencies read-only. Omit both device selectors to grant only the listed libraries to a software encoder. In the combined configuration, a missing requested device or driver records an `encoder.provision` warning. The worker can still load its declared libraries for software fallback. The worker account needs read/write device access through its existing device permissions or an ACL. Launching a stream requires no elevation.
 
 To verify a physical GPU, run the signed encode/decode test as the worker user. It needs a C compiler, FFmpeg development headers and libraries, OpenSSL and the installed hardware driver.
 
 ```sh
-python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state /dev/dri/renderD128
+python3 sdk/host-runtime/crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state /dev/dri/renderD128
 ```
 
 The fixture verifies the decoded frame and the host's acknowledgement of its SDK 0.3 completion. Use `--software-only` in place of the render node to test the signed software fallback on hosts without an encoder device. CI runs this fallback check.

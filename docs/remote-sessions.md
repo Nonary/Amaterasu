@@ -1,6 +1,6 @@
 # Vibeshine remote sessions
 
-The default distribution installs the [remote sessions plugin](../sdk/modules/host/remote-sessions/src/lib.rs) on Linux and x86-64 Windows. The `session-menu` feature selects this native provider. Set `VIBESHINE_SESSION_MENU=none` to omit it, or supply a Linux operator file for a signed replacement. See [session controls](client-extensions.md#add-session-controls) before changing providers. Pair a Moonlight client and refresh its app list. The host works with or without a primary client protocol.
+The default distribution installs the [remote sessions plugin](../sdk/modules/host/remote-sessions/src/lib.rs) on Linux and x86-64 Windows. The `session-menu` feature selects this native provider. Set `STREAMING_SESSION_MENU=none` to omit it, or supply a Linux operator file for a signed replacement. See [session controls](client-extensions.md#add-session-controls) before changing providers. Pair a Moonlight client and refresh its app list. The host works with or without a primary client protocol.
 
 | Moonlight tile | What happens |
 | --- | --- |
@@ -44,14 +44,14 @@ On Linux, update the [capture broker](linux-vkms.md) along with Core. A connecti
 
 ## Implementation and checks
 
-The reference is Vibeshine v2 at `e8afe942c046e667dfed74efe122171ff558db33`, specifically `src/remote_session.cpp`, the Moonlight paths in `src/nvhttp.cpp`, the synthetic black source and the six PNGs from `src_assets/common/assets/remote-session/`. The plugin supplies SDK session buttons, aliases, ordering, client rows, artwork and monitor plans. The [SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/session/screens.rs) supplies reusable slot selection and a [blank frame source](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream/blank.rs). The [Core adapter](../crates/vibeshine-core/src/moonlight/remote.rs) owns certificate-bound state, permissions, launch reservations, media and cleanup. The [optional Apollo dialect](apollo-compatibility.md) has separate wire identities.
+The reference is Vibeshine v2 at `e8afe942c046e667dfed74efe122171ff558db33`, specifically `src/remote_session.cpp`, the Moonlight paths in `src/nvhttp.cpp`, the synthetic black source and the six PNGs from `src_assets/common/assets/remote-session/`. The plugin supplies SDK session buttons, aliases, ordering, client rows, artwork and monitor plans. The [SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/session/screens.rs) supplies reusable slot selection and a [blank frame source](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream/blank.rs). The [Core adapter](../sdk/host-runtime/crates/core/src/moonlight/remote.rs) owns certificate-bound state, permissions, launch reservations, media and cleanup. The [optional Apollo dialect](apollo-compatibility.md) has separate wire identities.
 
 The v2 controls use IDs 2147483501–2147483507 and UUIDs ending in 0001–0007. The plugin recognizes ranked and legacy IDs. The secondary game tile uses a collision-checked ID derived from the actual game. It is bound to the pairing and the lifetime of that game. Saved monitor profiles use their own unique UUIDs, `remote-monitor-profile: true` and optional boolean values under `config-overrides` for `remote_monitor_mute_audio`, `remote_monitor_disconnect_on_stream_end` and `remote_monitor_disconnect_on_client_disconnect`.
 
-Run the workspace tests and [lifecycle checks](network-lifecycle.md#maintained-layer-coverage). For the optional end-to-end checks, build the [Moonlight Common C receiver](apollo-compatibility.md#reproduce-the-two-client-checks) and export its path as `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE`. Set `VIBESHINE_TEST_FFMPEG` to FFmpeg. On Linux, point `VIBESHINE_WEB_DIR` at the built console and set `CHROMIUM_PATH` to Chromium with Playwright installed in `web`.
+Run the workspace tests and [lifecycle checks](network-lifecycle.md#maintained-layer-coverage). For the optional end-to-end checks, build the [Moonlight Common C receiver](apollo-compatibility.md#reproduce-the-two-client-checks) and export its path as `VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE`. Set `STREAMING_TEST_FFMPEG` to FFmpeg. On Linux, run `export STREAMING_TEST_APP_ROOT="$PWD"` from the Amaterasu checkout so the runtime tests can find the browser fixtures in `web`. Install Playwright there, point `STREAMING_WEB_DIR` at the built console and set `CHROMIUM_PATH` to Chromium.
 
 ```sh
-codex-project-build cargo test --offline --locked -p vibeshine-core --lib \
+codex-project-build cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib \
   tests::remote_sessions -- --include-ignored --skip live_private_connector --test-threads=1
 ```
 
@@ -63,7 +63,7 @@ To exercise a real Linux monitor, use a dedicated graphical session with the pri
 
 ```sh
 VIBESHINE_TEST_REMOTE_MONITOR=card2-Virtual-2 codex-project-build cargo test \
-  --offline --locked -p vibeshine-core --lib tests::remote_sessions::live_private_connector \
+  --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib tests::remote_sessions::live_private_connector \
   -- --ignored --nocapture
 ```
 

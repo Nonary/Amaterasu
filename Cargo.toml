@@ -8,24 +8,17 @@ publish = false
 
 [workspace]
 members = [
-    "crates/windows-capture",
-    "crates/gamepad-reports",
     "crates/multiuser",
-    "crates/vibeshine-core",
     "crates/vibeshine-host",
     "crates/module-state",
 ]
-exclude = ["sdk/abi", "sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]
+exclude = ["sdk/host-runtime", "sdk/abi", "sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]
 resolver = "3"
 
 [workspace.dependencies]
-streaming-updates = { path = "sdk/modules/updates" }
-# 0.39 bundles SQLite 3.51.3, including the concurrent WAL reset fix.
-rusqlite = { version = "0.39", features = ["bundled", "fallible_uint"] }
-vibeshine-sdk-security = { package = "streaming-security", path = "sdk/host/security" }
-vibeshine-sdk = { package = "streaming-host-sdk", version = "=0.7.0", path = "sdk/host" }
+streaming-host-sdk = { version = "=0.7.0", path = "sdk/host" }
 
-vibeshine-portable-session = { package = "streaming-portable-session", version = "=1.0.0", path = "sdk/host/portable/session" }
+streaming-portable-session = { version = "=1.0.0", path = "sdk/host/portable/session" }
 
 [workspace.metadata.dylint]
 libraries = [{ path = "tools/invariant-lints" }]
@@ -34,8 +27,8 @@ libraries = [{ path = "tools/invariant-lints" }]
 streaming_host_services = { package = "streaming-host-services", path = "sdk/host-plugins/services" }
 
 [dev-dependencies]
-vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "sdk/host-plugins/reporting" }
-vibeshine-sdk = { workspace = true, features = ["lifecycle-tests"] }
+streaming-host-network-reporting = { path = "sdk/host-plugins/reporting" }
+streaming-host-sdk = { workspace = true, features = ["lifecycle-tests"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

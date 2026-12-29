@@ -1284,6 +1284,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-host-core"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "form_urlencoded",
+ "httparse",
+ "if-addrs",
+ "image",
+ "libc",
+ "mdns-sd",
+ "nix",
+ "rcgen",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "socket2",
+ "streaming-abi",
+ "streaming-host-audio",
+ "streaming-host-device-output",
+ "streaming-host-display-engine",
+ "streaming-host-encode",
+ "streaming-host-encode-pyrowave",
+ "streaming-host-gamepad-reports",
+ "streaming-host-input-devices",
+ "streaming-host-module-state",
+ "streaming-host-network-reporting",
+ "streaming-host-priority",
+ "streaming-host-sdk",
+ "streaming-host-services",
+ "streaming-host-steam-library",
+ "streaming-host-windows-capture",
+ "streaming-sdk",
+ "streaming-security",
+ "streaming-usbip",
+ "subtle",
+ "webpki-roots",
+ "windows",
+ "windows-sys 0.61.2",
+ "x509-cert",
+ "zeroize",
+]
+
+[[package]]
 name = "streaming-host-desktop-clipboard"
 version = "0.1.0"
 dependencies = [
@@ -1355,6 +1402,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "streaming-host-gamepad-reports"
+version = "0.1.0"
+dependencies = [
+ "streaming-host-sdk",
+]
+
+[[package]]
 name = "streaming-host-input"
 version = "0.1.0"
 dependencies = [
@@ -1383,6 +1437,28 @@ name = "streaming-host-layers"
 version = "0.1.0"
 dependencies = [
  "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-module-state"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "streaming-abi",
+ "streaming-host-plugins",
+ "streaming-sdk",
+]
+
+[[package]]
+name = "streaming-host-multiuser"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "streaming-host-gamepad-reports",
+ "streaming-host-sdk",
+ "streaming-host-seat-helpers",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1429,6 +1505,36 @@ name = "streaming-host-remote-sessions"
 version = "0.1.0"
 dependencies = [
  "streaming-host-sdk",
+]
+
+[[package]]
+name = "streaming-host-runtime"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "rustix",
+ "serde_json",
+ "streaming-abi",
+ "streaming-host-apollo",
+ "streaming-host-core",
+ "streaming-host-device-output",
+ "streaming-host-input",
+ "streaming-host-module-state",
+ "streaming-host-multiuser",
+ "streaming-host-network-reporting",
+ "streaming-host-priority",
+ "streaming-host-remote-sessions",
+ "streaming-host-sdk",
+ "streaming-host-seat-helpers",
+ "streaming-host-services",
+ "streaming-host-web-console",
+ "streaming-host-windows-capture",
+ "streaming-portable-session",
+ "streaming-redirection",
+ "streaming-sdk",
+ "streaming-security",
+ "streaming-updates",
+ "zeroize",
 ]
 
 [[package]]
@@ -1486,6 +1592,19 @@ name = "streaming-host-web-console"
 version = "0.1.0"
 dependencies = [
  "streaming-updates",
+]
+
+[[package]]
+name = "streaming-host-windows-capture"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "serde",
+ "serde_json",
+ "streaming-host-sdk",
+ "streaming-updates",
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1780,144 +1899,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "vibeshine-core"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "data-encoding",
- "ed25519-dalek",
- "form_urlencoded",
- "httparse",
- "if-addrs",
- "image",
- "libc",
- "mdns-sd",
- "nix",
- "rcgen",
- "rusqlite",
- "rustix",
- "rustls",
- "rustls-webpki",
- "serde",
- "serde_json",
- "socket2",
- "streaming-abi",
- "streaming-host-apollo",
- "streaming-host-audio",
- "streaming-host-device-output",
- "streaming-host-display-engine",
- "streaming-host-encode",
- "streaming-host-encode-pyrowave",
- "streaming-host-input-devices",
- "streaming-host-network-reporting",
- "streaming-host-priority",
- "streaming-host-remote-sessions",
- "streaming-host-sdk",
- "streaming-host-steam-library",
- "streaming-portable-session",
- "streaming-redirection",
- "streaming-sdk",
- "streaming-security",
- "streaming-usbip",
- "subtle",
- "vibeshine",
- "vibeshine-gamepad-reports",
- "vibeshine-module-state",
- "vibeshine-multiuser",
- "vibeshine-windows-capture",
- "webpki-roots",
- "windows",
- "windows-sys 0.61.2",
- "x509-cert",
- "zeroize",
-]
-
-[[package]]
-name = "vibeshine-gamepad-reports"
-version = "0.1.0"
-dependencies = [
- "streaming-host-sdk",
-]
-
-[[package]]
 name = "vibeshine-host"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
  "rustix",
  "serde_json",
- "streaming-abi",
- "streaming-host-apollo",
- "streaming-host-device-output",
- "streaming-host-input",
- "streaming-host-network-reporting",
- "streaming-host-priority",
- "streaming-host-remote-sessions",
+ "streaming-host-core",
+ "streaming-host-module-state",
+ "streaming-host-runtime",
  "streaming-host-sdk",
- "streaming-host-seat-helpers",
- "streaming-host-web-console",
+ "streaming-host-services",
  "streaming-portable-session",
- "streaming-redirection",
- "streaming-sdk",
- "streaming-security",
- "streaming-updates",
- "vibeshine",
- "vibeshine-core",
- "vibeshine-module-state",
- "vibeshine-multiuser",
- "vibeshine-windows-capture",
- "zeroize",
 ]
 
 [[package]]
 name = "vibeshine-module-state"
 version = "0.1.0"
 dependencies = [
- "data-encoding",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "rcgen",
- "rusqlite",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "streaming-abi",
- "streaming-host-plugins",
- "streaming-host-sdk",
- "streaming-sandbox",
- "streaming-sdk",
- "streaming-security",
- "vibeshine",
- "webpki-roots",
+ "streaming-host-module-state",
 ]
 
 [[package]]
 name = "vibeshine-multiuser"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.3.4",
- "streaming-host-sdk",
- "streaming-host-seat-helpers",
- "vibeshine",
- "vibeshine-gamepad-reports",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "vibeshine-windows-capture"
-version = "0.1.0"
-dependencies = [
- "libloading",
- "serde",
- "serde_json",
- "streaming-host-sdk",
- "streaming-updates",
- "vibeshine",
- "windows",
- "windows-sys 0.61.2",
+ "streaming-host-multiuser",
 ]
 
 [[package]]

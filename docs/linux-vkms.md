@@ -75,9 +75,9 @@ When an existing Vibeshine or Amaterasu installation already has a compatible dr
 From the Vibeshine checkout, build the broker and install its binary and the system socket units.
 
 ```sh
-cargo build --manifest-path sdk/modules/Cargo.toml --locked --release -p vibeshine-virtual-screen --bin vibeshine-virtual-screen-capture
-sudo install -D -m 0755 sdk/modules/target/release/vibeshine-virtual-screen-capture \
-    /usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture
+cargo build --manifest-path sdk/modules/Cargo.toml --locked --release -p streaming-host-virtual-screen --bin streaming-host-virtual-screen-capture
+sudo install -D -m 0755 sdk/modules/target/release/streaming-host-virtual-screen-capture \
+    /usr/local/libexec/vibeshine2/streaming-host-virtual-screen-capture
 sudo install -m 0644 packaging/linux/vibeshine2-virtual-capture.socket \
     packaging/linux/vibeshine2-virtual-capture@.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -89,7 +89,7 @@ The socket defaults to root ownership. Run `sudo systemctl edit vibeshine2-virtu
 sudo systemctl enable --now vibeshine2-virtual-capture.socket
 ```
 
-Both `/run/vibeshine/vkms-control.sock` and `/run/vibeshine-virtual-screen/capture.sock` as seen by the broker must be owned by the same trusted non-root UID with mode `0600`. The broker checks both socket grants and the current connector lease before exporting a frame. A group-shared control socket blocks capture. Kernel frame export privileges are scoped to the system broker. For a dedicated shared-pool control listener, install the [capture service grant drop-in](#use-a-private-endpoint-with-the-machine-pool) so the capture broker sees that listener at its expected path.
+Both `/run/vibeshine/vkms-control.sock` and `/run/streaming-host-virtual-screen/capture.sock` as seen by the broker must be owned by the same trusted non-root UID with mode `0600`. The broker checks both socket grants and the current connector lease before exporting a frame. A group-shared control socket blocks capture. Kernel frame export privileges are scoped to the system broker. For a dedicated shared-pool control listener, install the [capture service grant drop-in](#use-a-private-endpoint-with-the-machine-pool) so the capture broker sees that listener at its expected path.
 
 For packed NVIDIA tiled buffers, the broker can copy the native allocation
 on the GPU while a driver lease pins the exact presentation. It compares the
@@ -323,7 +323,7 @@ Install it before opening v2 managed streams. The installer accepts matching
 files from an earlier run, refuses to overwrite different files, and prints
 rollback paths.
 
-Core selects `/run/vibeshine-virtual-screen/control.sock` when present. It
+Core selects `/run/streaming-host-virtual-screen/control.sock` when present. It
 requires a directory path that only root can modify, a socket owned by Core's
 non-root UID with mode `0600`, and a root peer. A present but unusable private
 socket fails control acquisition; Core does not retry the machine socket. If
@@ -388,10 +388,10 @@ The test runs the managed PLAY path and requires a real coded HDR picture
 without an SDR retry. It does not disable other displays.
 
 ```sh
-VIBESHINE_TEST_CONNECTOR=7 VIBESHINE_TEST_SIZE=3840x2160 VIBESHINE_TEST_REQUIRE_HDR=1 \
-VIBESHINE_TEST_PYROWAVE_ADAPTER=/dev/dri/renderD128 \
+STREAMING_TEST_CONNECTOR=7 STREAMING_TEST_SIZE=3840x2160 VIBESHINE_TEST_REQUIRE_HDR=1 \
+STREAMING_TEST_PYROWAVE_ADAPTER=/dev/dri/renderD128 \
 STREAMING_PYROWAVE_LIBRARY=/path/to/libpyrowave-shared.so \
-cargo test --locked -p vibeshine-core live_pyrowave_hdr_launch_qualifies_real_output -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core live_pyrowave_hdr_launch_qualifies_real_output -- --ignored --nocapture
 ```
 
 ### Qualify sustained capture
@@ -401,9 +401,9 @@ Run the opt-in test as the assigned non-root account against an already leased s
 Set the expected native mode, DRM FourCC, color and minimum capture rate. This example checks a 60 Hz SDR output. For a 10-bit HDR presenter using XRGB2101010, set the FourCC to `XR30` and the color to `bt2020-pq`.
 
 ```sh
-VIBESHINE_TEST_CONNECTOR=1 VIBESHINE_TEST_SIZE=640x480 VIBESHINE_TEST_FOURCC=XR24 \
-VIBESHINE_TEST_COLOR=srgb VIBESHINE_TEST_MIN_FPS=55 \
-cargo test --manifest-path sdk/modules/Cargo.toml --locked -p vibeshine-virtual-screen --test live_capture -- --ignored --nocapture
+STREAMING_TEST_CONNECTOR=1 STREAMING_TEST_SIZE=640x480 STREAMING_TEST_FOURCC=XR24 \
+STREAMING_TEST_COLOR=srgb STREAMING_TEST_MIN_FPS=55 \
+cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-virtual-screen --test live_capture -- --ignored --nocapture
 ```
 
 ### Qualify capture through the selected encoder
@@ -415,11 +415,11 @@ captured frame sequence and presentation time, and decodes five seconds of
 video independently. The test requires the named route throughout the session.
 
 ```sh
-VIBESHINE_TEST_CONNECTOR=1 VIBESHINE_TEST_SIZE=640x480 VIBESHINE_TEST_FOURCC=XR24 \
-VIBESHINE_TEST_COLOR=srgb VIBESHINE_TEST_MIN_FPS=50 \
+STREAMING_TEST_CONNECTOR=1 STREAMING_TEST_SIZE=640x480 STREAMING_TEST_FOURCC=XR24 \
+STREAMING_TEST_COLOR=srgb STREAMING_TEST_MIN_FPS=50 \
 VIBESHINE_TEST_ENCODER_CODEC=h264 VIBESHINE_TEST_ENCODER_BACKEND=streaming.nvenc/nvenc \
 VIBESHINE_TEST_ENCODER_ADAPTER=/dev/dri/renderD128 \
-cargo test --locked -p vibeshine-core --test live_encoder -- --ignored --nocapture
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --test live_encoder -- --ignored --nocapture
 ```
 
 Use the qualified backend ID shown by `encode-check` and select the device on
@@ -432,7 +432,7 @@ commas when the compositor can switch layouts, for example `AR24,XR24`.
 Set `VIBESHINE_TEST_FIXED_CADENCE=1` to request frames at 60 Hz instead of
 requesting the next frame as soon as the previous call returns.
 For an HDR fixture set
-`VIBESHINE_TEST_COLOR=bt2020-pq`, select
+`STREAMING_TEST_COLOR=bt2020-pq`, select
 `XR30`, and use HEVC or AV1. Use the dedicated output's public connector
 number in both capture tests.
 
@@ -456,9 +456,9 @@ test lock. It sends red 10-bit and green 8-bit images through separate GPU
 contexts and reads each copy back in the producer. No display lease is required.
 
 ```sh
-VIBESHINE_TEST_SNAPSHOT_TARGET="$stage/snapshot-target" \
-VIBESHINE_TEST_RENDER_NODE=/dev/dri/renderD128 \
-codex-project-build cargo test --manifest-path sdk/modules/Cargo.toml --offline --locked -p vibeshine-virtual-screen --lib \
+STREAMING_TEST_SNAPSHOT_TARGET="$stage/snapshot-target" \
+STREAMING_TEST_RENDER_NODE=/dev/dri/renderD128 \
+codex-project-build cargo test --manifest-path sdk/modules/Cargo.toml --offline --locked -p streaming-host-virtual-screen --lib \
   independent_gpu_workers_copy_two_tiled_sources -- --ignored --nocapture
 ```
 

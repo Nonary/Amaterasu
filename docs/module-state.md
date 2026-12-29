@@ -1,6 +1,6 @@
 # Private state for native modules
 
-The [SDK host manager](../sdk/host-plugins/README.md) owns per-plugin state, signed worker admission, settings and updates. The `vibeshine-module-state` crate re-exports the SDK API for existing embedders. Amaterasu supplies its operator commands, saved log policy and protected service configuration. The default SDK build for independent hosts leaves that protected service disabled.
+The [SDK host manager](../sdk/host-plugins/README.md) owns per-plugin state, signed worker admission, settings and updates. The [runtime’s module-state crate](../sdk/host-runtime/crates/module-state/) re-exports this API and implements the operator commands, saved log policy and protected service configuration. Amaterasu exposes those commands through the `vibeshine-module-state` executable. The default SDK build for independent hosts leaves that protected service disabled.
 
 The host binds each external state grant to the worker’s approved Ed25519 public key and module ID. The publisher signs a domain-separated message containing the worker ABI version, module ID, and SHA-256 digest of the worker artifact. This digest covers the executable and any appended driver manifest. The operator supplies the pinned public key from trusted configuration. The private signing key stays with the publisher.
 
@@ -11,7 +11,7 @@ A new signed release under the same key and ID sees the same records. Two module
 Enable the SDK’s `worker` feature. A native executable obtains its handle with `WorkerState::stdio()`. Reserve stdin and stdout for the state channel. The SDK supplies byte operations, optional typed JSON helpers, literal prefix listing, and an atomic batch with value preconditions. A successful write has committed to SQLite. Retry a read-modify-write when its precondition returns `StateError::Conflict`. Use a schema version in your own data for migrations. [Runnable worker example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/state_worker.rs)
 
 ```rust
-use vibeshine_sdk::state::{JsonState, StateError, worker::WorkerState};
+use streaming_host_sdk::state::{JsonState, StateError, worker::WorkerState};
 
 fn main() -> Result<(), StateError> {
     let state = WorkerState::stdio();
@@ -28,10 +28,10 @@ The host's application catalog is separate from worker state. Core stores ordere
 
 ### Private files
 
-Use `vibeshine_sdk::state::PrivateFiles::data(store)` for durable files and `PrivateFiles::cache(store)` for data you can rebuild. Pass the worker's state handle. These virtual files use relative names and the same per-publisher, per-module database, quota and purge behavior as ordinary state. Reserve the key prefixes `files/data/` and `files/cache/`. The cache persists until removed. `PrivateFiles::temporary()` keeps scratch files in memory until the handle drops.
+Use `streaming_host_sdk::state::PrivateFiles::data(store)` for durable files and `PrivateFiles::cache(store)` for data you can rebuild. Pass the worker's state handle. These virtual files use relative names and the same per-publisher, per-module database, quota and purge behavior as ordinary state. Reserve the key prefixes `files/data/` and `files/cache/`. The cache persists until removed. `PrivateFiles::temporary()` keeps scratch files in memory until the handle drops.
 
 ```rust
-use vibeshine_sdk::state::{PrivateFiles, StateResult, StateStore};
+use streaming_host_sdk::state::{PrivateFiles, StateResult, StateStore};
 
 fn save(store: &dyn StateStore) -> StateResult<()> {
     let mut data = PrivateFiles::data(store);
@@ -45,13 +45,13 @@ Embed read-only assets such as templates with `include_bytes!` or `include_str!`
 
 ## State for providers and layers
 
-A serving worker uses stdio for its primary interface. Linux and Windows v3 providers and layers get their own ordinary store through `vibeshine_sdk::state::worker::private()?`. Earlier packages need `"access": {"private_state": true}` in the graph and any required state approval. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
+A serving worker uses stdio for its primary interface. Linux and Windows v3 providers and layers get their own ordinary store through `streaming_host_sdk::state::worker::private()?`. Earlier packages need `"access": {"private_state": true}` in the graph and any required state approval. The same private connection serializes settings and any [outbound service calls](plugin-interfaces.md#compose-services-hooks-and-events). Each capability is checked separately. A settings grant or a service grant alone gives no record access. Protected records remain unavailable on this channel. A signed identity keeps the same ordinary records across consumer and provider roles.
 
 Use `JsonState::update_json` for a read-modify-write on one typed record. The callback receives `None` for an absent record. A conflict reloads the previous value and can run the callback again, up to the supplied retry count. Keep the callback free of side effects. Invalid data, an unavailable channel or lost confirmation of the write stops the operation. [Signed connection counter](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs)
 
 ## Publish plugin settings
 
-The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `vibeshine_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/main/host/tools/settings-vue/README.md)
+The **Plugins** page shows settings declared by built-in plugins and signed workers. A state worker or interface consumer can call `WorkerState::register_settings(schema)` and read committed values through `WorkerState::settings_reader()`. Interface providers, layers, and capture observers call `streaming_host_sdk::settings::worker::register(schema)` and use `settings::worker::reader()`. The host grants their private settings channel when loading them through the corresponding configured runtime. Use `snapshot().get::<T>(key)` for a field or `snapshot().decode::<T>()` for the whole declaration. [Vue settings authoring](https://github.com/Nonary/Streaming-SDK/blob/main/host/tools/settings-vue/README.md)
 
 To share settings through a plugin's versioned interface, follow [Let plugins edit a setting](plugin-interfaces.md#let-plugins-edit-a-setting). Providers allow peer edits by default. Set `PeerEdits::Deny` to opt out or `PeerEdits::AdminOnly` to require elevation. A field declaration alone gives other plugins no permission to edit it. The administrative console retains its normal access checks.
 
@@ -315,7 +315,7 @@ The plugin signs a v3 manifest with a read request for `input` and an optional w
 
 Review the graph and approve the optional write only if the plugin should produce output. Use `read_write` in the host mapping to offer both operations on a single file. Select each permission separately. The [SDK client](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md) calls `state::worker::private()?.read_file("input")` or `write_file("output", bytes)`. It receives no directory access or host paths. File grants on a provider or layer require the scoped handshake. The original caller and each intermediary must also hold the matching permission. A worker-created thread without a live context cannot use that provider's file access.
 
-Use up to 32 pre-existing regular files, at most 1 MiB each, in an operator-controlled directory. Use absolute paths without symlinks or multiple hard links. Reserve each output for untrusted data. Never map service configuration, executable inputs, protected data or the permissions database as writable. File writes update the pinned file in place. They can be partial on I/O failure. Replacing the underlying file changes the reviewed scope when the graph is reopened. See the [signed graph test](../crates/module-state/tests/linux/files.rs).
+Use up to 32 pre-existing regular files, at most 1 MiB each, in an operator-controlled directory. Use absolute paths without symlinks or multiple hard links. Reserve each output for untrusted data. Never map service configuration, executable inputs, protected data or the permissions database as writable. File writes update the pinned file in place. They can be partial on I/O failure. Replacing the underlying file changes the reviewed scope when the graph is reopened. See the [signed graph test](../sdk/host-runtime/crates/module-state/tests/linux/files.rs).
 
 ## Isolation boundary
 
@@ -338,7 +338,7 @@ The CLI emits UTF-8. In Windows PowerShell set `[Console]::OutputEncoding = [Tex
 Use the SDK's `ProtectedStateStore` for credentials. It exposes a read and an atomic compare-and-exchange. The host grants it independently of ordinary state and binds it to the verified publisher and module ID. Using the same record key in both stores addresses two separate records. A worker launched with the ordinary `run` command receives `StateError::Unavailable` on protected operations.
 
 ```rust
-use vibeshine_sdk::state::{ProtectedStateStore, StateError, worker::WorkerState};
+use streaming_host_sdk::state::{ProtectedStateStore, StateError, worker::WorkerState};
 
 fn save_first_token(token: &[u8]) -> Result<(), StateError> {
     WorkerState::stdio().compare_exchange_secret("service/token", None, Some(token))
@@ -380,4 +380,4 @@ For controller input, place the signed [MacUSBIP app](https://github.com/tarekwa
 
 Stop the old pairing process before upgrading. Core keeps paired client certificates in its ordinary private SDK namespace under `devices/<sha256-of-certificate>`. The host ID, TLS certificate and private key form one protected record. Only its locator and public fingerprint are kept alongside the device records.
 
-On first startup, core validates the legacy key and its certificate, writes the protected record, reads it back, then retires the legacy table in a transaction. A retry after interruption reuses the same locator and identity. A missing committed identity, a mismatched certificate, or an unavailable protected store fails startup. Existing Moonlight clients keep their certificate pin. Back up the ordinary pairing database and the corresponding protected store together. On macOS, use a system backup that preserves the user's Keychain. Protect any pre-upgrade backups that still contain the old key. [Core migration](../crates/vibeshine-core/src/identity.rs)
+On first startup, core validates the legacy key and its certificate, writes the protected record, reads it back, then retires the legacy table in a transaction. A retry after interruption reuses the same locator and identity. A missing committed identity, a mismatched certificate, or an unavailable protected store fails startup. Existing Moonlight clients keep their certificate pin. Back up the ordinary pairing database and the corresponding protected store together. On macOS, use a system backup that preserves the user's Keychain. Protect any pre-upgrade backups that still contain the old key. [Core migration](../sdk/host-runtime/crates/core/src/identity.rs)

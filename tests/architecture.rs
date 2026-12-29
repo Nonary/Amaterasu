@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::process::Command;
 
-use vibeshine_network_reporting::ReasonCode;
+use streaming_host_network_reporting::ReasonCode;
 
 #[test]
 fn registry_codes_are_permanent_unique_and_round_trip() {
@@ -101,5 +101,51 @@ fn base_plugin_apis_have_no_dependencies_and_the_host_uses_both() {
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(packages, allowed, "{root} dependency boundary");
+    }
+}
+
+#[test]
+fn executable_wrappers_delegate_to_the_sdk() {
+    for (executable, runtime) in [
+        ("vibeshine-host", "streaming-host-runtime"),
+        ("vibeshine-module-state", "streaming-host-module-state"),
+        ("vibeshine-multiuser", "streaming-host-multiuser"),
+    ] {
+        let tree = Command::new(env!("CARGO"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "--target",
+                "all",
+                "--edges",
+                "normal,build",
+                "--depth",
+                "1",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+                "-p",
+                executable,
+            ])
+            .output()
+            .expect("run Cargo dependency boundary check");
+        assert!(
+            tree.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tree.stderr)
+        );
+        let output = String::from_utf8(tree.stdout).unwrap();
+        let packages: Vec<_> = output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        assert_eq!(
+            packages,
+            [executable, runtime],
+            "{executable} production dependencies"
+        );
     }
 }

@@ -6,7 +6,7 @@ PartOf=vibeshine2-virtual-capture.socket vibeshine2-vkms-control.socket vibeshin
 [Service]
 Type=exec
 User=root
-ExecStart=/usr/local/libexec/vibeshine2/vibeshine-virtual-screen-capture
+ExecStart=/usr/local/libexec/vibeshine2/streaming-host-virtual-screen-capture
 StandardInput=socket
 StandardOutput=journal
 StandardError=journal
@@ -17,7 +17,7 @@ DevicePolicy=closed
 DeviceAllow=char-drm rw
 DeviceAllow=char-nvidia rw
 ProtectSystem=strict
-ReadWritePaths=/run/vibeshine-virtual-screen
+ReadWritePaths=/run/streaming-host-virtual-screen
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

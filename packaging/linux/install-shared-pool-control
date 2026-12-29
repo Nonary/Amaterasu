@@ -12,7 +12,7 @@ source "$package_dir/shared-pool-publish.sh"
 [[ $(systemctl show -p ActiveState --value vibeshine-vkms.service) == active ]] || {
     echo 'The existing machine display pool is not active.' >&2; exit 1;
 }
-socket=/run/vibeshine-virtual-screen/control.sock
+socket=/run/streaming-host-virtual-screen/control.sock
 listener=vibeshine2-core-control.socket
 socket_unit=/etc/systemd/system/$listener
 service_unit=/etc/systemd/system/vibeshine2-core-control@.service

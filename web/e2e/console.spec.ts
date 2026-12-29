@@ -22,7 +22,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
   let host: ChildProcess | undefined;
   async function start(base: number) {
     host = spawn(binary!, ['serve', join(directory, 'state.sqlite'), '--init-port', String(port)], {
-      env: { ...process.env, VIBESHINE_WEB_DIR: resolve('dist') },
+      env: { ...process.env, STREAMING_WEB_DIR: resolve('dist') },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     const url = 'https://127.0.0.1:' + (base + 1);

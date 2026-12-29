@@ -1,6 +1,6 @@
 #![allow(dead_code)]
-use vibeshine_network_reporting::{Condition, ReasonCode, Reporter};
-use vibeshine_sdk::logging::Logger;
+use streaming_host_network_reporting::{Condition, ReasonCode, Reporter};
+use streaming_host_sdk::logging::Logger;
 struct Feature {
     enabled: bool,
 }
@@ -53,11 +53,11 @@ mod tests {
 fn explained_transition(
     feature: &mut Feature,
     logger: &Logger,
-) -> vibeshine_sdk::outcome::Decision {
+) -> streaming_host_sdk::outcome::Decision {
     feature.enabled = false;
-    vibeshine_sdk::outcome::Decision::explained(
+    streaming_host_sdk::outcome::Decision::explained(
         logger,
-        vibeshine_sdk::logging::Warning::new(
+        streaming_host_sdk::logging::Warning::new(
             "HDR unavailable",
             "Device disconnected",
             "Output uses SDR",

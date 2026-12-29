@@ -12,8 +12,8 @@ test = true
 
 [dependencies]
 vibeshine = { path = "../../.." }
-vibeshine-sdk = { package = "streaming-host-sdk", path = "../../../sdk/host" }
-vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "../../../sdk/host-plugins/reporting" }
+streaming-host-sdk = { path = "../../../sdk/host" }
+streaming-host-network-reporting = { path = "../../../sdk/host-plugins/reporting" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }

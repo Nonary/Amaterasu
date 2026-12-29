@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "VIBESHINE_WEB_DIR=%~dp0web"
+set "STREAMING_WEB_DIR=%~dp0web"
 set "STATE_DIR=%LOCALAPPDATA%\Amaterasu"
 if not exist "%STATE_DIR%\" (
     mkdir "%STATE_DIR%" || exit /b 1

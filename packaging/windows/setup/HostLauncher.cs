@@ -29,7 +29,7 @@ namespace StreamSetup {
                 FileName = Path.Combine(root,"vibeshine-core.exe"), WorkingDirectory = root, UseShellExecute = false,
                 Arguments = "serve \"" + Path.Combine(state,"state.sqlite") + "\" " + string.Join(" ",peers)
             };
-            start.EnvironmentVariables["VIBESHINE_WEB_DIR"] = Path.Combine(root,"web");
+            start.EnvironmentVariables["STREAMING_WEB_DIR"] = Path.Combine(root,"web");
             return start;
         }
         [STAThread]

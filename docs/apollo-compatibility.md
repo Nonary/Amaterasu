@@ -68,13 +68,13 @@ On Windows, the host asks the installed driver which controller profiles it supp
 
 ## Integration and coverage
 
-The [host adapter](../crates/vibeshine-core/src/client.rs) registers the Settings SDK schema, resolves paired policy and binds operations to the active stream. [Session hooks](session-hooks.md) observe lifecycle transitions. The host owns [admission, audit and enforcement](network-lifecycle.md#moonlight-streaming-session). The plugin cannot issue a network denial or close another stream directly.
+The [host adapter](../sdk/host-runtime/crates/core/src/client.rs) registers the Settings SDK schema, resolves paired policy and binds operations to the active stream. [Session hooks](session-hooks.md) observe lifecycle transitions. The host owns [admission, audit and enforcement](network-lifecycle.md#moonlight-streaming-session). The plugin cannot issue a network denial or close another stream directly.
 
 The provider now declares the proof field, transcript, QR and shortcut formats, identity and display aliases, identifying actions and legacy ordering preference through SDK 0.4. The [isolated archive check](../scripts/check_client_sdk.py) rebuilds this plugin without any host source dependency. See the [fork review](client-forks.md) for adjacent capabilities and limitations.
 
 The [client extension guide](client-extensions.md) explains how to select the signed Apollo worker, run other providers alongside it or build a distribution without Apollo. The clipboard is a separately granted [desktop service](../sdk/modules/host/desktop-clipboard/src/lib.rs).
 
-The [protocol tests](../sdk/modules/host/apollo-compat/src/tests.rs), [paired HTTPS and RTSP tests](../crates/vibeshine-core/src/tests/apollo.rs), [encrypted control tests](../crates/vibeshine-core/src/moonlight/media/tests/apollo.rs) and [console test](../web/e2e/apollo.spec.ts) exercise different boundaries. The [controller tests](../crates/vibeshine-core/src/moonlight/input/vhf/tests.rs) exercise the SDK input and feedback hooks against a simulated driver. They cover two clients reporting the same controller number, idle polling, failed releases and recovery from malformed replies.
+The [protocol tests](../sdk/modules/host/apollo-compat/src/tests.rs), [paired HTTPS and RTSP tests](../sdk/host-runtime/crates/core/src/tests/apollo.rs), [encrypted control tests](../sdk/host-runtime/crates/core/src/moonlight/media/tests/apollo.rs) and [console test](../web/e2e/apollo.spec.ts) exercise different boundaries. The [controller tests](../sdk/host-runtime/crates/core/src/moonlight/input/vhf/tests.rs) exercise the SDK input and feedback hooks against a simulated driver. They cover two clients reporting the same controller number, idle polling, failed releases and recovery from malformed replies.
 
 ### Scope and remaining differences
 
@@ -89,7 +89,7 @@ The compatibility references are [Apollo v0.4.6](https://github.com/ClassicOldSo
 
 ### Reproduce the two-client checks
 
-The optional [receiver tests](../crates/vibeshine-core/src/tests/apollo/receiver.rs) use two separately launched [Moonlight Common C receivers](../crates/vibeshine-core/tests/windows_moonlight_codec_oracle.c). Remote Input checks the decoded black frame, text transfer between paired clients and a targeted disconnect. Windows also checks a shared non-black desktop, different stream sizes and an owner reconnect while the guest continues viewing. Device qualification still needs a physical client, the installed drivers and the target capture and input providers.
+The optional [receiver tests](../sdk/host-runtime/crates/core/src/tests/apollo/receiver.rs) use two separately launched [Moonlight Common C receivers](../sdk/host-runtime/crates/core/tests/windows_moonlight_codec_oracle.c). Remote Input checks the decoded black frame, text transfer between paired clients and a targeted disconnect. Windows also checks a shared non-black desktop, different stream sizes and an owner reconnect while the guest continues viewing. Device qualification still needs a physical client, the installed drivers and the target capture and input providers.
 
 On Linux, set `MOONLIGHT_COMMON_C` to a separate Moonlight Common C source directory with its matching `enet` and `nanors` submodules. The receiver uses internal headers, so build the archive and receiver from the same revision. From the host checkout, run on a disposable test system with CMake, Ninja, OpenSSL development files and FFmpeg installed.
 
@@ -100,16 +100,16 @@ cmake -G Ninja -S "$client" -B "$out" -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build "$out"
 cc -DHAS_SOCKLEN_T -I "$client/src" -I "$client/enet/include" -I "$client/nanors" \
-  crates/vibeshine-core/tests/windows_moonlight_codec_oracle.c \
+  sdk/host-runtime/crates/core/tests/windows_moonlight_codec_oracle.c \
   "$out/libmoonlight-common-c.a" "$out/enet/libenet.a" \
   -lcrypto -lssl -lm -pthread -o "$out/receiver"
 export VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE="$out/receiver"
-export VIBESHINE_TEST_FFMPEG="$(command -v ffmpeg)"
-codex-project-build cargo test -p vibeshine-core --lib --offline --locked \
+export STREAMING_TEST_FFMPEG="$(command -v ffmpeg)"
+codex-project-build cargo test --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --offline --locked \
   tests::apollo::receiver -- --ignored --test-threads=1
 ```
 
-On Windows, point the same environment variables at the Windows receiver and FFmpeg executables and run the test on a disposable desktop with visible content. Use `cargo test` directly on machines without the project build helper. The receiver tests use a private clipboard. The separate `desktop_clipboard_roundtrip`, `paired_clipboard_route_roundtrips` and [`notes_uses_the_separate_desktop_clipboard`](../crates/vibeshine-core/src/tests/client_protocol/text.rs) tests write to the desktop clipboard. Run these only in an isolated desktop session with `VIBESHINE_DISPOSABLE_CLIPBOARD=1`.
+On Windows, point the same environment variables at the Windows receiver and FFmpeg executables and run the test on a disposable desktop with visible content. Use `cargo test` directly on machines without the project build helper. The receiver tests use a private clipboard. The separate `desktop_clipboard_roundtrip`, `paired_clipboard_route_roundtrips` and [`notes_uses_the_separate_desktop_clipboard`](../sdk/host-runtime/crates/core/src/tests/client_protocol/text.rs) tests write to the desktop clipboard. Run these only in an isolated desktop session with `STREAMING_DISPOSABLE_CLIPBOARD=1`.
 
 ### Exercise the Artemis command sender
 
@@ -121,17 +121,17 @@ out=$(mktemp -d)
 cmake -G Ninja -S "$client" -B "$out" -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build "$out"
-cc -DHAS_SOCKLEN_T -DVIBESHINE_TEST_ARTEMIS -I "$client/src" \
+cc -DHAS_SOCKLEN_T -DSTREAMING_TEST_ARTEMIS -I "$client/src" \
   -I "$client/enet/include" -I "$client/reedsolomon" \
-  crates/vibeshine-core/tests/windows_moonlight_codec_oracle.c \
+  sdk/host-runtime/crates/core/tests/windows_moonlight_codec_oracle.c \
   "$out/libmoonlight-common-c.a" "$out/enet/libenet.a" \
   -lcrypto -lssl -lm -pthread -o "$out/receiver"
 export VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE="$out/receiver"
-export VIBESHINE_TEST_FFMPEG="$(command -v ffmpeg)"
-codex-project-build cargo test -p vibeshine-core --lib --offline --locked \
+export STREAMING_TEST_FFMPEG="$(command -v ffmpeg)"
+codex-project-build cargo test --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --offline --locked \
   tests::apollo::artemis_native_command -- --ignored --test-threads=1
-codex-project-build cargo test -p vibeshine-core --lib --offline --locked \
+codex-project-build cargo test --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --offline --locked \
   tests::apollo::receiver -- --ignored --test-threads=1
 ```
 
-To check the console on Linux, build the web app, set `VIBESHINE_WEB_DIR` to its output directory and `CHROMIUM_PATH` to the browser executable. Set `VIBESHINE_TEST_ZBAR` to the path of `zbarimg` to independently decode a rendered QR screenshot. Run `codex-project-build cargo test -p vibeshine-core --lib --offline --locked tests::apollo::console_in_browser -- --ignored`.
+To check the console on Linux, run `export STREAMING_TEST_APP_ROOT="$PWD"` from the Amaterasu checkout so the runtime tests can find the browser fixtures. Build the web app, set `STREAMING_WEB_DIR` to its output directory and `CHROMIUM_PATH` to the browser executable. Set `VIBESHINE_TEST_ZBAR` to the path of `zbarimg` to independently decode a rendered QR screenshot. Run `codex-project-build cargo test --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --offline --locked tests::apollo::console_in_browser -- --ignored`.

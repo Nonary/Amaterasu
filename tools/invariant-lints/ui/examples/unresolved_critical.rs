@@ -1,5 +1,5 @@
+use streaming_host_network_reporting::ReasonCode;
 use vibeshine::FallbackStatus;
-use vibeshine_network_reporting::ReasonCode;
 
 fn assess(_reason: ReasonCode, _status: FallbackStatus) {}
 

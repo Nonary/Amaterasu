@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use vibeshine_sdk::logging::Logger;
+use streaming_host_sdk::logging::Logger;
 struct Feature {
     enabled: bool,
 }

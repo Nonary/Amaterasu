@@ -12,11 +12,11 @@ use std::{
     io::{self, Write},
     time::{Duration, Instant},
 };
-use vibeshine::stream_layers::{CaptureLayer, VideoLayer};
-use vibeshine_sdk::{
+use streaming_host_sdk::{
     outcome::Decision,
     stream::{CaptureHooks, CaptureProvider, ProviderResult, VideoHooks, VideoProvider},
 };
+use vibeshine::stream_layers::{CaptureLayer, VideoLayer};
 
 struct Frame {
     sequence: u32,

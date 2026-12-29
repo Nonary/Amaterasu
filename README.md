@@ -1,8 +1,14 @@
 # Amaterasu
 
-Amaterasu is a Rust streaming host for Moonlight. It includes a governed network adapter for plugins using the separately versioned [Vibeshine SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md).
+Licensed under the [GNU General Public License, version 3 only](LICENSE.md).
 
-PyroWave clients can [negotiate their existing wire format](docs/stream-compatibility.md) directly with the host. No Vibeshine SDK, M7 component or common-c patch is required.
+Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/Nonary/Tsuki). It’s the successor to Vibeshine and Vibepollo, built on a new Rust codebase. The SDK runtime implements GameStream, so you can keep using your Moonlight client without installing Sunshine on the host.
+
+The [Amaterasu entry point](crates/vibeshine-host/src/main.rs) supplies the product identity, state directory, web console path and update channels to [`streaming-host-runtime`](sdk/host-runtime/). Amaterasu selects the bundled features and ships the console, installers and existing commands. The SDK runs the network services, pairing, capture, streaming sessions and administration API.
+
+You can add a [video encoder](docs/encode.md) or other plugin through the [Streaming SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md) without maintaining a host fork.
+
+PyroWave clients can [negotiate their existing wire format](docs/stream-compatibility.md) directly with the host. No additional SDK, client component or common-c patch is required.
 
 Amaterasu was previously called Vibeshine 3.0. Existing installations keep their service names, state directories and plugin identifiers. Custom host names are preserved.
 
@@ -35,7 +41,7 @@ cargo run --locked -p vibeshine-host -- ~/.local/state/vibeshine/pairing.sqlite 
 
 In Moonlight, add the host by address and select it to display its four-digit PIN. The host terminal prints the requesting IP and an approval ticket. Enter the ticket and PIN together, for example `1 0385`. Each attempt requires a fresh approval. Reuse the pairing database and the protected store on subsequent runs. The pairing database holds paired client certificates. The admin-restricted store holds the host identity and TLS private key.
 
-Applications can embed the service with `Pairing::open`, deliver tickets to a local operator interface, and submit each PIN with `Pairing::submit_pin`. Call `PairingService::bind(...)?.start()?` to run the SDK-granted HTTP and HTTPS listeners on dedicated workers. Dropping the web layer releases its listeners and cancels its outstanding pairing tickets. Embedders with their own scheduler can still use the blocking `serve_http` and `serve_https` methods. [Core module](crates/vibeshine-core/src/lib.rs)
+Applications can embed the service with `Pairing::open`, deliver tickets to a local operator interface, and submit each PIN with `Pairing::submit_pin`. Call `PairingService::bind(...)?.start()?` to run the SDK-granted HTTP and HTTPS listeners on dedicated workers. Dropping the web layer releases its listeners and cancels its outstanding pairing tickets. Embedders with their own scheduler can still use the blocking `serve_http` and `serve_https` methods. [Core module](sdk/host-runtime/crates/core/src/lib.rs)
 
 For an existing streaming engine, use the [SDK host plugin manager](sdk/host-plugins/README.md) directly. The [standalone host](sdk/examples/host-plugins/README.md) keeps its own frame layout, codec and TCP transport. Amaterasu shares one `Pairing::plugin_manager()` between its HTTPS console, linked providers and isolated workers. The existing `plugin_settings()` accessor returns the same manager.
 
@@ -43,7 +49,7 @@ For an existing streaming engine, use the [SDK host plugin manager](sdk/host-plu
 
 For clients such as Artemis, **Plugins → Apollo Backwards Compatibility** defaults to automatic detection per paired device. You can also enable it for every client. See [Apollo compatibility](docs/apollo-compatibility.md) for invitations, permissions, clipboard, display presets, shortcuts and shared sessions.
 
-To add independent permissions, paired routes or request hooks, see [Extend the Moonlight client API](docs/client-extensions.md). The `vibeshine-host` package selects the default providers. Embedders can start with plain Moonlight and install only the SDK components they need.
+To add independent permissions, paired routes or request hooks, see [Extend the Moonlight client API](docs/client-extensions.md). The [`vibeshine-host` features](crates/vibeshine-host/Cargo.toml) select which providers the SDK runtime enables by default. Embedders can start with plain Moonlight and install only the SDK components they need.
 
 ## Use Remote Input and Remote Monitor
 
@@ -53,7 +59,7 @@ After pairing, refresh the Moonlight app list. **Remote Input** sends controls w
 
 On Linux, **Plugins → Virtual Screen capture** selects a leased output from the required Vibeshine DRM driver. Settings apply when the next capture layer opens. To exercise acquisition from a presenting display, run `vibeshine-core capture-check DATABASE` as the account holding its lease. The command reports the first fresh frame's dimensions, format and presentation timestamp. [Driver installation and capture check](docs/linux-vkms.md)
 
-Embedded sessions start the built-in provider with `pairing.virtual_screen().start(&video, observer_config, configure_hooks)`. The video provider consumes the SDK's owned Linux DMA-BUF frame, including its native format, modifier, per-plane layout and acquire fences. Keep the plane descriptors and any GPU imports alive through completion of the GPU read, then release them so the next presentation can proceed. Source selection covers the entire leased connector. The optional Virtual Screen management plugin prepares and retires the connector through that graphical session. [Virtual Screen session adapter](crates/vibeshine-core/src/capture.rs) · [SDK frame contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream/dmabuf.rs)
+Embedded sessions start the built-in provider with `pairing.virtual_screen().start(&video, observer_config, configure_hooks)`. The video provider consumes the SDK's owned Linux DMA-BUF frame, including its native format, modifier, per-plane layout and acquire fences. Keep the plane descriptors and any GPU imports alive through completion of the GPU read, then release them so the next presentation can proceed. Source selection covers the entire leased connector. The optional Virtual Screen management plugin prepares and retires the connector through that graphical session. [Virtual Screen session adapter](sdk/host-runtime/crates/core/src/capture.rs) · [SDK frame contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream/dmabuf.rs)
 
 An embedded session can start each layer independently. Pass a factory to `InputLayer::start` and `VideoLayer::start`, then pass the capture factory and a reference to the video layer to `CaptureLayer::start`. Each factory opens its backend on the thread that processes operations and releases the backend. The SDK's `InputProvider`, `CaptureProvider` and `VideoProvider` traits are the in-process adapter contracts. The capture and video providers agree on an owned frame type, which can carry a native surface and its synchronization metadata. [SDK provider contracts](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/stream.rs)
 
@@ -99,7 +105,7 @@ On Linux, **Force gamepad #1 always connected** in a compatible Moonlight client
 
 For PyroWave streaming, select PyroWave in a [compatible client](docs/stream-compatibility.md) and configure the host's pinned native library as described in [PyroWave setup](sdk/modules/host/encode-pyrowave/README.md). Enable the `pyrowave` setting and use a compatible GPU and Virtual Screen capture route. The Linux Moonlight session can offer 8-bit and 10-bit PyroWave in 4:2:0 and 4:4:4 after encoder qualification. HDR also requires an HDR-capable display and usable captured HDR metadata. PyroWave requires substantial bandwidth. Use a suitable wired network and the client's calibration to select a total wire bitrate.
 
-Desktop sound comes from the Linux output monitor through PulseAudio or PipeWire’s PulseAudio service. Install `parec` and the libopus runtime and run Core as the graphical session user. Enable **Stream audio** in the console. To stream a dedicated game sink, set **Virtual sink** to its PulseAudio sink name and route the game’s sound there. Core uses the saved virtual sink first, then the saved audio sink. With both fields empty it uses the default output monitor, or the monitor named by `VIBESHINE_AUDIO_MONITOR_SOURCE`. If capture becomes unavailable, video and input continue while Core retries audio.
+Desktop sound comes from the Linux output monitor through PulseAudio or PipeWire’s PulseAudio service. Install `parec` and the libopus runtime and run Core as the graphical session user. Enable **Stream audio** in the console. To stream a dedicated game sink, set **Virtual sink** to its PulseAudio sink name and route the game’s sound there. Core uses the saved virtual sink first, then the saved audio sink. With both fields empty it uses the default output monitor, or the monitor named by `STREAMING_AUDIO_MONITOR_SOURCE`. If capture becomes unavailable, video and input continue while Core retries audio.
 
 ## Encode a test frame
 
@@ -107,7 +113,7 @@ The backend guide lists supported routes, build dependencies, and hardware quali
 
 On Linux, run `vibeshine-core encode-check DATABASE` against the configured Virtual Screen while it is presenting and leased to the core account. Add `--hooks CONFIG` to run the configured capture observers or `--provider CONFIG` to try an approved signed encoder. On any supported build, `vibeshine-core encode-check DATABASE --synthetic` exercises the same encoder session with a deterministic CPU frame. The command defaults to H.264. Select HEVC, AV1 or PyroWave with `--codec`, and use `--output FILE` to save the coded bytes for an independent decoder. The command reports the selected backend, geometry, keyframe and timing. [Signed encoder configuration](docs/plugin-interfaces.md#run-a-signed-linux-encoder)
 
-An embedding session can register an approved encoder through `vibeshine::encoder::EncoderRegistry` and add the built-ins with `vibeshine_core::encoder::register_builtin`. Call `pairing.encoder().start(&registry, negotiated_config, &mut request)` with the trusted request target. The module reads the committed encoder selection, adapter and tuning when opening. When the stream becomes active, call `encoder.activate(session)` with its managed session target. On Linux, `pairing.virtual_screen().start_encoder(&encoder, observers, configure_hooks)` hands owned DMA-BUF leases to the selected encoder. [Encoder SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder.rs) · [Fallback and enforcement rules](docs/network-lifecycle.md#when-does-a-reason-justify-blocking)
+An embedding session can register an approved encoder through `streaming_host_services::encoder::EncoderRegistry` and add the built-ins with `streaming_host_core::encoder::register_builtin`. Call `pairing.encoder().start(&registry, negotiated_config, &mut request)` with the trusted request target. The module reads the committed encoder selection, adapter and tuning when opening. When the stream becomes active, call `encoder.activate(session)` with its managed session target. On Linux, `pairing.virtual_screen().start_encoder(&encoder, observers, configure_hooks)` hands owned DMA-BUF leases to the selected encoder. [Encoder SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder.rs) · [Fallback and enforcement rules](docs/network-lifecycle.md#when-does-a-reason-justify-blocking)
 
 ## Plugin-provided SDK functions
 
@@ -152,18 +158,18 @@ Component claims about security or critical failures are recorded as warnings pe
 
 The [reason registry](sdk/host-plugins/reporting/src/registry.rs) assigns permanent machine-readable codes. An audit event contains the ID, time, policy version, target, origin and optional plugin identity, reported condition, evidence, effective classification, source location, and decision. A bounded in-memory recorder retains recent events. If it returns an error, the authority attempts an emergency write before dispatch. A recording error leaves enforcement available. The event documents the decision, and future transport adapters can separately record delivery results. Supply diagnostic text suitable for logs.
 
-The component-facing `vibeshine-network-reporting` crate has a report-only API and no Cargo dependencies. Trusted host adapters own sockets and authoritative session state. The Rust interfaces enforce the SDK contract for cooperative code. Signed external state workers run in isolated processes on Linux. Isolated providers and consumers can send TCP or UDP stream data to approved peers and use a selected hardware encoder as an ordinary OS user. [Worker media configuration](docs/plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) The built-in core module provides Moonlight pairing and the Linux Virtual Screen streaming profile. Network audit events are retained in the process’s bounded recorder.
+The component-facing `streaming-host-network-reporting` crate has a report-only API and no Cargo dependencies. Trusted host adapters own sockets and authoritative session state. The Rust interfaces enforce the SDK contract for cooperative code. Signed external state workers run in isolated processes on Linux. Isolated providers and consumers can send TCP or UDP stream data to approved peers and use a selected hardware encoder as an ordinary OS user. [Worker media configuration](docs/plugin-interfaces.md#send-stream-packets-and-use-a-hardware-encoder) The built-in core module provides Moonlight pairing and the Linux Virtual Screen streaming profile. Network audit events are retained in the process’s bounded recorder.
 
 ### Plugin network grants
 
-The host pins [Streaming-SDK](https://github.com/Nonary/Streaming-SDK) at `sdk`. Run `git submodule update --init sdk` before building. The Rust package in `sdk/host` retains the name `vibeshine-sdk` for existing plugins.
+The host pins [Streaming-SDK](https://github.com/Nonary/Streaming-SDK) at `sdk`. Run `git submodule update --init sdk` before building. The Rust package in `sdk/host` retains the name `streaming-host-sdk` for existing plugins.
 
-The trusted loader provisions one capability per plugin with `NetworkHost::plugin_network` and hands it out as a `vibeshine_sdk::network::Network` trait object.
+The trusted loader provisions one capability per plugin with `NetworkHost::plugin_network` and hands it out as a `streaming_host_sdk::network::Network` trait object.
 
 ```rust
 use std::net::{Ipv4Addr, SocketAddr};
-use vibeshine::{NetworkHost, PluginNetworkGrants};
-use vibeshine_sdk::network::Network;
+use streaming_host_services::{NetworkHost, PluginNetworkGrants};
+use streaming_host_sdk::network::Network;
 
 fn preview_network(host: &NetworkHost) -> Box<dyn Network> {
     let loopback = Ipv4Addr::LOCALHOST;
@@ -181,7 +187,18 @@ The adapter assesses the grant before connecting or binding. It records the plug
 
 ### Verification
 
-On a fresh checkout, run `cargo fetch --locked` once to cache the core module’s dependencies. Run `cargo test --workspace --offline --locked` to exercise every blocking code, fallback and advisory policy, rejection and termination ordering, target binding, single-use enforcement, recording failure, and dependency boundaries. Plugin networking tests use loopback TCP and UDP, including real RTSP replies, an unapproved peer, and a malformed frame that terminates its connection. Rust compile-fail tests cover access to authorization constructors and executor capabilities. [CI](.github/workflows/network-decision.yml) also checks formatting and runs Clippy.
+Amaterasu and the SDK host runtime have separate Cargo workspaces and lockfiles. From the Amaterasu checkout with the SDK submodule initialized, fetch both sets of dependencies once and run both suites.
+
+```sh
+cargo fetch --locked
+cargo fetch --manifest-path sdk/host-runtime/Cargo.toml --locked
+cargo test --workspace --offline --locked
+cargo test --manifest-path sdk/host-runtime/Cargo.toml --workspace --offline --locked
+```
+
+The tests cover blocking codes, fallback and advisory policy, rejection and termination ordering, target binding, single-use enforcement, recording failure and dependency boundaries. Plugin networking tests use loopback TCP and UDP, including real RTSP replies, an unapproved peer, and a malformed frame that terminates its connection. Rust compile-fail tests cover access to authorization constructors and executor capabilities. [CI](.github/workflows/network-decision.yml) also checks formatting and runs Clippy.
+
+For optional Linux browser tests, run `export STREAMING_TEST_APP_ROOT="$PWD"` from the Amaterasu checkout so the SDK can find the fixtures in `web`. See the [Apollo console checks](docs/apollo-compatibility.md#reproduce-the-two-client-checks) for browser setup.
 
 Run `python3 scripts/check_lints.py` for strict Clippy and the project-specific
 Dylint checks across the host and standalone SDK. See [lint setup, rules and

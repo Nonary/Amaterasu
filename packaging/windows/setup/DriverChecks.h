@@ -72,7 +72,7 @@ namespace drivers {
         std::vector<File> locks;
         for (const auto& input : DriverDigests)
             locks.push_back(checkedFile(root + L"\\" + input.file,input.digest));
-        locks.push_back(checkedFile(root + L"\\amaterasu-display.exe",ServiceDigest));
+        locks.push_back(checkedFile(root + L"\\streaming-host-display.exe",ServiceDigest));
         return locks;
     }
 

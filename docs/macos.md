@@ -99,7 +99,7 @@ Replace the example address with the permitted viewer's IPv4 address.
 umask 077
 state="$HOME/Library/Application Support/Amaterasu"
 mkdir -p "$state"
-VIBESHINE_WEB_DIR="$PWD/web/dist" target/debug/vibeshine-core serve \
+STREAMING_WEB_DIR="$PWD/web/dist" target/debug/vibeshine-core serve \
     "$state/host.sqlite" --init-port 47989 192.168.1.42
 ```
 
@@ -152,7 +152,7 @@ Core Video buffers and a decorator observes the selected source. The test
 checks PLAY, then cancels the session. Audio is disabled for this check.
 
 ```sh
-cargo test --locked -p vibeshine-core --lib macos_streaming:: -- --ignored --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_streaming:: -- --ignored --test-threads=1
 ```
 
 Test the [SDK Keychain backend](../sdk/host-plugins/README.md#macos-host-credentials)

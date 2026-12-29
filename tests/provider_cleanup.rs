@@ -5,10 +5,10 @@ use std::sync::{
 };
 use std::thread;
 use std::time::Duration;
+use streaming_host_sdk::lifecycle::{CleanupFailure, CleanupResult};
+use streaming_host_sdk::logging::{Diagnostic, Logger, Warning};
+use streaming_host_sdk::stream::{InputEvent, InputProvider, ProviderResult};
 use vibeshine::stream_layers::{InputLayer, LayerError};
-use vibeshine_sdk::lifecycle::{CleanupFailure, CleanupResult};
-use vibeshine_sdk::logging::{Diagnostic, Logger, Warning};
-use vibeshine_sdk::stream::{InputEvent, InputProvider, ProviderResult};
 
 const LIMIT: Duration = Duration::from_secs(3);
 
@@ -30,9 +30,9 @@ impl<F: FnMut() -> CleanupResult> InputProvider for Input<F> {
     fn apply(
         &mut self,
         _: InputEvent,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<()> {
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(())
     }
     fn cleanup(&mut self) -> CleanupResult {
@@ -179,9 +179,9 @@ fn cleanup_panics_and_destructor_panics_are_independent_warnings() {
         fn apply(
             &mut self,
             _: InputEvent,
-            decision: &mut vibeshine_sdk::outcome::Decision,
+            decision: &mut streaming_host_sdk::outcome::Decision,
         ) -> ProviderResult<()> {
-            *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+            *decision = streaming_host_sdk::outcome::Decision::fulfilled();
             Ok(())
         }
         fn cleanup(&mut self) -> CleanupResult {
@@ -312,7 +312,7 @@ fn repeating_worker_warnings_share_one_bounded_queue_while_the_sink_stalls() {
 
 #[test]
 fn stalled_panic_diagnostics_cannot_prevent_cleanup_or_reuse() {
-    use vibeshine_sdk::{lifecycle::ResourceReuse, stream::InputHooks};
+    use streaming_host_sdk::{lifecycle::ResourceReuse, stream::InputHooks};
 
     for draining in [false, true] {
         let (release, gate) = mpsc::channel();

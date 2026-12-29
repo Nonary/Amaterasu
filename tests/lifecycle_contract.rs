@@ -1,6 +1,5 @@
 use std::time::{Duration, Instant};
-use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, SessionLayer, VideoLayer};
-use vibeshine_sdk::{
+use streaming_host_sdk::{
     audio::AudioHooks,
     encoder::{BitDepth, Chroma, Codec},
     lifecycle::{
@@ -13,6 +12,7 @@ use vibeshine_sdk::{
         InputHooks, InputProvider, ProviderResult, VideoHooks, VideoProvider,
     },
 };
+use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, SessionLayer, VideoLayer};
 
 // The host grace is 250 ms. Leave room for dispatch and scheduler latency.
 const BUDGET: Duration = Duration::from_millis(500);
@@ -28,20 +28,20 @@ impl Device {
 }
 
 impl InputProvider for Device {
-    fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+    fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.0.cleanup()
     }
     fn apply(
         &mut self,
         _: InputEvent,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<()> {
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(self.0.operate()?)
     }
     fn poll_feedback(
         &mut self,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Vec<GamepadFeedback>> {
         self.0.operate()?;
         decision.fulfill(Ok(vec![GamepadFeedback {
@@ -53,31 +53,31 @@ impl InputProvider for Device {
 
 impl CaptureProvider for Device {
     type Frame = u8;
-    fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+    fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.0.cleanup()
     }
     fn capture(
         &mut self,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Option<u8>> {
         self.0.operate()?;
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(Some(42))
     }
 }
 
 impl VideoProvider<u8> for Device {
     type Output = u8;
-    fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+    fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.0.cleanup()
     }
     fn encode(
         &mut self,
         frame: u8,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Option<u8>> {
         self.0.operate()?;
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(Some(frame))
     }
 }
@@ -107,7 +107,7 @@ const CONNECTED: SessionEvent = SessionEvent {
 };
 
 impl SessionHooks for Device {
-    fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+    fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.0.cleanup()
     }
 
@@ -115,7 +115,7 @@ impl SessionHooks for Device {
         &mut self,
         info: &StreamInfo,
         _: &ProviderContext,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<StreamPlan> {
         assert_eq!(*info, STREAM);
         self.0.operate()?;
@@ -129,7 +129,7 @@ impl SessionHooks for Device {
         &mut self,
         event: &SessionEvent,
         _: &ProviderContext,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<()> {
         assert_eq!(*event, CONNECTED);
         self.0.operate()?;
@@ -161,9 +161,9 @@ impl VideoProvider<u8> for Pass {
     fn encode(
         &mut self,
         frame: u8,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Option<u8>> {
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(Some(frame))
     }
 }
@@ -176,7 +176,7 @@ const EVENT: InputEvent = InputEvent::PointerMove { dx: 1, dy: 0 };
 
 #[test]
 fn input_feedback_keeps_observed_effects_and_recovers_after_missing_idle_outcome() {
-    use vibeshine_sdk::{logging::Logger, outcome::Decision};
+    use streaming_host_sdk::{logging::Logger, outcome::Decision};
 
     struct Feedback(u8);
     impl InputProvider for Feedback {
@@ -264,7 +264,7 @@ fn feedback_wrappers_and_callback_lifecycle() {
                 fn apply(
                     &mut self,
                     _: InputEvent,
-                    decision: &mut vibeshine_sdk::outcome::Decision,
+                    decision: &mut streaming_host_sdk::outcome::Decision,
                 ) -> ProviderResult<()> {
                     decision.fulfill(Ok(()))
                 }
@@ -303,9 +303,9 @@ fn input_and_input_wrappers() {
                 fn apply(
                     &mut self,
                     _: InputEvent,
-                    decision: &mut vibeshine_sdk::outcome::Decision,
+                    decision: &mut streaming_host_sdk::outcome::Decision,
                 ) -> ProviderResult<()> {
-                    *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+                    *decision = streaming_host_sdk::outcome::Decision::fulfilled();
                     Ok(())
                 }
             }
@@ -352,9 +352,9 @@ fn capture_and_capture_wrappers() {
                     type Frame = u8;
                     fn capture(
                         &mut self,
-                        decision: &mut vibeshine_sdk::outcome::Decision,
+                        decision: &mut streaming_host_sdk::outcome::Decision,
                     ) -> ProviderResult<Option<u8>> {
-                        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+                        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
                         Ok(Some(7))
                     }
                 }
@@ -401,7 +401,7 @@ fn video_and_video_wrappers() {
 #[test]
 fn feature_outcomes_through_native_providers_and_wrappers() {
     use std::sync::{Arc, Mutex};
-    use vibeshine_sdk::{
+    use streaming_host_sdk::{
         logging::{Diagnostic, FailureAction, Logger, Warning},
         outcome::{
             Decision,
@@ -677,18 +677,18 @@ fn feature_outcomes_through_native_providers_and_wrappers() {
     }
 }
 
-impl vibeshine_sdk::audio::AudioStream for Device {
-    fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+impl streaming_host_sdk::audio::AudioStream for Device {
+    fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
         self.0.cleanup()
     }
     fn next_packet(
         &mut self,
         _: Duration,
-        decision: &mut vibeshine_sdk::outcome::Decision,
-    ) -> std::io::Result<Option<vibeshine_sdk::audio::AudioPacket>> {
+        decision: &mut streaming_host_sdk::outcome::Decision,
+    ) -> std::io::Result<Option<streaming_host_sdk::audio::AudioPacket>> {
         self.0.operate()?;
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
-        Ok(Some(vibeshine_sdk::audio::AudioPacket {
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
+        Ok(Some(streaming_host_sdk::audio::AudioPacket {
             sequence: 0,
             data: vec![1],
         }))
@@ -739,12 +739,13 @@ fn audio_hook_lifecycle() {
                 next.call(Duration::MAX)
             });
             struct Silent;
-            impl vibeshine_sdk::audio::AudioStream for Silent {
+            impl streaming_host_sdk::audio::AudioStream for Silent {
                 fn next_packet(
                     &mut self,
                     timeout: Duration,
-                    decision: &mut vibeshine_sdk::outcome::Decision,
-                ) -> std::io::Result<Option<vibeshine_sdk::audio::AudioPacket>> {
+                    decision: &mut streaming_host_sdk::outcome::Decision,
+                ) -> std::io::Result<Option<streaming_host_sdk::audio::AudioPacket>>
+                {
                     assert_eq!(timeout, Duration::ZERO);
                     decision.fulfill(Ok(None))
                 }
@@ -762,7 +763,7 @@ fn audio_provider_outcomes_survive_diagnostic_failure_and_recover() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use vibeshine_sdk::{
+    use streaming_host_sdk::{
         audio::{AudioPacket, AudioStream},
         logging::{Diagnostic, FailureAction, Logger, Warning},
         outcome::{
@@ -857,7 +858,7 @@ fn audio_provider_outcomes_survive_diagnostic_failure_and_recover() {
 #[test]
 fn stalled_audio_operation_does_not_block_replacement() {
     use std::sync::mpsc;
-    use vibeshine_sdk::{
+    use streaming_host_sdk::{
         audio::{AudioPacket, AudioStream},
         logging::Logger,
         outcome::Decision,

@@ -22,18 +22,20 @@ from plugin_performance import analyze, distribution
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "sdk/host-runtime"
 TEST = "tests::remote_sessions::worker_playback::decoded_video"
 
 
 def build(root, package, example=None):
     helper = shutil.which("codex-project-build")
     command = [helper, "cargo"] if helper else ["cargo"]
-    command += ["build" if example else "test", "-p", package, "--release",
+    command += ["build" if example else "test", "--manifest-path", root / "Cargo.toml",
+                "-p", package, "--release",
                 "--locked", "--offline", "--message-format=json-render-diagnostics"]
     command += ["--example", example] if example else ["--lib", "--no-run"]
     if package == "streaming-host-sdk":
         command += ["--features", "worker"]
-    output = subprocess.check_output(command, cwd=root, text=True)
+    output = subprocess.check_output(command, cwd=ROOT, text=True)
     messages = (json.loads(line) for line in output.splitlines() if line.startswith("{"))
     target = example or package.replace("-", "_")
     path, = [obj["executable"] for obj in messages
@@ -51,13 +53,13 @@ def run(folder, route, tools, traced=True):
     folder.mkdir(mode=0o700)
     env = dict(os.environ, VIBESHINE_TEST_PLAYBACK_ROUTE=route,
                VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE=tools["receiver"],
-               VIBESHINE_TEST_FFMPEG=tools["ffmpeg"],
+               STREAMING_TEST_FFMPEG=tools["ffmpeg"],
                VIBESHINE_TEST_FFMPEG_WORKER=tools["worker"],
                VIBESHINE_TEST_FRAME_PLAN_WORKER=tools["plan"])
-    for name in ("VIBESHINE_TEST_VIDEO_TRACE_DIR", "VIBESHINE_VIDEO_TRACE_SECONDS"):
+    for name in ("VIBESHINE_TEST_VIDEO_TRACE_DIR", "STREAMING_VIDEO_TRACE_SECONDS"):
         env.pop(name, None)
     if traced:
-        env.update(VIBESHINE_TEST_VIDEO_TRACE_DIR=str(folder), VIBESHINE_VIDEO_TRACE_SECONDS="1")
+        env.update(VIBESHINE_TEST_VIDEO_TRACE_DIR=str(folder), STREAMING_VIDEO_TRACE_SECONDS="1")
     log = folder / "run.log"
     with log.open("w") as stream:
         before = cpu_seconds()
@@ -97,7 +99,7 @@ def main():
     parser.add_argument("out", type=Path, help="new private output directory")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--receiver", default=os.getenv("VIBESHINE_TEST_MOONLIGHT_CODEC_ORACLE"))
-    parser.add_argument("--ffmpeg", default=os.getenv("VIBESHINE_TEST_FFMPEG", "ffmpeg"))
+    parser.add_argument("--ffmpeg", default=os.getenv("STREAMING_TEST_FFMPEG", "ffmpeg"))
     args = parser.parse_args()
     if os.geteuid() == 0 or args.pairs < 1:
         parser.error("use a non-root account and at least one pair")
@@ -107,9 +109,9 @@ def main():
     out.mkdir(mode=0o700)
     tools = {"receiver": str(Path(shutil.which(args.receiver)).resolve()),
              "ffmpeg": str(Path(shutil.which(args.ffmpeg)).resolve()),
-             "worker": build(ROOT, "vibeshine-core", "ffmpeg_worker"),
+             "worker": build(RUNTIME, "streaming-host-core", "ffmpeg_worker"),
              "plan": build(ROOT / "sdk/host", "streaming-host-sdk", "frame_plan"),
-             "test": build(ROOT, "vibeshine-core")}
+             "test": build(RUNTIME, "streaming-host-core")}
     manifests = {k: hashlib.sha256(Path(v).read_bytes()).hexdigest() for k, v in tools.items()}
     (out / "sha256.json").write_text(json.dumps(manifests, indent=2) + "\n")
     paths = ["builtin", "effect", "worker", "both"]

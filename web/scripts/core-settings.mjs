@@ -15,13 +15,20 @@ for (const provider of ['playnite','steam','lutris']) {
   integrationDefaults[provider + '_recent_games'] = 10;
   integrationDefaults[provider + '_recent_max_age_days'] = 30;
 }
-const defaults = { ...integrationDefaults, ...settingsDefaults };
+// Keep host settings whose defaults or bounds aren't part of the console schema.
+const hostDefaults = {
+  amd_av1_tiles: 0,
+  force_video_header_replace: false,
+  macos_xbox_gamecontroller: false,
+};
+const hostFields = { amd_av1_tiles: { min: 0, max: 4 } };
+const defaults = { ...hostDefaults, ...integrationDefaults, ...settingsDefaults };
 const keys = [...new Set([...Object.keys(defaults), ...settingsFields.keys()])].sort();
 const catalog = Object.fromEntries(keys.map(key => {
-  const field = settingsFields.get(key) ?? {};
+  const field = settingsFields.get(key) ?? hostFields[key] ?? {};
   const value = defaults[key];
   const kind = field.kind ?? (Array.isArray(value) ? 'list' : typeof value);
   const initial = kind === 'boolean' && typeof value === 'string' ? value === 'enabled' : value;
   return [key, {kind, default:initial ?? '',  min:field.min, max:field.max}];
 }));
-writeFileSync(new URL('../../crates/vibeshine-core/src/settings-catalog.json', import.meta.url), JSON.stringify(catalog, null, 2) + '\n');
+writeFileSync(new URL('../../sdk/host-runtime/crates/core/src/settings-catalog.json', import.meta.url), JSON.stringify(catalog, null, 2) + '\n');

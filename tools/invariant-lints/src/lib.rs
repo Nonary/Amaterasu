@@ -20,7 +20,7 @@ use rustc_middle::ty;
 use rustc_session::{Session, declare_lint, declare_lint_pass};
 use rustc_span::{Span, sym};
 use std::collections::HashMap;
-use vibeshine_network_reporting::{Classification, ReasonCode};
+use streaming_host_network_reporting::{Classification, ReasonCode};
 
 dylint_linting::dylint_library!();
 declare_lint! {
@@ -73,7 +73,7 @@ impl<'tcx> LateLintPass<'tcx> for Invariants {
                 cx,
                 id,
                 &[
-                    "vibeshine_network_reporting",
+                    "streaming_host_network_reporting",
                     "registry",
                     "Classification",
                     "Critical",
@@ -84,7 +84,7 @@ impl<'tcx> LateLintPass<'tcx> for Invariants {
             if critical_reason
                 && expr.span.from_expansion()
                 && cx.tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).as_str()
-                    == "vibeshine_network_reporting"
+                    == "streaming_host_network_reporting"
             {
                 return;
             }
@@ -142,7 +142,7 @@ fn is_critical_reason(cx: &LateContext<'_>, id: rustc_hir::def_id::DefId) -> boo
     match_def_path(
         cx,
         cx.tcx.parent(id),
-        &["vibeshine_network_reporting", "registry", "ReasonCode"],
+        &["streaming_host_network_reporting", "registry", "ReasonCode"],
     ) && ReasonCode::ALL.iter().any(|reason| {
         reason.classification() == Classification::Critical
             && format!("{reason:?}") == cx.tcx.item_name(id).as_str()
@@ -198,7 +198,12 @@ impl<'tcx> Visitor<'tcx> for UnresolvedEvidence<'_, 'tcx> {
             self.untested |= match_def_path(
                 self.cx,
                 id,
-                &["vibeshine", "policy", "FallbackStatus", "Untested"],
+                &[
+                    "streaming_host_services",
+                    "policy",
+                    "FallbackStatus",
+                    "Untested",
+                ],
             );
         }
         intravisit::walk_expr(self, expr);
@@ -406,7 +411,7 @@ fn disabled_tuning(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
         if match_def_path(
             cx,
             cx.tcx.parent(variant),
-            &["vibeshine_sdk", "encoder", "TuningValue"],
+            &["streaming_host_sdk", "encoder", "TuningValue"],
         ) {
             return is_false(arg) || text_is_disabled(arg);
         }
@@ -455,17 +460,20 @@ fn is_warning(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     };
     let name_symbol = cx.tcx.item_name(id);
     let name = name_symbol.as_str();
-    (match_def_path(cx, def.did(), &["vibeshine_sdk", "logging", "Logger"])
+    (match_def_path(cx, def.did(), &["streaming_host_sdk", "logging", "Logger"])
         && matches!(
             name,
             "record" | "record_warning" | "log_warning" | "warn" | "error" | "fatal"
         ))
-        || (match_def_path(cx, def.did(), &["vibeshine_sdk", "outcome", "Decision"])
-            && name == "explained")
         || (match_def_path(
             cx,
             def.did(),
-            &["vibeshine_sdk", "encoder", "error", "EncoderError"],
+            &["streaming_host_sdk", "outcome", "Decision"],
+        ) && name == "explained")
+        || (match_def_path(
+            cx,
+            def.did(),
+            &["streaming_host_sdk", "encoder", "error", "EncoderError"],
         ) && matches!(name, "warn" | "warn_action"))
 }
 fn in_test(cx: &LateContext<'_>, id: HirId) -> bool {

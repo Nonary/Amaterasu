@@ -18,9 +18,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path sdk/host/Cargo.toml --all -- --check
       - run: cargo fmt --manifest-path sdk/host-plugins/Cargo.toml --all -- --check
+      - run: cargo fmt --manifest-path sdk/host-runtime/Cargo.toml --all -- --check
       - name: Verify VKMS installation and application placement
         run: |
           python3 -m unittest discover -s tests -p 'test_*.py' -v
+          python3 -m unittest discover -s packaging/linux/proton -v
           python3 sdk/modules/host/display-engine/tests/placement_bridge.py -v
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
       - run: pkg-config --exists egl gbm glesv2 libdrm
@@ -31,6 +33,7 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo fetch --manifest-path sdk/host/Cargo.toml --locked
       - run: cargo fetch --manifest-path sdk/host-plugins/Cargo.toml --locked
+      - run: cargo fetch --manifest-path sdk/host-runtime/Cargo.toml --locked
       - name: Clippy for the host and standalone SDK
         run: python3 scripts/check_lints.py --clippy-only
       - name: Install pinned lifecycle lint tooling
@@ -40,6 +43,7 @@ jobs:
       - name: Verify lifecycle lints and their regression fixtures
         run: python3 scripts/check_lints.py --dylint-only --self-test
       - run: cargo test --workspace --offline --locked
+      - run: cargo test --manifest-path sdk/host-runtime/Cargo.toml --workspace --offline --locked
       - name: Exercise the pinned SDK manager and isolated worker
         env:
           STREAMING_SDK_REQUIRE_BWRAP: "1"
@@ -57,7 +61,7 @@ jobs:
           cargo test --locked --offline -p streaming-sandbox --features security --test independent_host
           for package in streaming-host-sdk streaming-security streaming-sandbox; do
             cargo tree --locked --offline -p "$package" -e normal --prefix none --no-default-features > "$RUNNER_TEMP/sdk-deps"
-            if tail -n +2 "$RUNNER_TEMP/sdk-deps" | grep -E '^(streaming-(security|sandbox)|vibeshine-(module-state|core)) '; then
+            if tail -n +2 "$RUNNER_TEMP/sdk-deps" | grep -E '^streaming-(security|sandbox|host-(module-state|core|runtime)) '; then
               echo "Unexpected host dependency in $package"
               exit 1
             fi
@@ -69,13 +73,16 @@ jobs:
           for features in '' bundled desktop-text session-menu bundled,desktop-text bundled,session-menu desktop-text,session-menu bundled,desktop-text,session-menu; do
             cargo check --locked --offline -p vibeshine-host --no-default-features --features "$features"
           done
-          cargo tree --offline --locked -p vibeshine-core -e normal --prefix none > "$RUNNER_TEMP/core-deps"
+          cargo tree --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core -e normal --prefix none > "$RUNNER_TEMP/core-deps"
           if grep -E '^streaming-host-(apollo|desktop-clipboard|remote-sessions) ' "$RUNNER_TEMP/core-deps"; then
             echo 'Core must keep client and resource implementations in the distribution.'
             exit 1
           fi
           python3 scripts/check_client_sdk.py
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins --examples
+      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu
+      # Interface tests look for worker examples beside the application broker.
+      - run: cargo build --manifest-path sdk/host-runtime/Cargo.toml --locked --offline -p streaming-host-module-state --examples --target-dir target
       - name: Decode the built-in encoder check output
         run: |
           encode_check_dir=$(mktemp -d)
@@ -89,32 +96,32 @@ jobs:
           done
       - name: Route signed plugin calls from regular and elevated hosts
         run: |
-          python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
-          sudo python3 crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
+          python3 sdk/host-runtime/crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
+          sudo python3 sdk/host-runtime/crates/module-state/tests/plugin_interfaces.py target/debug/vibeshine-module-state sdk/host/target/debug/example-display-{provider,consumer}
       - name: Check local decisions and operation grants with the SDK state worker
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example state_worker
-          python3 crates/module-state/tests/permission_cli.py target/debug/vibeshine-module-state sdk/host/target/debug/examples/state_worker
+          python3 sdk/host-runtime/crates/module-state/tests/permission_cli.py target/debug/vibeshine-module-state sdk/host/target/debug/examples/state_worker
       - name: Check third-party Root admission and live revocation without host privileges
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example native_provider
-          host_test=$(cargo test --no-run --offline --locked -p vibeshine-core --lib --message-format=json |
-            jq -r 'select(.target.name == "vibeshine_core" and .executable != null) | .executable')
-          python3 crates/module-state/tests/native_provider.py target/debug/vibeshine-module-state \
+          host_test=$(cargo test --no-run --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --message-format=json |
+            jq -r 'select(.target.name == "streaming_host_core" and .executable != null) | .executable')
+          python3 sdk/host-runtime/crates/module-state/tests/native_provider.py target/debug/vibeshine-module-state \
             sdk/host/target/debug/examples/native_provider --namespace --host-test "$host_test"
       - name: Qualify signed User session plans on Linux
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing
           export VIBESHINE_TEST_FRAME_PLAN_WORKER="$PWD/sdk/host/target/debug/examples/frame_plan"
-          cargo test --offline --locked -p vibeshine-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
+          cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
           export VIBESHINE_TEST_PROCESSING_WORKER="$PWD/sdk/host/target/debug/examples/session_processing"
-          cargo test --offline --locked -p vibeshine-core --lib signed_endpoint_plans -- --ignored --test-threads=1
+          cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_endpoint_plans -- --ignored --test-threads=1
       - name: Exercise the signed C worker's software fallback and completion
         run: |
-          python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
-          python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only --reviewed
-          python3 crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only --reviewed --split-gpu
-      - run: sudo sh crates/module-state/tests/protected-linux.sh target/debug/vibeshine-module-state target/debug/vibeshine-core
+          python3 sdk/host-runtime/crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
+          python3 sdk/host-runtime/crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only --reviewed
+          python3 sdk/host-runtime/crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only --reviewed --split-gpu
+      - run: sudo sh sdk/host-runtime/crates/module-state/tests/protected-linux.sh target/debug/vibeshine-module-state target/debug/vibeshine-core
 
   linux-encoder-vulkan:
     runs-on: ubuntu-26.04
@@ -130,6 +137,8 @@ jobs:
 
   web-console:
     runs-on: ubuntu-24.04
+    env:
+      STREAMING_TEST_APP_ROOT: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,11 +173,11 @@ jobs:
       - name: Check client permissions, settings and invitation QR in Chromium
         run: |
           sudo apt-get update && sudo apt-get install -y zbar-tools
-          VIBESHINE_TEST_ZBAR="$(command -v zbarimg)" cargo test --locked -p vibeshine-core --lib -- tests::apollo::console_in_browser tests::client_protocol::primary::replacement_console_in_browser --ignored --test-threads=1
+          VIBESHINE_TEST_ZBAR="$(command -v zbarimg)" cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- tests::apollo::console_in_browser tests::client_protocol::primary::replacement_console_in_browser --ignored --test-threads=1
       - name: Verify signed worker permission decisions through the live console
-        run: cargo test --locked -p vibeshine-core --lib tests::package_updates::permissions::permissions_in_browser -- --ignored
+        run: cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib tests::package_updates::permissions::permissions_in_browser -- --ignored
       - name: Verify signed updates on desktop and mobile
-        run: cargo test --locked -p vibeshine-core --lib tests::package_updates::package_updates_in_browser -- --ignored
+        run: cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib tests::package_updates::package_updates_in_browser -- --ignored
       - name: Exercise first use, live config and restart on the real host
         working-directory: web
         run: |
@@ -205,12 +214,12 @@ jobs:
           cargo test --locked --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --lib -- interfaces:: module::backend::media:: permissions:: --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Compile both account-specific tests without launching a full-trust image.
-          cargo test --locked -p vibeshine-module-state --test mixed_authorities --no-run
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test mixed_authorities --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --locked -p vibeshine-module-state --example qualification_worker
+          cargo build --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --example qualification_worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:VIBESHINE_TEST_QUALIFICATION_WORKER = (Resolve-Path 'target/debug/examples/qualification_worker.exe').Path
-          cargo test --locked -p vibeshine-module-state --test worker_isolation --test admin_display --test permissions
+          $env:VIBESHINE_TEST_QUALIFICATION_WORKER = (Resolve-Path 'sdk/host-runtime/target/debug/examples/qualification_worker.exe').Path
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test worker_isolation --test admin_display --test permissions
       - name: Provision the Windows FFmpeg encoder and decoder libraries
         shell: pwsh
         run: |
@@ -233,24 +242,24 @@ jobs:
           "$installed/bin" >> $env:GITHUB_PATH
           "$installed/tools/ffmpeg" >> $env:GITHUB_PATH
       - run: cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode -p streaming-host-encode-pyrowave -p streaming-host-encode-truehdr
-      - run: cargo check --locked -p vibeshine-core --all-targets
+      - run: cargo check --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --all-targets
       - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
         run: |
           cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example native_provider --example qualification_prepare
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_SESSION_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_hooks.exe').Path
-          cargo test --locked -p vibeshine-core --test session_worker
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --test session_worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_FRAME_PLAN_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/frame_plan.exe').Path
-          cargo test --locked -p vibeshine-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_PROCESSING_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_processing.exe').Path
-          cargo test --locked -p vibeshine-core --lib signed_endpoint_plans -- --ignored --test-threads=1
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_endpoint_plans -- --ignored --test-threads=1
       - name: Verify Windows provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
-          cargo test --locked -p vibeshine-core --lib
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib
       - name: Decode the Windows host encoder check output
         shell: pwsh
         run: |
@@ -279,7 +288,8 @@ jobs:
           persist-credentials: false
           submodules: recursive
       - run: brew install ffmpeg pkgconf opus
-      - run: cargo check --locked -p vibeshine-core -p vibeshine-host --all-targets
+      - run: cargo check --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --all-targets
+      - run: cargo check --locked -p vibeshine-host --all-targets
       - run: cargo check --locked -p vibeshine-host --no-default-features
       - name: Verify SDK desktop sessions and native adapters without prompting for access
         run: |
@@ -289,11 +299,11 @@ jobs:
       - name: Verify desktop capture without screen recording access
         run: |
           cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-display-engine --features capture --lib
-          cargo test --locked -p vibeshine-core --lib macos_capture_plugins_encode_independent_replacement -- --ignored
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_capture_plugins_encode_independent_replacement -- --ignored
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
-          cargo test --locked -p vibeshine-core --lib
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib
 
   freebsd-encoder:
     runs-on: ubuntu-latest
@@ -312,4 +322,4 @@ jobs:
             pkg-config --atleast-version=60 libavutil
             cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-encode
             cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
-            cargo test --locked -p vibeshine-core --lib
+            cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib

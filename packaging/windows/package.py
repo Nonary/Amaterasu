@@ -6,6 +6,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+HOST_CRATES = ROOT / "sdk/host-runtime/crates"
+SEAT_HELPERS = HOST_CRATES / "multiuser/windows"
 NAME = "Amaterasu-Windows-x64"
 
 
@@ -21,16 +23,18 @@ def main():
     files = {
         "vibeshine-core.exe": args.host,
         "amaterasu-seat.exe": args.host.with_name("amaterasu-seat.exe"),
-        "Amaterasu-Worker.ps1": ROOT / "crates/vibeshine-core/src/moonlight/library/windows/process/worker.ps1",
+        "Amaterasu-Worker.ps1": HOST_CRATES / "core/src/moonlight/library/windows/process/worker.ps1",
         "addons/AmaterasuSeat.addon64": args.host.parent / "examples/seat_pacing.dll",
-        "amaterasu-display.exe": args.host.with_name("amaterasu-display.exe"),
-        "amaterasu-remote-hdr.exe": args.host.with_name("amaterasu-remote-hdr.exe"),
+        "streaming-host-display.exe": args.host.with_name("streaming-host-display.exe"),
+        "streaming-host-remote-hdr.exe": args.host.with_name("streaming-host-remote-hdr.exe"),
         "docs/multiuser.md": ROOT / "crates/multiuser/README.md",
-        "docs/NOTICES.txt": ROOT / "crates/multiuser/NOTICES.txt",
+        "docs/NOTICES.txt": HOST_CRATES / "multiuser/NOTICES.txt",
         "Install-DisplayService.ps1": HERE / "Install-DisplayService.ps1",
     }
-    for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Set-MultiseatAccount.ps1", "Start-ProfileGame.ps1", "ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
+    for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Set-MultiseatAccount.ps1", "Start-ProfileGame.ps1"):
         files[name] = HERE / name
+    for name in ("ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
+        files[name] = SEAT_HELPERS / name
     for name in (
         "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "swscale-10.dll",
         "libopus-0.dll", "licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
@@ -40,12 +44,12 @@ def main():
     for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md"):
         files[f"docs/{name}"] = ROOT / "docs" / name
     if args.session_xinput:
-        files["SessionXInput/README.md"] = ROOT / "crates/multiuser/session-xinput/README.md"
+        files["SessionXInput/README.md"] = HOST_CRATES / "multiuser/session-xinput/README.md"
         for name in ("xinput1_1.dll", "xinput1_2.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll", "LICENSE"):
             files[f"SessionXInput/{name}"] = args.session_xinput / name
     if args.remote_display:
         files["ManagedDisplay/SunshineSeatDisplay.dll"] = args.remote_display
-        for path in sorted((HERE / "ManagedDisplay").iterdir()):
+        for path in sorted((SEAT_HELPERS / "ManagedDisplay").iterdir()):
             if path.suffix in {".cpp", ".def", ".cmd", ".md", ".ps1"} or path.name == "LICENSE":
                 files[f"ManagedDisplay/{path.name}"] = path
     files["web/index.html"] = web / "index.html"

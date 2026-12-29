@@ -8,7 +8,8 @@ python3 scripts/check_lints.py
 
 The script uses `codex-project-build` when available, including its verified
 ArchivedGames build directory. Elsewhere it uses Cargo's normal target directory.
-`CARGO_TARGET_DIR` can select a separate directory. The script checks the host, SDK interfaces and SDK plugin manager in their
+`CARGO_TARGET_DIR` can select a separate directory. The script checks Amaterasu,
+the SDK host runtime, the SDK interfaces and the SDK plugin manager in their
 own workspaces with all features and targets.
 CI also runs `python3 scripts/check_lints.py --dylint-only --self-test` to prove
 that prohibited examples fail for the expected lint and compliant examples pass.

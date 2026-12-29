@@ -4,18 +4,18 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use streaming_host_network_reporting::{Condition, ReasonCode};
+use streaming_host_sdk::network::{Network, NetworkError, NetworkResult, Purpose};
+use streaming_host_sdk::rtsp::{RtspRequest, RtspResponse, RtspServer};
 use vibeshine::{
     AuditEvent, Decision, Evidence, FallbackAssessment, FallbackCandidate, FallbackStatus,
     HostEvidence, MemoryAuditRecorder, NetworkHost, Origin, PluginNetworkFinding,
     PluginNetworkGrants, PluginNetworkOperation, RtspExchangeCodec, RtspExchangeReply,
     StderrEmergencyLog, TargetKind,
 };
-use vibeshine_network_reporting::{Condition, ReasonCode};
-use vibeshine_sdk::network::{Network, NetworkError, NetworkResult, Purpose};
-use vibeshine_sdk::rtsp::{RtspRequest, RtspResponse, RtspServer};
 
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
-#[path = "support/rtsp.rs"]
+#[path = "../sdk/host-runtime/tests/support/rtsp.rs"]
 mod rtsp;
 use rtsp::{CLIENT_TIMEOUT, serve_pending, wait_for_peer};
 
@@ -395,8 +395,8 @@ fn play_peer(server: &dyn RtspServer) -> TcpStream {
 
 #[test]
 fn play_cleanup_cannot_hide_the_denial_or_block_the_next_client() {
+    use streaming_host_sdk::logging::{Diagnostic, Logger};
     use vibeshine::RtspRefusal;
-    use vibeshine_sdk::logging::{Diagnostic, Logger};
     let (host, audit) = harness();
     let (send, warnings) = std::sync::mpsc::channel();
     let logger = Logger::with_diagnostics(move |event| {
@@ -716,7 +716,7 @@ fn an_os_bind_failure_is_audited_against_its_authorized_attempt() {
 
 #[test]
 fn tcp_service_requires_a_separate_bind_and_peer_grant() {
-    use vibeshine_sdk::network::TcpServiceNetwork;
+    use streaming_host_sdk::network::TcpServiceNetwork;
     let (host, audit) = harness();
     let bind = SocketAddr::from((LOOPBACK, 0));
     let purpose = Purpose::new("Test Moonlight pairing").unwrap();
@@ -753,7 +753,7 @@ fn tcp_service_requires_a_separate_bind_and_peer_grant() {
 
 #[test]
 fn lan_grants_do_not_inherit_loopback_or_grant_other_ports() {
-    use vibeshine_sdk::network::TcpServiceNetwork;
+    use streaming_host_sdk::network::TcpServiceNetwork;
     let (host, audit) = harness();
     let bind = SocketAddr::from((LOOPBACK, 0));
     let mut grants = PluginNetworkGrants::default();
@@ -781,7 +781,7 @@ fn lan_grants_do_not_inherit_loopback_or_grant_other_ports() {
 
 #[test]
 fn polling_tcp_idle_is_silent_and_peer_denial_keeps_its_audit_receipt() {
-    use vibeshine_sdk::network::TcpServiceNetwork;
+    use streaming_host_sdk::network::TcpServiceNetwork;
     let (host, audit) = harness();
     let bind = SocketAddr::from((LOOPBACK, 0));
     let mut grants = PluginNetworkGrants::default();

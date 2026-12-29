@@ -19,13 +19,13 @@ existing `PluginManager` instead. Register once per manager.
 | macOS | Pinned `CaptureRequest` with display, size, frame rate and `input()` | Moonlight startup and reopen, or `DesktopCapture` with an app provider or ScreenCaptureKit |
 
 For Windows and macOS, start with the existing manager and video layer.
-The example uses Amaterasu’s Rust dependencies. The module state crate
-re-exports the SDK operation types.
+The example uses the SDK’s `streaming-host-core` and `streaming-host-module-state`
+crates. The latter re-exports the SDK operation types.
 
 ```rust,ignore
-use vibeshine_core::capture::DesktopCapture;
-use vibeshine_module_state::operation::{self, Next};
-use vibeshine_sdk::{encoder::EncoderFrame, outcome::Decision};
+use streaming_host_core::capture::DesktopCapture;
+use streaming_host_module_state::operation::{self, Next};
+use streaming_host_sdk::{encoder::EncoderFrame, outcome::Decision};
 
 let capture = DesktopCapture::register(&manager, |plugins| {
     plugins.decorate_for("app.count", "Count frames", [], |_, _, _| {
@@ -48,7 +48,7 @@ let worker = capture.start_with_provider(request, &video, configure_hooks, open_
 `CaptureProvider<Frame = EncoderFrame>`. Each takes the pinned request and
 the worker’s provider context. `configure_hooks` receives the context, request
 and capture hooks. Pass `|_, _, _| {}` to leave the outer hooks empty. See the
-[working test](../crates/vibeshine-core/src/capture/desktop/tests.rs) for
+[working test](../sdk/host-runtime/crates/core/src/capture/desktop/tests.rs) for
 complete code including the video layer and selection. With pairing, use
 `pairing.desktop_capture()` for the same handle. Use `start` for the platform
 provider with your video layer, or `start_encoder` with Amaterasu’s encoder.
@@ -83,7 +83,7 @@ For linked plugins, grant only trusted code access to the captured frames.
 Run from the Amaterasu root. The default tests require no desktop access.
 
 ```sh
-cargo test --locked -p vibeshine-core --lib capture_plugins
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib capture_plugins
 ```
 
 On an unlocked Windows workstation with H.264 encoding, run the interactive
@@ -96,9 +96,9 @@ loopback, with the replacement selected first and the original restored on relau
 
 ```sh
 # Windows x64
-cargo test --locked -p vibeshine-core --lib windows_capture_plugins_ -- --ignored --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib windows_capture_plugins_ -- --ignored --test-threads=1
 # macOS
-cargo test --locked -p vibeshine-core --lib macos_streaming:: -- --ignored --test-threads=1
-cargo test --locked -p vibeshine-core --lib macos_capture_plugins_encode_ -- --ignored --test-threads=1
-cargo test --locked -p vibeshine-core --lib macos_capture_plugins_live_desktop -- --ignored --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_streaming:: -- --ignored --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_capture_plugins_encode_ -- --ignored --test-threads=1
+cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_capture_plugins_live_desktop -- --ignored --test-threads=1
 ```

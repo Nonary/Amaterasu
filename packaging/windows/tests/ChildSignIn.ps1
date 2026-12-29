@@ -10,7 +10,8 @@ $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Start
 if ($errors -or 'AutomaticSignInOnly' -notin $tree.ParamBlock.Parameters.Name.VariablePath.UserPath) {
     throw 'Missing automatic-only parameter or launcher syntax error.'
 }
-Add-Type -Path (Join-Path $root 'ChildDesktop.cs') -ReferencedAssemblies System.Windows.Forms,System.Drawing
+$controller = Join-Path $root '..\..\sdk\host-runtime\crates\multiuser\windows\ChildDesktop.cs'
+Add-Type -Path $controller -ReferencedAssemblies System.Windows.Forms,System.Drawing
 $helper=[Amaterasu.ChildDesktop].Assembly.GetType('Amaterasu.ChildSignIn',$true)
 $control=[Activator]::CreateInstance([type]::GetTypeFromCLSID([guid]'8B918B82-7985-4C24-89DF-C33AD2BBFBCD'))
 try {

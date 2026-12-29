@@ -14,7 +14,7 @@ Use a non-root account with the normal worker sandbox prerequisites, Cargo
 and OpenSSL 3. Build the original host's `test_component_portable_session`
 with `BUILD_TESTS=ON` and `VIBESHINE_PORTABLE_SDK` pointing at this checkout's
 `sdk/host/portable`. Build the Vibeshine 2 test binary with
-`cargo test --locked -p vibeshine-core --lib --no-run`. Set `LEGACY_TEST`
+`cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --no-run`. Set `LEGACY_TEST`
 and `V2_TEST` to those executables, then run from this checkout.
 
 ```sh

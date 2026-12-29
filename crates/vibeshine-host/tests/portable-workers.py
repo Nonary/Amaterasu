@@ -153,7 +153,7 @@ def exercise(directory, legacy, v2):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy", type=Path, required=True, help="test_component_portable_session")
-    parser.add_argument("--v2", type=Path, required=True, help="vibeshine_core library test executable")
+    parser.add_argument("--v2", type=Path, required=True, help="streaming_host_core library test executable")
     args = parser.parse_args()
     if sys.platform != "linux" or os.geteuid() == 0:
         parser.error("run as a non-root Linux user")

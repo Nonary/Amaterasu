@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use vibeshine_sdk::encoder::{EncoderConfig, TuningValue};
+use streaming_host_sdk::encoder::{EncoderConfig, TuningValue};
 struct Feature;
 impl Feature {
     fn disable(&mut self) {}

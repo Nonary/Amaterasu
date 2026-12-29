@@ -62,8 +62,15 @@ python3 -B sdk/modules/distribution.py build host . out/host --target-dir target
 out/host/vibeshine-core modules list
 ```
 
-On Windows x64, build the capture provider with
-`cargo build --release --locked -p vibeshine-windows-capture --example windows_capture`.
+On Windows x64, build the capture provider and the seat pacing add-on into
+the Amaterasu release tree. The [Windows packager](../packaging/windows/package.py)
+looks for `examples/seat_pacing.dll` beside the host executable.
+
+```powershell
+cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-windows-capture --example windows_capture
+cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-multiuser --example seat_pacing
+```
+
 The signed capture, VHF, pointer, keyboard and mouse providers use separate
 release IDs. The [managed seat package](../sdk/modules/seat-helpers/README.md)
 has its own machine-wide approval and installation requirements.
@@ -148,7 +155,7 @@ On Linux, add `updates` to the existing [worker package](module-state.md#sign-an
 }
 ```
 
-The console discovers providers and layers in `VIBESHINE_CLIENT_PROTOCOL`, `VIBESHINE_CLIENT_EXTENSIONS`, and `VIBESHINE_SESSION_HOOKS`, plus observers in `VIBESHINE_CAPTURE_HOOKS`. Restart the host after editing those files. Identical registrations share one update. Conflicting deployments of the same ID need distinct IDs to be managed independently. A package without an update source remains available to the original loader. A worker without a settings form can still receive updates.
+The console discovers providers and layers in `STREAMING_CLIENT_PROTOCOL`, `STREAMING_CLIENT_EXTENSIONS`, and `VIBESHINE_SESSION_HOOKS`, plus observers in `VIBESHINE_CAPTURE_HOOKS`. Restart the host after editing those files. Identical registrations share one update. Conflicting deployments of the same ID need distinct IDs to be managed independently. A package without an update source remains available to the original loader. A worker without a settings form can still receive updates.
 
 The worker's existing pinned key verifies both the release and the worker signature. Loading retains sandboxing, interface checks, configured driver requirements, grants and private state.
 

@@ -45,4 +45,4 @@ if [[ ! -f $work/driver/vibeshine_drm_version.h ]]; then
 fi
 make -C "$kernel" -j3 M="$work/driver" vibeshine_drm.o
 test -s "$work/driver/vibeshine_drm.o"
-grep -oE 'DVIBESHINE_DRM_HAS_[A-Z_]+=[01]' "$work/driver/.vkms_plane.o.cmd" | sort -u
+grep -oE 'DSTREAMING_DRM_HAS_[A-Z_]+=[01]' "$work/driver/.vkms_plane.o.cmd" | sort -u

@@ -4,23 +4,23 @@
 #![cfg(target_os = "linux")]
 
 use std::{num::NonZeroUsize, os::unix::fs::MetadataExt, path::Path, sync::Arc};
-use vibeshine::{MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
-use vibeshine_core::{PluginSettings, SessionPlugins};
-use vibeshine_module_state::{
+use streaming_host_core::{PluginSettings, SessionPlugins};
+use streaming_host_module_state::{
     Database, interfaces::SessionMonitor, permissions::Status as Approval, session_config,
 };
-use vibeshine_portable_session::{
-    bindings::{Error, Status},
-    export::Hooks,
-    export_plugin,
-};
-use vibeshine_sdk::{
+use streaming_host_sdk::{
     lifecycle::{CleanupResult, ProviderContext},
     logging::Logger,
     outcome::Decision,
     privileges::Level,
     session::{Phase, SessionEvent, SessionHooks, StreamInfo, StreamPlan},
     stream::ProviderResult,
+};
+use streaming_host_services::{MemoryAuditRecorder, NetworkHost, StderrEmergencyLog};
+use streaming_portable_session::{
+    bindings::{Error, Status},
+    export::Hooks,
+    export_plugin,
 };
 
 struct Controller {

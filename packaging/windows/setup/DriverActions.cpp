@@ -205,7 +205,7 @@ namespace drivers {
         bool copied=false, started=false;
         try {
             safePath(folder,true);
-            if (!CopyFileW((root+L"\\amaterasu-display.exe").c_str(),target.c_str(),TRUE))
+            if (!CopyFileW((root+L"\\streaming-host-display.exe").c_str(),target.c_str(),TRUE))
                 fail(L"Cannot copy the display service");
             copied=true;
             auto verified=checkedFile(target,ServiceDigest);

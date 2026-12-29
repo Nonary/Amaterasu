@@ -12,9 +12,9 @@ exec bwrap --unshare-all --die-with-parent --uid 0 --gid 0 \
     --dir /run --dir /trusted --perms 01777 --dir /tmp \
     --ro-bind "$1" /broker --ro-bind "$2" /core \
     --ro-bind "$3" /trusted/controller.so --ro-bind "$4" /trusted/observer.so \
-    --clearenv --setenv PATH /usr/bin --setenv VIBESHINE_WEB_DIR /web \
-    --setenv VIBESHINE_TEST_PORTABLE_PLUGIN /trusted/controller.so \
-    --setenv VIBESHINE_TEST_PORTABLE_MEDIA /trusted/observer.so \
+    --clearenv --setenv PATH /usr/bin --setenv STREAMING_WEB_DIR /web \
+    --setenv STREAMING_TEST_PORTABLE_PLUGIN /trusted/controller.so \
+    --setenv STREAMING_TEST_PORTABLE_MEDIA /trusted/observer.so \
     /usr/bin/python3 -I -B - <<'PY'
 import hashlib
 import json

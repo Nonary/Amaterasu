@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         umask(0077);
         NSString *web = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"web"];
-        if (!web || setenv("VIBESHINE_WEB_DIR", web.fileSystemRepresentation, 1) != 0) return 1;
+        if (!web || setenv("STREAMING_WEB_DIR", web.fileSystemRepresentation, 1) != 0) return 1;
         if (argc > 1) {
             NSString *path = corePath();
             if (!path) return 1;

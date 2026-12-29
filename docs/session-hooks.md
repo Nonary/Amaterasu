@@ -24,7 +24,7 @@ A [third-party Root provider or layer](module-state.md#approve-a-third-party-roo
 ## Load a trusted portable session library
 
 On Linux and Windows x64, the `serve` command can load a library exporting
-[`vibeshine_plugin_v1`](../sdk/host/portable/include/vibeshine.h).
+[`streaming_plugin_v1`](../sdk/host/portable/include/streaming_portable.h).
 Choose any [SDK language binding](../sdk/host/portable/README.md#choose-a-binding).
 The C++ build of Vibeshine with portable plugin support can load the same
 binary on a matching OS, architecture and ABI. Both hosts need the plugin's
@@ -57,7 +57,7 @@ ACLs. Remove the argument and restart the host to retire the library.
 Stop the host before replacing the library or its dependencies.
 
 When packaging C++ Vibeshine with the [installed SDK](../sdk/host/portable/build.md),
-set `-DVIBESHINE_SESSION_PLUGIN=/usr/local/lib/vibeshine2/controller.so`.
+set `-DSTREAMING_SESSION_PLUGIN=/usr/local/lib/vibeshine2/controller.so`.
 On Linux the C++ host requires root ownership of the library and every
 parent directory. Both hosts support stick deadzones, Y-axis inversion,
 rumble scaling and negotiated PCM haptics scaling. The C++ host keeps its
@@ -82,9 +82,9 @@ cc -std=c11 -fPIC -shared -I sdk/host/portable/include \
   sdk/host/portable/tests/session_plugin.c -o "$fixture/controller.so"
 cc -std=c11 -fPIC -shared -I sdk/host/portable/include \
   sdk/host/portable/tests/media_plugin.c -o "$fixture/observer.so"
-VIBESHINE_TEST_PORTABLE_PLUGIN="$fixture/controller.so" \
-VIBESHINE_TEST_PORTABLE_MEDIA="$fixture/observer.so" \
-  cargo test --locked -p vibeshine-core --lib portable_plugin_ -- --ignored portable_media_
+STREAMING_TEST_PORTABLE_PLUGIN="$fixture/controller.so" \
+STREAMING_TEST_PORTABLE_MEDIA="$fixture/observer.so" \
+  cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib portable_plugin_ -- --ignored portable_media_
 ```
 
 The tests read back the plugin's session phases and measure stick values and
@@ -126,10 +126,10 @@ library. No sources are selected by default.
 | Source | Read-only callback data in Vibeshine 2 | C++ host CMake grant |
 | --- | --- | --- |
 | `raw-video` | Encoder input before encoding. The view may contain CPU pixels or a borrowed native surface. | Unavailable |
-| `coded-video` | Encoded access units before network packetization and encryption. | `-DVIBESHINE_MEDIA_VIDEO=ON` |
-| `opus` | Encoded Opus packets when the stream includes desktop audio. | `-DVIBESHINE_MEDIA_OPUS=ON` |
+| `coded-video` | Encoded access units before network packetization and encryption. | `-DSTREAMING_MEDIA_VIDEO=ON` |
+| `opus` | Encoded Opus packets when the stream includes desktop audio. | `-DSTREAMING_MEDIA_OPUS=ON` |
 
-The C++ host also requires `-DVIBESHINE_MEDIA_PLUGIN=ABSOLUTE_PATH`.
+The C++ host also requires `-DSTREAMING_MEDIA_PLUGIN=ABSOLUTE_PATH`.
 It queues observations of sent packets and can drop observations under load.
 
 In Vibeshine 2 each source gets an independent instance. Its owner thread
@@ -211,15 +211,15 @@ The example mixes each SDR picture halfway toward red. The CPU hook transforms o
 
 ## Delegate an exclusive launch to a worker
 
-Declare a [`ClientFeature` with an `ExclusiveLaunch`](../sdk/host/src/session.rs) and supply a `session::WorkerFactory` with the SDK’s `json` feature. The [trusted distribution](../crates/vibeshine-host/session-providers.rs) installs the feature with `with_client_feature`, then calls `with_session_worker` with its verified module ID, the registered namespace, the worker capability and the factory. A second host with its own pairing can skip delegation entirely. See the [paired client tests](../crates/vibeshine-core/src/tests/tsuki.rs) for both cases.
+Declare a [`ClientFeature` with an `ExclusiveLaunch`](../sdk/host/src/session.rs) and supply a `session::WorkerFactory` with the SDK’s `json` feature. The [SDK host runtime](../sdk/host-runtime/session-providers.rs) installs the feature with `with_client_feature`, then calls `with_session_worker` with its verified module ID, the registered namespace, the worker capability and the factory. A second host with its own pairing can skip delegation entirely. See the [paired client tests](../sdk/host-runtime/crates/core/src/tests/tsuki.rs) for both cases.
 
-The host calls the factory after authorizing and reserving the target. It passes the opaque device ID, negotiated dimensions and validated device preferences. Return one `WorkerChannel` that exchanges opaque messages with that instance. Respect the supplied timeout and fill the host’s empty reply buffer. The host handles decoding, erasure, authorization, resume and cleanup. The [Multiuser plugin](../crates/multiuser/src/linked.rs) verifies its private pipe and supplies its controller. The worker has no access to the parent’s protected store.
+The host calls the factory after authorizing and reserving the target. It passes the opaque device ID, negotiated dimensions and validated device preferences. Return one `WorkerChannel` that exchanges opaque messages with that instance. Respect the supplied timeout and fill the host’s empty reply buffer. The host handles decoding, erasure, authorization, resume and cleanup. The [Multiuser plugin](../sdk/host-runtime/crates/multiuser/src/linked.rs) verifies its private pipe and supplies its controller. The worker has no access to the parent’s protected store.
 
 ## Register a Windows desktop backend
 
 Launch policy, per-client bindings and job limits use the existing [Windows application interfaces](../sdk/host/src/application.rs). Use `StreamHooks` for preparation and input, `client::Protocol` for device fields and `with_device_status` for discovery. These are independent of worker delegation. Select the trusted implementation in the distribution manifest and bind its callbacks in the distribution when rebuilding the host.
 
-The distribution groups these callbacks with [host-owned provider slots](../crates/vibeshine-core/src/windows_providers.rs) and calls `Pairing::register_windows_providers`. Each launch policy, client factory, controller backend and job limiter has one owner per pairing configuration. `Provider::Managed` claims all four together. The factory binds the worker, pad and limiter to the verified client on each connection. The host retains an unbound controller guard until that succeeds.
+The distribution groups these callbacks with [host-owned provider slots](../sdk/host-runtime/crates/core/src/windows_providers.rs) and calls `Pairing::register_windows_providers`. Each launch policy, client factory, controller backend and job limiter has one owner per pairing configuration. `Provider::Managed` claims all four together. The factory binds the worker, pad and limiter to the verified client on each connection. The host retains an unbound controller guard until that succeeds.
 
 A trusted launch owner can supply SDK `DesktopLaunchOptions` through `register_windows_providers_with_options`. By default the host verifies the interactive profile and tries to center each owned window once during the first eight seconds. A provider can request bounded retries and fitting a fullscreen window to the verified monitor. A provider already running as the intended standard user can select `DesktopProfile::CurrentProcess` and name additional environment defaults. The host checks integrity and elevation before launching commands and rejects this selection alongside a per-client factory.
 
@@ -242,7 +242,7 @@ Build `session_hooks` with the SDK's `worker` feature for the target OS. The con
 }
 ```
 
-Run `vibeshine-module-state review-interfaces DATABASE session.json` under the deployment account. Approve the exact worker in **Plugins → Permissions** and start the host with `VIBESHINE_SESSION_HOOKS` pointing to that same file. Windows requires this reviewed route. Omit `worker_account` and use a standalone Windows executable. To run the signed integration test, set `VIBESHINE_TEST_SESSION_WORKER` to the built SDK example's absolute path and run `cargo test --locked -p vibeshine-core --test session_worker`.
+Run `vibeshine-module-state review-interfaces DATABASE session.json` under the deployment account. Approve the exact worker in **Plugins → Permissions** and start the host with `VIBESHINE_SESSION_HOOKS` pointing to that same file. Windows requires this reviewed route. Omit `worker_account` and use a standalone Windows executable. To run the signed integration test, set `VIBESHINE_TEST_SESSION_WORKER` to the built SDK example's absolute path and run `cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --test session_worker`.
 
 ## Try the signed example on Linux
 
@@ -263,7 +263,7 @@ openssl pkeyutl -sign -rawin -inkey "$demo/development.key" -in "$demo/message" 
 "$broker" run-interfaces "$demo/check.sqlite" "$demo/operator/session.json"
 ```
 
-The last command verifies the package and starts the configured providers. This example has no one-shot consumer. The command exits after startup and does not simulate a stream. To exercise the callbacks without a live desktop, run `cargo test --locked -p vibeshine-core --test session_worker`. The test signs the compiled example in a temporary directory, checks caller rejection and the proposed plan, reads the SQLite counter independently and verifies a new settings revision on the same process.
+The last command verifies the package and starts the configured providers. This example has no one-shot consumer. The command exits after startup and does not simulate a stream. To exercise the callbacks without a live desktop, run `cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --test session_worker`. The test signs the compiled example in a temporary directory, checks caller rejection and the proposed plan, reads the SQLite counter independently and verifies a new settings revision on the same process.
 
 For a [configured pairing service](web-console.md), pass the absolute path in `VIBESHINE_SESSION_HOOKS` to `vibeshine-core serve`, keeping the service's normal database and peer arguments. For example, set `VIBESHINE_SESSION_HOOKS="$demo/operator/session.json"` in the environment of a test host running as the same non-root account. A Linux root service must select an explicit non-root `worker_account` in the JSON. Use trusted, regular configuration and package files. Package paths are relative to the JSON file. Remove the variable to disable the group on the next start.
 
@@ -293,15 +293,15 @@ A listener owns a 32-entry queue. Its callbacks execute serially outside session
 
 Build the `Pairing` value before sharing it with the service. Chain `with_session_hooks(listener)` and `with_stream_hooks(factory)` to install [native plugins](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md#customize-a-moonlight-session). On Linux or Windows, use `with_session_workers(path, host)` to load the same operator configuration or `with_session_interfaces(graph)` for a programmatically composed `SessionInterfaces`. Let the latter attach its monitor and activate the completed graph. A graph that already published its dependencies cannot accept another registration.
 
-Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `vibeshine_sdk_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
+Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `streaming_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
 
-Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `vibeshine_sdk_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
+Native registrations use the SDK callback mediator. A linked discovery probe can use `with_mediated_client_feature` with `Callback::Capability`. Revoking the probe removes its suggestion and keeps its exclusive selector reserved. The standard helpers select the session or stream entry points. To narrow them, create `streaming_security::callbacks::Callbacks` for this registration and pass a clone to `with_mediated_session_hooks` or `with_mediated_stream_hooks`. For example, select only `Callback::Audio` for an audio filter. Calling `revoke()` on the retained handle skips later callbacks, including installed media handlers. Queued session work checks again on the listener thread and before merging a plan. Cleanup runs even after withdrawal. Media handlers use an atomic lease check. Running native code still shares the host's privileges.
 
 Use `with_session_hook_factory(&logger, factory)` when a listener must open
 on its callback thread. The factory receives a scoped `ProviderContext`.
-The [distribution loader](../crates/vibeshine-host/src/portable.rs) uses this
+The [runtime loader](../sdk/host-runtime/src/portable.rs) uses this
 entry point for trusted portable libraries.
 
 A native factory receives the negotiated `StreamInfo` and scoped `ProviderContext`. It installs synchronous hooks on the provider thread. The application factory runs after the host reserves the target and retains the original scope across pauses. Device factories run again when their providers reopen. An initialization panic discards that factory's incomplete group. Register cleanup immediately when acquiring a resource. For capture and encode, honor frame ownership, acquire fences and the negotiated output format. For input and feedback, preserve controller identity. For audio, keep the Opus duration and capture clock. Never wait for network or disk on a media callback. Use [scoped helpers](../sdk/host/README.md#provider-helpers-and-cleanup) for bounded background work.
 
-See the [session tests](../crates/vibeshine-core/src/moonlight/extensions/tests.rs) for a complete registration, pause and resume sequence, stalled callbacks, partial installation, controller effects and application rollback. The [encrypted PLAY test](../crates/vibeshine-core/src/tests.rs) verifies that an unconfirmed plan cannot replace the host's capture assessment or the response sent to the peer.
+See the [session tests](../sdk/host-runtime/crates/core/src/moonlight/extensions/tests.rs) for a complete registration, pause and resume sequence, stalled callbacks, partial installation, controller effects and application rollback. The [encrypted PLAY test](../sdk/host-runtime/crates/core/src/tests.rs) verifies that an unconfirmed plan cannot replace the host's capture assessment or the response sent to the peer.

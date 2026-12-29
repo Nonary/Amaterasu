@@ -51,7 +51,7 @@ Enable pairing and LAN WebUI access. The phone uses TCP base + 2 (normally 47991
 2. Check the host address. For a self-signed certificate, compare the SHA-256 fingerprint with **Devices → Pair a device → Verify phone pairing** in the local console before entering credentials. If you cannot verify the certificate, use the local PIN form.
 3. Sign in if prompted. A valid session goes straight to review. Check the PC and Tsuki address, enter a client name and choose **Approve pairing**, or choose **Deny**. Wait for Tsuki to confirm completion.
 
-For a packaged binary, set `VIBESHINE_WEB_DIR` to the deployed contents of `web/dist`. Source builds look for the bundle in the checkout. The original positional pairing command remains available for terminal PIN approval.
+For a packaged binary, set `STREAMING_WEB_DIR` to the deployed contents of `web/dist`. Source builds look for the bundle in the checkout. The original positional pairing command remains available for terminal PIN approval.
 
 ## Persistent Linux service
 
@@ -65,15 +65,15 @@ Build the web bundle as above and use optimized binaries for a streaming host. S
 
 ```sh
 cargo build --release --locked -p vibeshine-host -p vibeshine-module-state --bins
-cargo build --release --locked --manifest-path sdk/modules/Cargo.toml --target-dir target -p vibeshine-priority --bin vibeshine-launch
+cargo build --release --locked --manifest-path sdk/modules/Cargo.toml --target-dir target -p streaming-host-priority --bin streaming-host-launch
 ./packaging/linux/build-pyrowave "$LEGACY_VIBESHINE_CHECKOUT" "$BIN_DIR/pyrowave"
 sudo install -D -m755 "$BIN_DIR/pyrowave/libpyrowave-shared.so.1.0.0" /usr/local/libexec/vibeshine2/pyrowave/libpyrowave-shared.so.1.0.0
 sudo install -d /usr/local/share/licenses/vibeshine2/pyrowave
 sudo install -m644 "$BIN_DIR/pyrowave/licenses/"* /usr/local/share/licenses/vibeshine2/pyrowave/
 sudo install -D -m755 "$BIN_DIR/vibeshine-core" /usr/local/libexec/vibeshine2/vibeshine-core
 sudo install -D -m755 "$BIN_DIR/vibeshine-module-state" /usr/local/libexec/vibeshine2/vibeshine-module-state
-sudo install -m750 -g "$(id -gn)" "$BIN_DIR/vibeshine-launch" /usr/local/libexec/vibeshine2/vibeshine-launch
-sudo setcap cap_sys_nice=p /usr/local/libexec/vibeshine2/vibeshine-launch
+sudo install -m750 -g "$(id -gn)" "$BIN_DIR/streaming-host-launch" /usr/local/libexec/vibeshine2/streaming-host-launch
+sudo setcap cap_sys_nice=p /usr/local/libexec/vibeshine2/streaming-host-launch
 sudo install -d /usr/local/share/vibeshine2/web
 sudo cp -R web/dist/. /usr/local/share/vibeshine2/web/
 sudo install -m644 packaging/linux/vibeshine2-state@.service /etc/systemd/system/
@@ -97,7 +97,7 @@ Use `systemctl --user restart vibeshine2-core` to restart the installed host and
 
 ### Streaming priority
 
-`vibeshine-launch` starts core with `CAP_SYS_NICE`, which lets it schedule its capture, encoding, audio and sending threads first. Core keeps the capability on an internal thread. Plugins, games and other programs that core starts do not receive it.
+`streaming-host-launch` starts core with `CAP_SYS_NICE`, which lets it schedule its capture, encoding, audio and sending threads first. Core keeps the capability on an internal thread. Plugins, games and other programs that core starts do not receive it.
 
 The capability belongs to the installed launcher file, so run `setcap` again after replacing that file. Replacing `vibeshine-core` does not need it. Anyone who can run the launcher can start a program with this capability, so keep it executable only by the streaming account's group. If you override `ExecStart` in a drop-in, start core through the launcher there too, and leave `NoNewPrivileges` unset in the unit. The launcher sets it before it starts core. The system's dynamic linker removes `LD_*` variables and `TMPDIR` from the environment when it starts the launcher.
 
@@ -166,7 +166,7 @@ The configuration editor sends the revision it displayed, for example `If-Match:
 | `pairing_timeout_seconds` | 120 | Next pairing exchange. Existing tickets keep their deadline. Valid range 15–600. |
 | `port` | 47989 | Next service launch. Valid range 1029–65534. |
 
-The catalog contains 213 settings derived from the ported editor schema and integration policies. Edit any supported setting through the same versioned API. The core discovery and pairing handlers read settings as requests arrive. Browser-session lifetimes apply at login. Steam and Lutris can discover installed games, sync entries into the SDK library and reconcile enabled automatic imports every minute. Desired media, encoder and platform preferences are retained for their providers. On Linux and Windows x64, paired Moonlight clients can launch Desktop or select a configured Library game by its stable numeric ID. The host resolves that ID against the locally saved Library entry and runs its command under the Core service account. A WebRTC media session or a Windows-specific maintenance operation requires a corresponding installed runtime provider.
+The [SDK settings catalog](../sdk/host-runtime/crates/core/src/settings-catalog.json) defines settings derived from the ported editor schema and integration policies. The [catalog generator](../web/scripts/core-settings.mjs) writes the validation rules into the SDK submodule. Edit any supported setting through the same versioned API. The core discovery and pairing handlers read settings as requests arrive. Browser-session lifetimes apply at login. Steam and Lutris can discover installed games, sync entries into the SDK library and reconcile enabled automatic imports every minute. Desired media, encoder and platform preferences are retained for their providers. On Linux and Windows x64, paired Moonlight clients can launch Desktop or select a configured Library game by its stable numeric ID. The host resolves that ID against the locally saved Library entry and runs its command under the Core service account. A WebRTC media session or a Windows-specific maintenance operation requires a corresponding installed runtime provider.
 
 | API area | Operations |
 | --- | --- |
@@ -290,7 +290,8 @@ switch. Both default to 1 for HDR and 0 for SDR, including 10-bit SDR and HDR
 fallback. The Wayland flags are omitted on SDR and X11. Explicit values such as
 `PROTON_ENABLE_WAYLAND=0` take precedence.
 
-Install the hook for the Proton tool the game uses, or rerun the installer to
+Install the [SDK hook](../sdk/host-runtime/proton/vibeshine_limiter.py) for the
+Proton tool the game uses, or rerun the installer to
 upgrade the original frame limiter hook. Color support works with the limiter
 disabled. Start a new streamed game for the change to take effect.
 

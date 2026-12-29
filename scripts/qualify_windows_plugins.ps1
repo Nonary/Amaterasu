@@ -124,20 +124,20 @@ try {
     if (-not $Performance -and -not $IsolationOnly) {
         Invoke-Fixture admin admin_display '' 'Admin display grants, scoped preparation, release'
         Invoke-Fixture session session_worker '' 'Signed session hook passed'
-        Invoke-Fixture frame vibeshine_core "signed_frame_plan_requires_specific_authority_on_every_play $ignored" $passed
-        Invoke-Fixture endpoints vibeshine_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
-        Invoke-Fixture controls vibeshine_core "extensions::controls::tests:: launch_plan_ $serial" $passed
+        Invoke-Fixture frame streaming_host_core "signed_frame_plan_requires_specific_authority_on_every_play $ignored" $passed
+        Invoke-Fixture endpoints streaming_host_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
+        Invoke-Fixture controls streaming_host_core "extensions::controls::tests:: launch_plan_ $serial" $passed
         Invoke-Fixture audio streaming_host_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'
         if ($privileged) {
             Invoke-Fixture fulltrust streaming_worker_windows "full_trust_worker_rechecks_identity_approval_and_cleanup $ignored" $passed
-            Invoke-Fixture native vibeshine_core "signed_native_provider $ignored" 'test result: ok\. 2 passed'
+            Invoke-Fixture native streaming_host_core "signed_native_provider $ignored" 'test result: ok\. 2 passed'
             Invoke-Fixture coexistence mixed_authorities "signed_mixed_authorities $ignored" 'MIXED_TIMINGS '
         } else {
             Invoke-Fixture refused mixed_authorities "regular_account_cannot_approve_root $ignored" $passed
         }
     } elseif ($Performance) {
         for ($i=0; $i -lt 5; $i++) {
-            Invoke-Fixture "processing-$i" vibeshine_core "signed_processing_latency $ignored" 'PROCESSING '
+            Invoke-Fixture "processing-$i" streaming_host_core "signed_processing_latency $ignored" 'PROCESSING '
             if ($privileged) {
                 Invoke-Fixture "mixed-$i" mixed_authorities "signed_mixed_authorities $ignored" 'MIXED_TIMINGS '
             }

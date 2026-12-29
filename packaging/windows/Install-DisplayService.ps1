@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $name = 'AmaterasuDisplay'
 $root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) $name
 $exe = Join-Path $root 'amaterasu-display.exe'
-$source = Join-Path $PSScriptRoot 'amaterasu-display.exe'
+$source = Join-Path $PSScriptRoot 'streaming-host-display.exe'
 $service = Get-CimInstance Win32_Service -Filter "Name='$name'"
 if ($service -and $service.PathName -ne ('"' + $exe + '"')) {
     throw "A different service already uses the name $name."

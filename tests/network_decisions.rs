@@ -1,13 +1,13 @@
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+use streaming_host_network_reporting::{Classification, Condition, ReasonCode};
 use vibeshine::{
     AuditEvent, AuditRecorder, Decision, EmergencyLogger, Enforcement, Evidence,
     FallbackAssessment, FallbackCandidate, FallbackStatus, HostEvidence, ManagedTarget,
     MemoryAuditRecorder, NetworkHost, Origin, POLICY_VERSION, RecordError, StderrEmergencyLog,
     TargetKind,
 };
-use vibeshine_network_reporting::{Classification, Condition, ReasonCode};
 
 const SECURITY: [ReasonCode; 7] = [
     ReasonCode::AuthInvalid,

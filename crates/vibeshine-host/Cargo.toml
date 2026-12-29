@@ -3,7 +3,6 @@ name = "vibeshine-host"
 version = "0.1.0"
 edition = "2024"
 publish = false
-build = "../host-platform.rs"
 
 [[bin]]
 name = "vibeshine-core"
@@ -11,58 +10,30 @@ path = "src/main.rs"
 
 [features]
 default = ["bundled", "desktop-text", "session-menu", "multiuser"]
-multiuser = ["dep:vibeshine-multiuser", "dep:vibeshine-sdk-security"]
-session-menu = ["dep:vibeshine-remote-sessions"]
-desktop-text = ["dep:streaming-redirection"]
-bundled = ["dep:vibeshine-apollo"]
+multiuser = ["streaming-host-runtime/multiuser"]
+session-menu = ["streaming-host-runtime/session-menu"]
+desktop-text = ["streaming-host-runtime/desktop-text"]
+bundled = ["streaming-host-runtime/bundled"]
 
 [dependencies]
-streaming-abi = { path = "../../sdk/abi", default-features = false, features = ["host-managers"] }
-streaming-sdk = { path = "../../sdk/abi/bindings/rust", features = ["embedded"] }
-streaming-web-console = { package = "streaming-host-web-console", path = "../../sdk/modules/web-console" }
-streaming-device-output = { package = "streaming-host-device-output", path = "../../sdk/modules/device-output" }
-streaming-host-input = { path = "../../sdk/modules/host/input" }
-streaming-updates.workspace = true
-vibeshine-remote-sessions = { package = "streaming-host-remote-sessions", path = "../../sdk/modules/host/remote-sessions", optional = true }
-vibeshine = { path = "../.." }
-vibeshine-apollo = { package = "streaming-host-apollo", path = "../../sdk/modules/host/apollo-compat", optional = true }
-vibeshine-core = { path = "../vibeshine-core" }
-streaming-redirection = { path = "../../sdk/modules/redirection", features = ["host"], optional = true }
-vibeshine-module-state = { path = "../module-state" }
-vibeshine-priority = { package = "streaming-host-priority", path = "../../sdk/modules/host/priority" }
-vibeshine-sdk = { workspace = true, features = ["interfaces"] }
-vibeshine-network-reporting = { package = "streaming-host-network-reporting", path = "../../sdk/host-plugins/reporting" }
+streaming-host-runtime = { path = "../../sdk/host-runtime", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 serde_json = "1"
-zeroize = "1"
-
-[target.'cfg(any(target_os = "linux", target_os = "macos", all(windows, target_arch = "x86_64")))'.dependencies]
-ctrlc = { version = "3.5", features = ["termination"] }
-
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-vibeshine-windows-capture = { path = "../windows-capture" }
-
-[target.'cfg(windows)'.dependencies]
-streaming-seat-helpers = { package = "streaming-host-seat-helpers", path = "../../sdk/modules/seat-helpers" }
-vibeshine-multiuser = { path = "../multiuser", optional = true }
-
-vibeshine-sdk-security = { workspace = true, optional = true }
-
-[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dependencies]
-vibeshine-portable-session.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["process"] }
-
-# Keep the workspace lints, allowing one documented exception where the
-# operator's installed library becomes a portable SDK trust token.
-[lints.rust]
-unsafe_code = "deny"
-unused_must_use = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("vibeshine_invariants"))'] }
-
-[lints.clippy]
-disallowed_methods = "deny"
+streaming-host-core = { path = "../../sdk/host-runtime/crates/core" }
+streaming-host-module-state = { path = "../../sdk/host-runtime/crates/module-state" }
+streaming-host-sdk = { workspace = true, features = ["interfaces"] }
+streaming-host-services = { path = "../../sdk/host-plugins/services" }
+streaming-portable-session.workspace = true
 
 [[example]]
 name = "portable_workers"
 crate-type = ["cdylib"]
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+disallowed_methods = "deny"

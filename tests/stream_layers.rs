@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
-use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, VideoLayer};
-use vibeshine_sdk::network::NetworkError;
-use vibeshine_sdk::stream::{
+use streaming_host_sdk::network::NetworkError;
+use streaming_host_sdk::stream::{
     CaptureProvider, InputEvent, InputProvider, ProviderResult, VideoProvider,
 };
+use vibeshine::stream_layers::{CaptureLayer, InputLayer, LayerError, VideoLayer};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -46,11 +46,11 @@ impl InputProvider for Input {
     fn apply(
         &mut self,
         event: InputEvent,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<()> {
         self.0.check_thread();
         self.1.send(event)?;
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(())
     }
 }
@@ -61,12 +61,12 @@ impl CaptureProvider for Capture {
 
     fn capture(
         &mut self,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Option<Self::Frame>> {
         self.0.check_thread();
         self.1 += 1;
         self.2.send(self.1)?;
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok((self.1 != 4).then(|| Box::new(self.1)))
     }
 }
@@ -78,7 +78,7 @@ impl VideoProvider<Box<u8>> for Video {
     fn encode(
         &mut self,
         frame: Box<u8>,
-        decision: &mut vibeshine_sdk::outcome::Decision,
+        decision: &mut streaming_host_sdk::outcome::Decision,
     ) -> ProviderResult<Option<u8>> {
         self.0.check_thread();
         if *frame == 1 {
@@ -92,7 +92,7 @@ impl VideoProvider<Box<u8>> for Video {
             }
             .into());
         }
-        *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+        *decision = streaming_host_sdk::outcome::Decision::fulfilled();
         Ok(Some(*frame))
     }
 }
@@ -232,13 +232,13 @@ fn a_full_input_queue_can_retry_a_release_in_order() {
         fn apply(
             &mut self,
             event: InputEvent,
-            decision: &mut vibeshine_sdk::outcome::Decision,
+            decision: &mut streaming_host_sdk::outcome::Decision,
         ) -> ProviderResult<()> {
             self.events.send(event)?;
             if let Some(resume) = self.resume.take() {
                 resume.recv_timeout(TIMEOUT)?;
             }
-            *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+            *decision = streaming_host_sdk::outcome::Decision::fulfilled();
             Ok(())
         }
     }
@@ -284,14 +284,14 @@ fn a_full_input_queue_can_retry_a_release_in_order() {
 
 #[test]
 fn capture_hooks_wrap_or_replace_a_call_before_the_encoder_receives_the_owned_frame() {
-    use vibeshine_sdk::stream::{CaptureHooks, VideoHooks};
+    use streaming_host_sdk::stream::{CaptureHooks, VideoHooks};
 
     struct Source(u8, Sender<u8>);
     impl CaptureProvider for Source {
         type Frame = Box<u8>;
         fn capture(
             &mut self,
-            decision: &mut vibeshine_sdk::outcome::Decision,
+            decision: &mut streaming_host_sdk::outcome::Decision,
         ) -> ProviderResult<Option<Self::Frame>> {
             let result: ProviderResult<_> = {
                 assert_eq!(thread::current().name(), Some("vibe-capture"));
@@ -307,11 +307,11 @@ fn capture_hooks_wrap_or_replace_a_call_before_the_encoder_receives_the_owned_fr
                 }
             };
             if result.is_ok() {
-                *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+                *decision = streaming_host_sdk::outcome::Decision::fulfilled();
             }
             result
         }
-        fn cleanup(&mut self) -> vibeshine_sdk::lifecycle::CleanupResult {
+        fn cleanup(&mut self) -> streaming_host_sdk::lifecycle::CleanupResult {
             self.1.send(self.0).unwrap();
             Ok(())
         }
@@ -322,9 +322,9 @@ fn capture_hooks_wrap_or_replace_a_call_before_the_encoder_receives_the_owned_fr
         fn encode(
             &mut self,
             frame: Box<u8>,
-            decision: &mut vibeshine_sdk::outcome::Decision,
+            decision: &mut streaming_host_sdk::outcome::Decision,
         ) -> ProviderResult<Option<u8>> {
-            *decision = vibeshine_sdk::outcome::Decision::fulfilled();
+            *decision = streaming_host_sdk::outcome::Decision::fulfilled();
             Ok(Some(*frame))
         }
     }
@@ -354,7 +354,7 @@ fn capture_hooks_wrap_or_replace_a_call_before_the_encoder_receives_the_owned_fr
             let mut first = true;
             hooks.push(move |(), next, _decision| {
                 if std::mem::take(&mut first) {
-                    *_decision = vibeshine_sdk::outcome::Decision::fulfilled();
+                    *_decision = streaming_host_sdk::outcome::Decision::fulfilled();
                     return Ok(Some(Box::new(5)));
                 }
                 let mut frame = next.call(())?;
@@ -386,7 +386,7 @@ fn capture_hooks_wrap_or_replace_a_call_before_the_encoder_receives_the_owned_fr
 
 #[test]
 fn input_hook_can_transform_or_consume_an_event() {
-    use vibeshine_sdk::stream::InputHooks;
+    use streaming_host_sdk::stream::InputHooks;
     let (closed, _closed) = mpsc::channel();
     let (tx, events) = mpsc::channel();
     let input = InputLayer::start(move || {
@@ -396,7 +396,7 @@ fn input_hook_can_transform_or_consume_an_event() {
                 next.call(InputEvent::Key { usage: 5, pressed })
             }
             InputEvent::Scroll { .. } => {
-                *_decision = vibeshine_sdk::outcome::Decision::fulfilled();
+                *_decision = streaming_host_sdk::outcome::Decision::fulfilled();
                 Ok(())
             }
             _ => next.call(event),

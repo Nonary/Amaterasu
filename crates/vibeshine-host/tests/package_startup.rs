@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
-use vibeshine_module_state::updates::Package;
+use streaming_host_module_state::updates::Package;
 
 #[test]
 fn host_channels_persist_across_processes_and_respect_custom_sources() {
@@ -126,7 +126,7 @@ fn launcher_selects_only_the_installed_verified_bundle() {
             .args(["serve", "test.sqlite", "--init-port", "50001"])
             .env_remove("STREAMING_PYROWAVE_LIBRARY")
             .env("VIBESHINE_BUNDLE_UPDATES", root.join("bundle.json"))
-            .env("VIBESHINE_WEB_DIR", root.join("missing-assets"))
+            .env("STREAMING_WEB_DIR", root.join("missing-assets"))
             .output()
             .unwrap()
     };
@@ -156,4 +156,17 @@ fn launcher_selects_only_the_installed_verified_bundle() {
     assert!(result.stdout.is_empty());
     assert!(String::from_utf8_lossy(&result.stderr).contains("web assets missing"));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn application_reports_its_own_identity() {
+    let output = Command::new(env!("CARGO_BIN_EXE_vibeshine-core"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        concat!("Amaterasu ", env!("CARGO_PKG_VERSION"))
+    );
 }

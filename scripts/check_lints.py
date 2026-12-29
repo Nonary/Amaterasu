@@ -17,6 +17,7 @@ MANIFESTS = (
     ROOT / "Cargo.toml",
     ROOT / "sdk/host/Cargo.toml",
     ROOT / "sdk/host-plugins/Cargo.toml",
+    ROOT / "sdk/host-runtime/Cargo.toml",
 )
 
 

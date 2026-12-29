@@ -38,7 +38,7 @@ foreach($file in $files) {
     }
     $rows += '    { L"drivers\\' + $relative.Replace('/','\\') + '", "' + $hash.ToLowerInvariant() + '" },'
 }
-$serviceHash=(Get-FileHash "$Payload\amaterasu-display.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+$serviceHash=(Get-FileHash "$Payload\streaming-host-display.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
 @('static constexpr const char* ServiceDigest = "'+$serviceHash+'";',
   'static constexpr FileDigest DriverDigests[] = {') | Set-Content -Encoding Ascii DriverFiles.h
 $rows + '};' | Add-Content -Encoding Ascii DriverFiles.h

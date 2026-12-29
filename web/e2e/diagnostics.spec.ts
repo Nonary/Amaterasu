@@ -17,7 +17,7 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
 
   async function start() {
     const child = spawn(binary!, ['serve', join(directory, 'state.sqlite'), '--init-port', String(port)], {
-      env: { ...process.env, VIBESHINE_WEB_DIR: resolve('dist') },
+      env: { ...process.env, STREAMING_WEB_DIR: resolve('dist') },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     host = child;

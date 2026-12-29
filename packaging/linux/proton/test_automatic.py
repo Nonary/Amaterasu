@@ -1,12 +1,16 @@
 """Automatic uses a single limiter, independently of the game and renderer."""
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import install_hook
-import vibeshine_limiter as hook
+
+with patch.object(sys, "path", [str(install_hook.HOOK_SOURCE.parent), *sys.path]):
+    import vibeshine_limiter as hook
 
 AUTO = dict(provider="mangohud", limit_millihz=116000, method="late", preset="custom",
             graph=False, automatic=True, color_mode="hdr", wayland_hdr_compatibility=True)
@@ -36,6 +40,14 @@ class Automatic(unittest.TestCase):
             self.assertEqual(env["VKD3D_FRAME_RATE"], "116")
             self.assertNotIn("MANGOHUD", env)
             self.assertEqual(env["DXVK_HDR"], "1")
+
+    def test_installer_copies_sdk_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp)
+            (tool / "proton").touch()
+            (tool / "user_settings.sample.py").touch()
+            subprocess.run([sys.executable, install_hook.__file__, tool], check=True)
+            self.assertEqual((tool / install_hook._HELPER).read_bytes(), Path(hook.__file__).read_bytes())
 
     def test_preserves_custom_helper(self):
         with tempfile.TemporaryDirectory() as tmp:
