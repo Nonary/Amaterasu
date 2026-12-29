@@ -18,6 +18,8 @@ def main():
     parser.add_argument("output", type=Path, help="new ZIP file")
     parser.add_argument("--session-xinput", type=Path, help="optional x64 session XInput runtime directory")
     parser.add_argument("--remote-display", type=Path, help="optional built SunshineSeatDisplay.dll")
+    parser.add_argument("--peer-worker", type=Path, help="optional built streaming-peer-worker.exe")
+    parser.add_argument("--module-state", type=Path, help="optional trusted vibeshine-module-state.exe")
     args = parser.parse_args()
     web = ROOT / "web/dist"
     files = {
@@ -43,6 +45,10 @@ def main():
         files[name] = args.runtime / name
     for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md"):
         files[f"docs/{name}"] = ROOT / "docs" / name
+    if args.peer_worker:
+        files["libexec/streaming-peer-worker.exe"] = args.peer_worker
+    if args.module_state:
+        files["vibeshine-module-state.exe"] = args.module_state
     if args.session_xinput:
         files["SessionXInput/README.md"] = HOST_CRATES / "multiuser/session-xinput/README.md"
         for name in ("xinput1_1.dll", "xinput1_2.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll", "LICENSE"):

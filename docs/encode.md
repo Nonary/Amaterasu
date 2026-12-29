@@ -25,13 +25,15 @@ The host applies the committed `encoder` preference and provider tuning when a
 session starts. An approved provider registered before the built-ins can
 supply the same codec and input contract, including when it uses a backend
 name also used by the built-ins. On Linux a signed worker uses the approved
-device and library grants through the existing sandbox. [Signed worker configuration](plugin-interfaces.md#run-a-signed-linux-encoder)
+device and library grants through the existing sandbox. Windows x64 offers a separate signed CPU-only encoder route. [Signed worker configuration](plugin-interfaces.md#run-a-signed-encoder)
 
 ### Optional User processing
 
 Set [a reviewed frame plan](session-hooks.md#offer-a-cosmetic-frame-plan) to enable a bounded RGB effect. The off path installs no pixel hook. Linux and Windows can handle packed SDR CPU input. Linux DMA-BUF processing uses the existing conversion on native NVENC, legacy NVENC, FFmpeg software and BT.709 PyroWave. No new full-frame transfer is needed for the effect on these accelerated paths. HDR, BT.2020, native Windows textures and unqualified routes bypass it. Candidate-specific tuning is removed before an external GPU worker sees the configuration. A compatible built-in fallback can still use the original plan.
 
-[Signed playback](plugin-interfaces.md#enable-playback) is opt-in on Linux through `VIBESHINE_ENCODER_PROVIDER`. Keep [startup, steady-state timing and recovery measurements](plugin-performance.md) separate.
+[Encoder hints](session-hooks.md#offer-encoder-hints-and-observe-capture) need separate User authority. CPU libx264 can apply approved quality regions. Encoders that do not support them keep their existing output.
+
+[Signed playback](plugin-interfaces.md#enable-playback) is opt-in on Linux and Windows x64 through `VIBESHINE_ENCODER_PROVIDER`. On Windows use an explicit qualified backend in an eligible unprivileged desktop session. Keep [startup, steady-state timing and recovery measurements](plugin-performance.md) separate.
 
 The host tracks at most 256 accepted frames awaiting output. Providers report
 whether output is due without another accepted input; lookahead encoders keep

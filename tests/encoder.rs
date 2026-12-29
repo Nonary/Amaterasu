@@ -64,6 +64,98 @@ fn silent() -> Logger {
     Logger::new(|_| Ok(()))
 }
 
+#[test]
+fn withdrawn_playback_hints_reopen_the_encoder_and_unsupported_hints_keep_the_baseline() {
+    use streaming_host_sdk::session::ColorMatrix;
+    use vibeshine::encoder::EncoderHints;
+
+    struct Inspect {
+        provider: Arc<Provider>,
+        refuse: Option<&'static str>,
+        opened: mpsc::Sender<EncoderConfig>,
+    }
+    impl EncoderProvider for Inspect {
+        fn enumerate(&self) -> EncoderResult<Vec<EncoderCandidate>> {
+            self.provider.enumerate()
+        }
+        fn resource_reuse(&self, _: &str, _: &EncoderConfig) -> ResourceReuse {
+            ResourceReuse::Independent
+        }
+        fn probe(&self, id: &str, cfg: &EncoderConfig, ctx: &ProviderContext) -> EncoderResult<()> {
+            if !cfg.low_latency && self.refuse == Some("probe") {
+                return Err(EncoderError::new(
+                    EncoderErrorKind::Unsupported,
+                    "Latency mode unsupported",
+                ));
+            }
+            self.provider.probe(id, cfg, ctx)
+        }
+        fn open(
+            &self,
+            id: &str,
+            cfg: &EncoderConfig,
+            ctx: &ProviderContext,
+        ) -> EncoderResult<Box<dyn EncoderSession>> {
+            if !cfg.low_latency && self.refuse == Some("open") {
+                return Err(EncoderError::new(
+                    EncoderErrorKind::Unavailable,
+                    "Latency mode unavailable",
+                ));
+            }
+            self.opened.send(cfg.clone()).unwrap();
+            self.provider.open(id, cfg, ctx)
+        }
+    }
+    for refuse in [None, Some("probe"), Some("open")] {
+        let (host, _) = authority();
+        let (opened, configs) = mpsc::channel();
+        let mut registry = EncoderRegistry::default();
+        let provider = Inspect {
+            provider: Provider::new(None, false),
+            refuse,
+            opened,
+        };
+        registry.add_builtin(
+            "test",
+            Arc::new(provider),
+            Logger::new(|_| Err(std::io::ErrorKind::BrokenPipe.into())),
+        );
+        registry.set_color_matrix_support(|_, _| true);
+        let mut cfg = config();
+        let matrix = ColorMatrix::new([[500, 0, 0, 500], [0, 500, 0, 0], [0, 0, 500, 0]]).unwrap();
+        matrix.write_tuning(&mut cfg.tuning);
+        let live = Arc::new(AtomicBool::new(true));
+        let gate = live.clone();
+        registry.set_hint_source(move || {
+            let allowed = gate.load(Ordering::Acquire);
+            EncoderHints {
+                low_latency: allowed.then_some(false),
+                intra_refresh: allowed.then_some(true),
+                withdraw_color: !allowed,
+            }
+        });
+        let video = registry
+            .start(cfg, host.manage_request(|_| panic!("unexpected denial")))
+            .unwrap();
+        video
+            .activate(host.manage_session(|_| panic!("unexpected termination")))
+            .unwrap();
+        let first = configs.try_recv().unwrap();
+        assert_eq!(first.low_latency, refuse.is_some());
+        assert_eq!(first.intra_refresh, refuse.is_none());
+        assert_eq!(ColorMatrix::from_tuning(&first.tuning), Some(matrix));
+        assert_eq!(video.encode(frame(1)).unwrap().unwrap()[0].sequence, 1);
+        assert!(configs.try_recv().is_err());
+        live.store(false, Ordering::Release);
+        assert_eq!(video.encode(frame(2)).unwrap().unwrap()[0].sequence, 2);
+        let restored = configs.try_recv().unwrap();
+        assert!(restored.low_latency && !restored.intra_refresh);
+        assert!(ColorMatrix::from_tuning(&restored.tuning).is_none());
+        assert_eq!(video.encode(frame(3)).unwrap().unwrap()[0].sequence, 3);
+        assert!(configs.try_recv().is_err());
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FaultyBusyReply {
     MissingDisposition,

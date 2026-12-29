@@ -26,9 +26,10 @@ Run `review-interfaces DATABASE SESSION.json`, inspect the exact output and mode
 
 Embedders can bind one trusted provider through `SessionInterfaces::register_display_adapter`. Give each assignment a stable resource ID and change it whenever the assignment changes. Reserve before changing the device, honor cancellation and schedule restoration through `ProviderContext::defer_cleanup`.
 
-## Run a signed Linux encoder
+<a id="run-a-signed-linux-encoder"></a>
+## Run a signed encoder
 
-Publish `streaming.encoder/1` with the SDK worker API and sign the complete worker executable under its module ID. Supply an operator-owned configuration to `vibeshine-core encode-check DATABASE --provider CONFIG`. Add `--synthetic` for a CPU frame or use the saved Virtual Screen source for DMA-BUF input. The package paths are relative to the configuration file. A root host also needs a `worker_account` with the approved non-root UID and GID. The optional `media.encoder` grant selects the render node and installed libraries available to the worker.
+Publish `streaming.encoder/1` with the SDK worker API and sign the complete worker executable under its module ID. Supply an operator-owned configuration to `vibeshine-core encode-check DATABASE --provider CONFIG`. Windows x64 requires `--synthetic` for signed diagnostics. On Linux add `--synthetic` for a CPU frame or use the saved Virtual Screen source for DMA-BUF input. The package paths are relative to the configuration file. A root host also needs a `worker_account` with the approved non-root UID and GID. On Linux the optional `media.encoder` grant selects the render node and installed libraries available to the worker.
 
 ```json
 {
@@ -41,27 +42,23 @@ Publish `streaming.encoder/1` with the SDK worker API and sign the complete work
 }
 ```
 
+Windows x64 uses a reviewed User worker in an AppContainer with dedicated
+control and media pipes. Omit `worker_account` and `media`. Use an executable
+that needs no extra DLLs outside the sandbox baseline. The signed channel
+copies bounded CPU frames to the worker and returns coded access units.
+It cannot pass graphics, process or desktop handles.
+
 The check reports the actual selected provider and backend. When the configured worker is unavailable, Vibeshine can open a verified compatible built-in. An embedder can pass the same configuration to `streaming_host_core::encoder::register_signed` before adding the built-ins. The host verifies package identity and scopes device access. The SDK moves frames and encoded bytes over the private media channel. [Encoder worker contract](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder/worker.rs)
 
 ### Enable playback
 
-On Linux, build the [FFmpeg worker](../sdk/host-runtime/crates/core/examples/ffmpeg_worker.rs) with `cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
-
-```json
-{"version":2,"drivers":[],"privileges":{"level":"user","required":[{"interface":"streaming.worker","major":1,"operation":"encoder"}]}}
-```
-
-The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../sdk/host-runtime/crates/core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
-
-1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
-2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
-3. Revoke from the same page to retire the worker. The host can recover through a compatible approved route. An explicit requirement can limit recovery. Verify the publisher and artifact before replacement. [Compatible signed updates](module-state.md#what-happens-on-update) keep their grants. Restart to pick up the new bytes. Unset the variable and restart to remove the route.
-
-### Qualify a custom GPU processor
-
-On Linux, `ProcessorConfig::review` binds a signed User package with required `process` to one source ID, account, frame size and i915 render node. Rotate the ID on reassignment. `ProcessorConfig::open` establishes a persistent worker. Keep one input and output pair outstanding, wait for real completion and discard the dedicated surfaces after use. A process may retain descriptors until exit. Never lend it pooled capture textures. This fixture is independent of normal PLAY. Run `python3 sdk/host-runtime/crates/module-state/tests/hardware_processor.py /dev/dri/renderD129` with the intended Intel render node and a non-root test account.
-
-### Enable playback
+On Linux and Windows x64, the [isolated x264 example](../sdk/host/examples/isolated-x264/README.md)
+implements H.264 on ordinary 8-bit CPU frames. On Windows the authorized
+source must be an eligible SDR capture in an unelevated interactive user
+session on the Default desktop. Set an explicit provider-qualified choice
+such as `example.cpu/x264`. A desktop transition or source recovery retires
+that worker's source lease. System, managed secure desktops, native GPU
+surfaces and HDR are outside this route. The host owns capture and fallback.
 
 On Linux, build the [FFmpeg worker](../sdk/host-runtime/crates/core/examples/ffmpeg_worker.rs) with `cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --example ffmpeg_worker` or supply a compatible SDK provider. Package it with this declaration and sign the resulting package under the ID in the configuration.
 
@@ -72,7 +69,7 @@ On Linux, build the [FFmpeg worker](../sdk/host-runtime/crates/core/examples/ffm
 The FFmpeg example also needs `media.encoder.libraries` in the operator configuration. Select the installed FFmpeg library names required by that binary. The [test fixture](../sdk/host-runtime/crates/core/src/tests/remote_sessions/worker_playback.rs) derives them from its ELF dependencies. A software worker can omit the render node.
 
 1. Run `vibeshine-module-state review-encoder DATABASE CONFIG.json` as the deployment account. Verify the package, account and resources before approving the **playback video encoder** record under **Plugins → Permissions**. Diagnostic approval does not authorize live frames.
-2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave and Windows retain their built-in routes. Built-in capability checks still determine advertised profiles.
+2. Set `VIBESHINE_ENCODER_PROVIDER` to that configuration's absolute path and start the host. Each PLAY considers this provider before built-ins within the selected codec and backend policy. A fully qualified backend preference identifies one provider. PyroWave retains its built-in route. Built-in capability checks still determine advertised profiles.
 3. Revoke from the same page to retire the worker. The host can recover through a compatible approved route. An explicit requirement can limit recovery. Verify the publisher and artifact before replacement. [Compatible signed updates](module-state.md#what-happens-on-update) keep their grants. Restart to pick up the new bytes. Unset the variable and restart to remove the route.
 
 ### Qualify a custom GPU processor

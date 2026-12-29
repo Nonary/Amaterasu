@@ -1,6 +1,6 @@
 # Extend the Moonlight client API
 
-A plugin can add a permission, an HTTPS endpoint or an encrypted control action alongside the selected client protocol. A protocol can also change discovery, app listings and launch preferences. The [SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/client.rs) defines the types shared by trusted Rust components and signed Linux workers. The [SDK host runtime](../sdk/host-runtime/src/lib.rs) chooses the providers and grants. The [Core adapter](../sdk/host-runtime/crates/core/src/client.rs) verifies identities, saved policy and the effects a provider requests.
+A plugin can add a permission, an HTTPS endpoint or an encrypted control action alongside the selected client protocol. A protocol can also change discovery, app listings and launch preferences. The [SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/client.rs) defines the types shared by trusted Rust components and signed workers on Linux and Windows x64. The [SDK host runtime](../sdk/host-runtime/src/lib.rs) chooses the providers and grants. The [Core adapter](../sdk/host-runtime/crates/core/src/client.rs) verifies identities, saved policy and the effects a provider requests.
 
 ## Choose an extension point
 
@@ -125,12 +125,14 @@ The `vibeshine-host` package produces the `vibeshine-core` executable. It forwar
 
 | Environment variable | Selection at startup |
 | --- | --- |
-| `STREAMING_CLIENT_PROTOCOL` | Unset selects the bundled primary when compiled in. `none` leaves ordinary Moonlight. On Linux an operator JSON path selects a signed primary. |
-| `STREAMING_CLIENT_DIALECTS` | On Linux, a colon-separated list of operator JSON paths. The first matching protocol wins. Each graph needs at least one selector. |
-| `STREAMING_CLIENT_EXTENSIONS` | On Linux, a colon-separated list of operator JSON paths. Each graph supplies an additional client provider with its own identity. |
-| `STREAMING_SESSION_MENU` | Unset selects the default menu when compiled in. `none` omits the menu. A Linux operator JSON file selects a signed replacement. |
-| `VIBESHINE_SESSION_HOOKS` | The optional Linux hook graph. It can contain just client listeners or both client and session hooks. |
+| `STREAMING_CLIENT_PROTOCOL` | Unset selects the bundled primary when compiled in. `none` leaves ordinary Moonlight. On Linux and Windows x64 an operator JSON path selects a signed primary. |
+| `STREAMING_CLIENT_DIALECTS` | Separate operator JSON paths with `:` on Linux and `;` on Windows x64. The first matching protocol wins. Each graph needs at least one selector. |
+| `STREAMING_CLIENT_EXTENSIONS` | Separate operator JSON paths with `:` on Linux and `;` on Windows x64. Each graph supplies an additional client provider with its own identity. |
+| `STREAMING_SESSION_MENU` | Unset selects the default menu when compiled in. `none` omits the menu. On Linux and Windows x64 an operator JSON file selects a signed replacement. |
+| `VIBESHINE_SESSION_HOOKS` | The optional Linux or Windows x64 hook graph. It can contain just client listeners or both client and session hooks. |
 | `VIBESHINE_DESKTOP_TEXT_GRANTS` | A JSON array of owners and allowed operations (`read`, `write`). Setting the array replaces the defaults. `[]` disables the service. Unset grants both methods to the bundled primary only when selected by default. Device permissions still apply. |
+
+On Windows x64 use a standalone Windows worker and a reviewed User manifest, omit `worker_account` and review under the deployment account. The AppContainer receives only its assigned channels.
 
 For a third-party build, follow the [standalone SDK archive guide](https://github.com/Nonary/Streaming-SDK/blob/main/host/client-workers.md). Use the [worker prerequisites and signing procedure](session-hooks.md#try-the-signed-example-on-linux). If the host runs as root, specify a non-root `worker_account` with numeric `uid` and `gid` in each operator file. For a signed client protocol, build `cargo build --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-apollo --features worker --bin streaming-host-apollo-worker`. Sign that artifact under `streaming.apollo-compat` and use an operator file like this one.
 

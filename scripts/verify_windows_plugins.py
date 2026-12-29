@@ -28,6 +28,24 @@ def check_frames(path):
         check(min(rgb[::3]) >= 122 and max(rgb[::3]) <= 134
               and max(rgb[1::3]) <= 6 and max(rgb[2::3]) <= 6,
               f"Unexpected color in {source}")
+    check_region(path, "encoder-policy", ("baseline", "approved"), 96, 48)
+
+
+def check_region(path, prefix, modes, width, height):
+    reference, approved = (subprocess.check_output([
+        "ffmpeg", "-v", "error", "-xerror", "-i", str(path / f"{prefix}-{mode}.h264"),
+        "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-",
+    ]) for mode in modes)
+    check(len(reference) == len(approved) == 320 * 180, f"Incomplete frames for {prefix}")
+    check(any(reference[i] != approved[i] for y in range(height) for i in range(320*y, 320*y + width)),
+          f"No decoded pixel change in the approved {prefix} region")
+
+
+def source_lease(text):
+    accepted = "Windows source lease accepted synthetic input on an eligible desktop and retired queued output."
+    denied = "Windows source lease denied an ineligible session or desktop. Interactive positive case untested."
+    check(text.count(accepted) + text.count(denied) == 1, "Missing or inconsistent source admission evidence")
+    return "eligible synthetic source and retirement" if accepted in text else "denial only, interactive positive case untested"
 
 
 def record(path, name, prefix):
@@ -108,9 +126,15 @@ def verify(path, isolation_only=False):
         check(names == expected, "Incomplete benchmark")
         return performance(path, privileged)
     expected = {"sdk", "interfaces", "launcher", "user", "admin", "session",
-                "frame", "endpoints", "controls", "audio", "peers", "selectors",
+                "frame", "encoder", "clients", "endpoints", "controls", "audio", "peers", "selectors",
                 "combinations", "broker", "grants"}
     expected.update({"fulltrust", "native", "coexistence"} if privileged else {"refused"})
+    if report.get("trusted_session_comparison"):
+        check(not privileged and not isolation_only, "Unexpected trusted session comparison")
+        expected.add("portable")
+    if report.get("trusted_x264_comparison"):
+        check(not privileged and not isolation_only, "Unexpected trusted x264 comparison")
+        expected.add("x264")
     isolation = {"broker", "grants", "launcher", "user"}
     check(names == (isolation if isolation_only else expected), "Incomplete qualification")
     phases = [line for line in (path / "user.out").read_text(encoding="utf-8").splitlines()
@@ -122,6 +146,18 @@ def verify(path, isolation_only=False):
         for count in (0, 1, 2, 3, 4, 0)
     ], "Missing or unexpected file and network grants")
     evidence = {
+        "clients": ["approved_client_roles_drive_discovery_permissions_and_session_menu",
+                    "all_signed_stages_match_trusted_request_outcomes",
+                    "signed_device_policy_changes_effective_access",
+                    "signed_text_service_confines_desktop_operations"],
+        "portable": ["signed_portable_session_libraries_match_native_and_recheck_each_operation",
+                     "signed_portable_session_libraries_versioned_peer_call_and_live_withdrawal",
+                     "Portable C library matched trusted stick and rumble effects",
+                     "changed encoder preference, withdrawn import withheld, independent haptics retained."],
+        "x264": ["signed_cpu_encoder_matches_same_executable_and_rechecks_approval", "Signed x264 CPU worker matched the same executable"],
+        "encoder": ["signed_encoder_authority_independent_reports_and_live_withdrawal",
+                    "signed_capture_metadata_tracks_only_live_play_source_and_revocation",
+                    "Verified signed encoder hints and matching metadata with appcontainer."],
         "user": ["Signed v3 file and network grant sequence and withdrawal passed.",
                  "windows sandbox denied ambient file and network access"],
         "launcher": ["native_job_inherits_only_selected_pipes_and_cleans_up",
@@ -149,7 +185,12 @@ def verify(path, isolation_only=False):
     audio = (path / "audio.out").read_text(encoding="utf-8")
     check("test result: ok. 4 passed; 0 failed; 0 ignored;" in audio, "Incomplete Opus tests")
     check_frames(path)
-    return {"mode": report["mode"], "passed": sorted(names), "decoded_pictures": 2}
+    summary = {"mode": report["mode"], "passed": sorted(names), "decoded_pictures": 4}
+    if "x264" in names:
+        check_region(path, "isolated-x264", ("plain", "regions"), 160, 90)
+        summary["decoded_pictures"] += 2
+        summary["desktop_admission"] = source_lease((path / "x264.out").read_text(encoding="utf-8"))
+    return summary
 
 
 if __name__ == "__main__":

@@ -24,7 +24,9 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_*.py' -v
           python3 -m unittest discover -s packaging/linux/proton -v
           python3 sdk/modules/host/display-engine/tests/placement_bridge.py -v
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
+      - run: sudo apt-get update && sudo apt-get install -y clang bubblewrap ffmpeg libx264-dev libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
+      - name: Check SDK operation coverage and host channels
+        run: python3 -B sdk/scripts/check-sandbox.py --amaterasu .
       - run: pkg-config --exists egl gbm glesv2 libdrm
       - name: Verify the scoped AMD Main10 compatibility policy
         run: |
@@ -80,7 +82,7 @@ jobs:
           fi
           python3 scripts/check_client_sdk.py
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins --examples
-      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu
+      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu --broker target/debug/vibeshine-module-state
       # Interface tests look for worker examples beside the application broker.
       - run: cargo build --manifest-path sdk/host-runtime/Cargo.toml --locked --offline -p streaming-host-module-state --examples --target-dir target
       - name: Decode the built-in encoder check output
@@ -111,11 +113,33 @@ jobs:
             sdk/host/target/debug/examples/native_provider --namespace --host-test "$host_test"
       - name: Qualify signed User session plans on Linux
         run: |
-          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing --example encoder_policy
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example client_primary --example client_dialect --example client_extension --example client_menu --example client_listener --example client_access --example client_stages --example client_text
+          export STREAMING_TEST_HOST_WORKERS="$PWD/sdk/host/target/debug/examples"
+          cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib tests::client_protocol::scoped:: -- --ignored --test-threads=1
           export VIBESHINE_TEST_FRAME_PLAN_WORKER="$PWD/sdk/host/target/debug/examples/frame_plan"
           cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_frame_plan_requires_specific_authority_on_every_play -- --ignored
           export VIBESHINE_TEST_PROCESSING_WORKER="$PWD/sdk/host/target/debug/examples/session_processing"
           cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_endpoint_plans -- --ignored --test-threads=1
+          export VIBESHINE_TEST_ENCODER_POLICY="$PWD/sdk/host/target/debug/examples/encoder_policy"
+          cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --ignored --test-threads=1 signed_encoder_authority_independent_reports_and_live_withdrawal signed_capture_metadata_tracks_only_live_play_source_and_revocation
+      - name: Compare reviewed portable C fixtures with signed session workers
+        env:
+          STREAMING_SDK_REQUIRE_BWRAP: "1"
+        run: |
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml -p streaming-portable-session --features session-worker --bin streaming-session-worker
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml -p streaming-host-sdk --features worker --example portable_status
+          export VIBESHINE_TEST_PORTABLE_ADAPTER="$PWD/sdk/host/target/debug/streaming-session-worker"
+          export VIBESHINE_TEST_SESSION_C="$RUNNER_TEMP/session_plugin.so"
+          export VIBESHINE_TEST_SESSION_PEER="$RUNNER_TEMP/portable_peer.so"
+          cc -std=c11 -fPIC -shared -Wall -Wextra -Werror -Isdk/host/portable/include sdk/host/portable/tests/session_plugin.c -o "$VIBESHINE_TEST_SESSION_C"
+          cc -std=c11 -fPIC -shared -Wall -Wextra -Werror -Isdk/host/portable/include sdk/host/portable/session/examples/portable_peer.c -o "$VIBESHINE_TEST_SESSION_PEER"
+          cargo test --locked --offline --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_portable_session_libraries -- --ignored --test-threads=1 --nocapture
+      - name: Compare the reviewed x264 example with its isolated worker on generated images
+        run: |
+          cargo build --locked --manifest-path sdk/host/examples/isolated-x264/Cargo.toml
+          export VIBESHINE_TEST_X264_WORKER="$PWD/sdk/host/examples/isolated-x264/target/debug/isolated-x264"
+          cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_cpu_encoder_matches_same_executable_and_rechecks_approval -- --ignored --test-threads=1
       - name: Exercise the signed C worker's software fallback and completion
         run: |
           python3 sdk/host-runtime/crates/module-state/tests/hardware_encoder.py target/debug/vibeshine-module-state --software-only
@@ -246,7 +270,12 @@ jobs:
       - name: Exercise signed SDK session hooks on Windows
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example native_provider --example qualification_prepare
+          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example session_hooks --example frame_plan --example session_processing --example encoder_policy --example native_provider --example qualification_prepare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example client_primary --example client_dialect --example client_extension --example client_menu --example client_listener --example client_access --example client_stages --example client_text
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:STREAMING_TEST_HOST_WORKERS = (Resolve-Path 'sdk/host/target/debug/examples').Path
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib tests::client_protocol::scoped:: -- --ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_SESSION_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_hooks.exe').Path
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --test session_worker
@@ -256,6 +285,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_PROCESSING_WORKER = (Resolve-Path 'sdk/host/target/debug/examples/session_processing.exe').Path
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_endpoint_plans -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VIBESHINE_TEST_ENCODER_POLICY = (Resolve-Path 'sdk/host/target/debug/examples/encoder_policy.exe').Path
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --ignored --test-threads=1 signed_encoder_authority_independent_reports_and_live_withdrawal signed_capture_metadata_tracks_only_live_play_source_and_revocation
       - name: Verify Windows provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder

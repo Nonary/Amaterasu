@@ -14,6 +14,8 @@ Amaterasu was previously called Vibeshine 3.0. Existing installations keep their
 
 Run `vibeshine-core modules list` to see independently updatable components. The [SDK module guide](https://github.com/Nonary/Streaming-SDK/tree/main/modules) covers signing, rollback and building the modular Linux host with `sdk/modules/distribution.py`.
 
+Developers can use [isolated plugin groups](sdk/groups/README.md) with `vibeshine-core plugins peers-v1` on Linux and Windows. Each group runs only for the lifetime of that command.
+
 ## Get the source
 
 ```sh
@@ -111,7 +113,7 @@ Desktop sound comes from the Linux output monitor through PulseAudio or PipeWire
 
 The backend guide lists supported routes, build dependencies, and hardware qualification. [Encoder backends](docs/encode.md)
 
-On Linux, run `vibeshine-core encode-check DATABASE` against the configured Virtual Screen while it is presenting and leased to the core account. Add `--hooks CONFIG` to run the configured capture observers or `--provider CONFIG` to try an approved signed encoder. On any supported build, `vibeshine-core encode-check DATABASE --synthetic` exercises the same encoder session with a deterministic CPU frame. The command defaults to H.264. Select HEVC, AV1 or PyroWave with `--codec`, and use `--output FILE` to save the coded bytes for an independent decoder. The command reports the selected backend, geometry, keyframe and timing. [Signed encoder configuration](docs/plugin-interfaces.md#run-a-signed-linux-encoder)
+On Linux, run `vibeshine-core encode-check DATABASE` against the configured Virtual Screen while it is presenting and leased to the core account. Add `--hooks CONFIG` to run the configured capture observers or `--provider CONFIG` to try an approved signed encoder. On Windows x64 combine `--provider CONFIG` with `--synthetic` for a signed CPU check. On any supported build, `vibeshine-core encode-check DATABASE --synthetic` exercises the same encoder session with a deterministic CPU frame. The command defaults to H.264. Select HEVC, AV1 or PyroWave with `--codec`, and use `--output FILE` to save the coded bytes for an independent decoder. The command reports the selected backend, geometry, keyframe and timing. [Signed encoder configuration](docs/plugin-interfaces.md#run-a-signed-encoder)
 
 An embedding session can register an approved encoder through `streaming_host_services::encoder::EncoderRegistry` and add the built-ins with `streaming_host_core::encoder::register_builtin`. Call `pairing.encoder().start(&registry, negotiated_config, &mut request)` with the trusted request target. The module reads the committed encoder selection, adapter and tuning when opening. When the stream becomes active, call `encoder.activate(session)` with its managed session target. On Linux, `pairing.virtual_screen().start_encoder(&encoder, observers, configure_hooks)` hands owned DMA-BUF leases to the selected encoder. [Encoder SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/src/encoder.rs) · [Fallback and enforcement rules](docs/network-lifecycle.md#when-does-a-reason-justify-blocking)
 

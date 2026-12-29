@@ -242,8 +242,11 @@ Revoking through the console or `decide-permissions` closes broker access and re
 | `frame_plan` | Only a User provider or layer assigned to the [frame plan hook](session-hooks.md#offer-a-cosmetic-frame-plan). No raw images. |
 | `audio_plan`, `input_plan`, `gamepad_plan`, `launch_plan` | Independent User grants for the corresponding [session hooks](session-hooks.md#configure-user-processing). The provider and each participating layer need the matching grant. No raw data, device access or process creation. |
 | `process` | Required for a User GPU processor. Separate Linux qualification role scoped to source, shape, account and Intel render node. |
-| `encoder` | Required for signed video. [Linux playback](plugin-interfaces.md#run-a-signed-linux-encoder) needs its own User review for the configured encoder and resources. |
-| `observe` | A capture observer must require this operation. It receives capture metadata only. |
+| `encoder` | Required for signed video. [Linux and Windows x64 playback](plugin-interfaces.md#run-a-signed-encoder) needs its own User review for the configured encoder and resources. |
+| `observe` | The legacy Virtual Screen observer requires this operation. It receives capture metadata only. |
+| `encoder_plan`, `capture_observe`, `encoder_observe` | Independent [session policy and report](session-hooks.md#offer-encoder-hints-and-observe-capture) grants without pixel or coded media access. |
+| `portable.prepare`, `portable.event`, `portable.invoke` | [Signed portable libraries](../sdk/host/portable/session/isolated-session.md) declare the matching callbacks in their policy. Peer methods also require caller approval. |
+| `media.raw_video`, `media.coded_video`, `media.opus` | Separate approved [portable observation](../sdk/host/portable/session/isolated-media.md) channels for a selected PLAY. |
 
 For [interface sessions](plugin-interfaces.md#run-a-general-interface-session), name each outbound service by interface, major version and operation. Review the whole configuration with `"$broker" review-interfaces pairing.sqlite session.json`. This command returns an array. Choose the exact record before preparing a decision. A configured playback encoder registers on host startup. Review it beforehand with `"$broker" review-encoder pairing.sqlite encoder.json`. An observer registers on the first attempted open.
 

@@ -1529,6 +1529,7 @@ dependencies = [
  "streaming-host-services",
  "streaming-host-web-console",
  "streaming-host-windows-capture",
+ "streaming-plugin-groups",
  "streaming-portable-session",
  "streaming-redirection",
  "streaming-sdk",
@@ -1610,6 +1611,20 @@ dependencies = [
 [[package]]
 name = "streaming-input"
 version = "0.1.0"
+
+[[package]]
+name = "streaming-plugin-groups"
+version = "1.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "streaming-sandbox",
+ "streaming-security",
+]
 
 [[package]]
 name = "streaming-portable"

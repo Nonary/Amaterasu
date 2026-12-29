@@ -75,7 +75,12 @@ another compatible route on the pinned output.
   A blank, suspended or failed source invalidates the retained image.
 
 The command-line encoder check uses the built-in sources when no plugins
-are registered. Signed out-of-process capture observers remain Linux-only.
+are registered. The legacy `VIBESHINE_CAPTURE_HOOKS` route is Linux-only and queues completed
+capture metadata outside the capture loop during playback. On Linux and
+Windows x64 use [session capture reports](session-hooks.md#offer-encoder-hints-and-observe-capture)
+for a signed worker tied to the reviewed PLAY. It receives frame, idle and
+error metadata. [Approved portable media copies](../sdk/host/portable/session/isolated-media.md)
+require a separate grant for each source.
 For linked plugins, grant only trusted code access to the captured frames.
 
 ## Verify

@@ -71,6 +71,22 @@ class WindowsPackage(unittest.TestCase):
                 self.assertIn(b"vibeshine-core.exe", archive.read(prefix + "Amaterasu.cmd"))
                 self.assertIn(b"amaterasu-seat.exe", archive.read(prefix + "Start-Multiuser.ps1"))
 
+            helpers = ("libexec/streaming-peer-worker.exe", "vibeshine-module-state.exe")
+            for identifier, name in enumerate(helpers):
+                (root / f"built {identifier}.exe").write_bytes(name.encode("ascii"))
+            base = [sys.executable, "packaging/windows/package.py",
+                    "release/vibeshine-core.exe", "runtime", "with peers.zip"]
+            missing = subprocess.run(base + ["--peer-worker", "wrong.exe"], cwd=root,
+                                     stderr=subprocess.PIPE, check=False)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(b"missing package input", missing.stderr)
+            self.assertFalse((root / "with peers.zip").exists())
+            subprocess.run(base + ["--peer-worker", "built 0.exe", "--module-state", "built 1.exe"],
+                           cwd=root, check=True)
+            with ZipFile(root / "with peers.zip") as archive:
+                for name in helpers:
+                    self.assertEqual(archive.read(prefix + name), name.encode("ascii"))
+
 
 if __name__ == "__main__":
     unittest.main()

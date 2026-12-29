@@ -10,8 +10,10 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 | `session::FRAME_PLAN` | Propose one bounded SDR color transform per PLAY | Signed User worker at setup, host conversion during encoding |
 | [`session::processing`](#configure-user-processing) | Propose separate audio, relative mouse, gamepad and game launch settings | Signed User worker at PLAY, host applies the accepted settings |
 | `SessionHooks::event` | Follow PLAY, transport and application transitions | The same listener, in queue order |
+| [Isolated portable library](../sdk/host/portable/session/isolated-session.md) | Reuse v1 preparation, events and custom byte methods | Signed adapter and one library per worker |
+| [Signed capture and encoder policy](#offer-encoder-hints-and-observe-capture) | Suggest encoder options or observe capture and encoded metadata | User grants checked separately |
 | [Portable session library](#load-a-trusted-portable-session-library) | Suggest settings and receive events through the SDK's C ABI | A trusted listener in the host process |
-| [Portable media observer](#grant-access-to-media) | Inspect selected encoder input, coded video or Opus packets | A synchronous callback on the provider thread |
+| [Portable media observer](#grant-access-to-media) | Inspect selected encoder input, coded video or Opus packets | [Approved asynchronous copies](../sdk/host/portable/session/isolated-media.md) or a trusted synchronous callback |
 | `session::CURRENT` | Read the current attempt, retained game, application state and revision | A granted caller on the session broker |
 | `StreamHooks::application` | Attach helpers and rollback or retirement callbacks to the authorized launch | The trusted application provider thread |
 | `StreamHooks::{capture, encoder, input, audio}` | Inspect, transform or replace owned frames, input events, feedback and Opus packets | The trusted provider threads |
@@ -19,7 +21,7 @@ Start with the [controller profile](https://github.com/Nonary/Streaming-SDK/blob
 
 An unconfigured host keeps its existing behavior. The hook interfaces grant no stream admission, network or device authority. Trusted in-process code has the host's OS privileges. The host owns the launch target, codec negotiation, fallback, audit and final stream decision.
 
-A [third-party Root provider or layer](module-state.md#approve-a-third-party-root-plugin) can use the ordinary session interfaces. The [SDK fixture](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/native_provider.rs) proposes a stick deadzone at PLAY. Revoking the plugin excludes it from future callbacks. An already accepted `StreamPlan` stays fixed for that PLAY. The separately leased frame, audio, input, gamepad and launch plan hooks below remain User-only.
+A [third-party Root provider or layer](module-state.md#approve-a-third-party-root-plugin) can use the ordinary session interfaces. The [SDK fixture](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/native_provider.rs) proposes a stick deadzone at PLAY. Revoking the plugin excludes it from future callbacks. The runtime drops its leased controller settings on withdrawal. An encoder already opened may keep running for the current PLAY. The separately leased frame, audio, input, gamepad and launch plan hooks below remain User-only.
 
 ## Load a trusted portable session library
 
@@ -195,9 +197,9 @@ The host assigns a seat from the connection role. Combine it with `clients` to d
 
 Specify at least one selector. Use `gamepad_slots` only on registrations that participate in a gamepad plan hook. Each list accepts any listed value. All specified fields and every participating layer must agree. An omitted field adds no restriction. An empty list matches nothing. Missing client or seat identity fails the corresponding check. The host checks each PLAY, including resume, before calling the workers. Client and seat identifiers stay in the host.
 
-The four processing hooks also retain the graph's app and slot limits. Slot masks intersect and apply only to `gamepad_plan`. A reply selecting any unapproved slot is skipped. The [frame plan](#offer-a-cosmetic-frame-plan) uses its registration's selectors and retains its accepted matrix until the next PLAY.
+The processing hooks and metadata reports also retain the graph's app and slot limits. Slot masks intersect and apply only to `gamepad_plan`. A reply selecting any unapproved slot is skipped. The [frame plan](#offer-a-cosmetic-frame-plan) uses its registration's selectors and retains its accepted matrix while the approval and PLAY remain live.
 
-Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only the five plan hooks. File, network and other outbound permissions remain separate worker grants.
+Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only plan hooks and capture or encoder reports. File, network and other outbound permissions remain separate worker grants.
 
 ## Offer a cosmetic frame plan
 
@@ -205,9 +207,29 @@ Use separate registrations for ordinary services, legacy session preparation and
 2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Approve the exact deployment under **Plugins → Permissions**.
 3. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host. If other hooks are enabled, merge the provider and hook into the existing graph and review the changed graph.
 
-Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. The host freezes the coefficients until the next PLAY. Revocation stops further worker use. A running stream can keep coefficients it already received. Resume requests a fresh plan.
+Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. Revocation stops future use of the leased matrix. An encoder may need to reopen to clear a conversion setting. Already processed images cannot be recalled. Resume requests a fresh plan.
 
 The example mixes each SDR picture halfway toward red. The CPU hook transforms owned RGBA8 or BGRA8 pixels once, preserving alpha, padding and timing. Linux can fuse the matrix into selected DMA-BUF conversions. See [encoder coverage](encode.md). Unsupported inputs keep their colors. Remote Input keeps its blank handshake. A cosmetic hook cannot enforce redaction.
+
+## Offer encoder hints and observe capture
+
+Follow the [SDK policy worker guide](../sdk/host/sandbox-host.md#plans-and-reports)
+and merge [encoder_policy.json](../sdk/host/examples/encoder_policy.json) into
+the existing session graph. Replace the example app IDs with the intended
+ones. Each provider and participating layer must have the matching User grant.
+
+| Session hook | Operation on `streaming.worker/1` | Delivery |
+| --- | --- | --- |
+| `session.encoder_plan.v1` | `encoder_plan` | Optional low latency, intra refresh or one quality rectangle per contribution during PLAY setup |
+| `session.capture_observe.v1` | `capture_observe` | Frame geometry and timing, idle or failed capture |
+| `session.encoder_observe.v1` | `encoder_observe` | Metadata for completed coded pictures |
+
+The host chooses the codec, encoder and capture source. Unsupported hints
+can be skipped. Regions apply to one submission at a time, with up to 16
+per picture and QP changes limited to ±12. Revocation stops the leased hints.
+Report queues are bounded, lossy and independent of frame processing. Windows desktop reports require an eligible interactive account and the
+Default desktop. Reports retire when that desktop source changes. These
+grants never deliver pixel buffers, coded bytes or native handles.
 
 ## Delegate an exclusive launch to a worker
 
@@ -271,7 +293,7 @@ The host reads up to 1 MiB of JSON and constructs the graph once at startup. The
 
 ## Read state without subscribing
 
-On Linux a client protocol, extension or dialect graph already has a session monitor. A signed provider with an explicit `streaming.session/1 current` grant can call `session::CURRENT.call(host, &())` using the [worker connection](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs). The host records PLAY, pause and release even when the graph declares no session callbacks. Reading the snapshot does not require private storage or a dummy listener.
+On Linux and Windows x64 a client protocol, extension or dialect graph already has a session monitor. A signed provider with an explicit `streaming.session/1 current` grant can call `session::CURRENT.call(host, &())` using the [worker connection](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/session_hooks.rs). The host records PLAY, pause and release even when the graph declares no session callbacks. Reading the snapshot does not require private storage or a dummy listener.
 
 This snapshot follows the primary session, with one active attempt and one retained slot. Concurrent viewers, input connections and separate monitors still get their own lifecycle events. Starting or releasing them leaves the primary revision alone. A selected protocol needing its paired caller's connected streams can declare [a granted read](client-fork-gaps.md#reconcile-a-callers-live-streams). It cannot enumerate participants, identify the requesting peer, select a specific game or authorize a transition. A grant to the worker does not confer permission on a paired device. Use a separate device policy and caller-relative facts for a peer response.
 

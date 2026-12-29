@@ -7,11 +7,20 @@ param(
     [Parameter(Mandatory)][string] $OutputDirectory,
     [Parameter(Mandatory)][ValidateSet('Desktop', 'Elevated', 'System')] [string] $Mode,
     [switch] $Performance,
-    [switch] $IsolationOnly
+    [switch] $IsolationOnly,
+    # Only for a locally built and reviewed isolated-x264.exe. Runs the
+    # reference once outside the sandbox with synthetic images.
+    [switch] $CompareTrustedX264,
+    # Only for the two locally built and reviewed portable examples.
+    # Compares the primary C library with a trusted in-process load.
+    [switch] $CompareTrustedSessions
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Performance -and $IsolationOnly) { throw 'Choose either performance or isolation checks.' }
+if (($CompareTrustedX264 -or $CompareTrustedSessions) -and ($Mode -ne 'Desktop' -or $Performance -or $IsolationOnly)) {
+    throw 'Trusted comparisons are available only for full Desktop qualification.'
+}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -48,6 +57,8 @@ function Write-Report([string]$State) {
         mode = $Mode; session = $session; system = $identity.IsSystem; elevated = $admin
         os = [Environment]::OSVersion.Version.ToString()
         isolation_only = [bool]$IsolationOnly
+        trusted_x264_comparison = [bool]$CompareTrustedX264
+        trusted_session_comparison = [bool]$CompareTrustedSessions
         state = $State; results = $records.ToArray()
     }
     [IO.File]::WriteAllText((Join-Path $out 'report.json'), ($metadata | ConvertTo-Json -Depth 5), $utf8)
@@ -96,6 +107,8 @@ $env:VIBESHINE_TEST_QUALIFICATION_WORKER = Join-Path $Bin 'qualification_worker.
 $env:VIBESHINE_TEST_SESSION_WORKER = Join-Path $Bin 'session_hooks.exe'
 $env:VIBESHINE_TEST_PROCESSING_WORKER = Join-Path $Bin 'session_processing.exe'
 $env:VIBESHINE_TEST_FRAME_PLAN_WORKER = Join-Path $Bin 'frame_plan.exe'
+$env:VIBESHINE_TEST_ENCODER_POLICY = Join-Path $Bin 'encoder_policy.exe'
+$env:STREAMING_TEST_HOST_WORKERS = $Bin
 $env:VIBESHINE_TEST_PREPARE_WORKER = Join-Path $Bin 'qualification_prepare.exe'
 $env:VIBESHINE_TEST_NATIVE_PROVIDER = Join-Path $Bin 'native_provider.exe'
 $privileged = $Mode -ne 'Desktop'
@@ -125,6 +138,18 @@ try {
         Invoke-Fixture admin admin_display '' 'Admin display grants, scoped preparation, release'
         Invoke-Fixture session session_worker '' 'Signed session hook passed'
         Invoke-Fixture frame streaming_host_core "signed_frame_plan_requires_specific_authority_on_every_play $ignored" $passed
+        Invoke-Fixture clients streaming_host_core "tests::client_protocol::scoped:: $ignored" $passed
+        Invoke-Fixture encoder streaming_host_core "signed_encoder_authority_independent_reports_and_live_withdrawal signed_capture_metadata_tracks_only_live_play_source_and_revocation $ignored" 'test result: ok\. 2 passed'
+        if ($CompareTrustedSessions) {
+            $env:VIBESHINE_TEST_PORTABLE_ADAPTER = Join-Path $Bin 'streaming-session-worker.exe'
+            $env:VIBESHINE_TEST_SESSION_C = Join-Path $Bin 'session_plugin.dll'
+            $env:VIBESHINE_TEST_SESSION_PEER = Join-Path $Bin 'portable_peer.dll'
+            Invoke-Fixture portable streaming_host_core "signed_portable_session_libraries $ignored" 'test result: ok\. 2 passed'
+        }
+        if ($CompareTrustedX264) {
+            $env:VIBESHINE_TEST_X264_WORKER = Join-Path $Bin 'isolated-x264.exe'
+            Invoke-Fixture x264 streaming_host_core "signed_cpu_encoder_matches_same_executable_and_rechecks_approval $ignored" 'Signed x264 CPU worker matched the same executable'
+        }
         Invoke-Fixture endpoints streaming_host_core "signed_endpoint_plans $ignored" 'signed_endpoint_plans_bind_client_and_seat_at_each_play'
         Invoke-Fixture controls streaming_host_core "extensions::controls::tests:: launch_plan_ $serial" $passed
         Invoke-Fixture audio streaming_host_audio "opus::tests:: processing::tests:: wasapi::tests::invalid_render_endpoint --include-ignored $serial" 'test result: ok\. 4 passed; 0 failed; 0 ignored'

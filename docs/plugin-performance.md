@@ -58,10 +58,18 @@ cargo test --release --locked --manifest-path sdk/host-runtime/Cargo.toml --no-r
 cargo build --release --locked --message-format=json --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --example qualification_worker
 cargo build --release --locked --message-format=json -p vibeshine --example plugin_baseline
 cargo test --manifest-path sdk/host/Cargo.toml --release --locked --no-run --message-format=json --lib --features worker
-cargo build --manifest-path sdk/host/Cargo.toml --release --locked --message-format=json --features worker --example session_hooks --example session_processing --example frame_plan --example native_provider --example qualification_prepare
+cargo build --manifest-path sdk/host/Cargo.toml --release --locked --message-format=json --features worker --example session_hooks --example session_processing --example frame_plan --example encoder_policy --example client_primary --example client_dialect --example client_extension --example client_listener --example client_menu --example client_text --example client_access --example client_stages --example native_provider --example qualification_prepare
 ```
 
 For each Cargo artifact with a nonempty `executable` and target kind `lib`, `test` or `example`, copy that executable into a fresh bin directory as `<target.name>.exe`. Include the matching runtime DLLs and `libopus-0.dll`. In particular, `admin_display.exe` is the host integration test. Check hashes again at the destination. Keep the bin directory separate from test scratch data.
+
+Two comparisons are optional in full Desktop mode. Only supply locally
+reviewed builds. These tests deliberately run a reference outside the
+sandbox. Add `-CompareTrustedX264` with [isolated-x264.exe](../sdk/host/examples/isolated-x264/README.md)
+or `-CompareTrustedSessions` with [the session adapter and two C fixtures](../sdk/host/portable/session/isolated-session.md#check-a-reviewed-local-build).
+They cannot be combined with elevated, System, performance or isolation-only
+qualification. Verification checks the selected evidence and independently
+decodes the x264 keyframes when present.
 
 Run the [suite](../scripts/qualify_windows_plugins.ps1) and [verification](../scripts/verify_windows_plugins.py) once for each identity. Choose `Desktop` for a non-elevated interactive user, `Elevated` for an elevated administrator, and `System` for LocalSystem in session zero. Use a fresh PowerShell process for each run and follow the host's script policy. Use a new output directory each time. Run verification on the collected files with Python 3.10+ and FFmpeg.
 
