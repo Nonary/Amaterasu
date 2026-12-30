@@ -83,7 +83,7 @@ def collect(build, destination, lock, sqlite, crypto):
     if missing:
         raise ValueError("not independently linked: " + str(missing))
     cohort = hashlib.sha256(
-        output("rustc", "-vV").encode() + lock.read_bytes() + b"linux-default-debug-v1"
+        output("rustc", "-vV").encode() + lock.read_bytes() + b"linux-default-release-v1"
     ).hexdigest()
     (destination / "graph.json").write_text(
         json.dumps(dict(link=cohort, files=files), indent=2) + "\n"
@@ -236,7 +236,7 @@ def build(work):
     )
     env.update(
         RUSTFLAGS="-Cprefer-dynamic",
-        CARGO_PROFILE_DEV_DEBUG="0",
+        CARGO_PROFILE_RELEASE_LTO="false",
         AWS_LC_SYS_STATIC="0",
         LIBSQLITE3_SYS_USE_PKG_CONFIG="1",
         SQLITE3_LIB_DIR=str(work),
@@ -262,9 +262,10 @@ def build(work):
         "--target-dir",
         target,
         "--lib",
+        "--release",
     )
     (crypto,) = out.rglob("libaws_lc_*crypto.so")
-    collect(target / "debug", work / "image", lock, sqlite, crypto)
+    collect(target / "release", work / "image", lock, sqlite, crypto)
 
 
 if __name__ == "__main__":

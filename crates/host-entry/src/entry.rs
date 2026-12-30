@@ -2,6 +2,7 @@
 //! launcher owns verification, generation control and the readiness marker.
 #[path = "../../vibeshine-host/src/application.rs"]
 mod application;
+mod release_source;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -145,7 +146,7 @@ impl Selection {
                         } else {
                             "stage"
                         })
-                        .arg(feed);
+                        .arg(self.resolve_feed(feed)?);
                 }
                 if !command.args(tail).status()?.success() {
                     return Err(

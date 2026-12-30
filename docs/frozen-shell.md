@@ -45,3 +45,5 @@ The existing `crates/vibeshine-host` launcher calls `streaming_host_runtime::App
 4. Change the default packaging only after those tests pass and the transition has explicit approval. Retain the original test baselines. Pin the production launcher and roots separately and prove that subsequent signed module releases work on that same installation.
 
 The [production entry tests](../qualification/host-entry/README.md) exercise the current SDK, signed policy data, console and state compatibility in isolation. The compatibility launcher remains the default. These tests cannot satisfy the installed-shell release gate.
+
+The [production package trials](../qualification/production-v1/README.md) exercise the separately pinned executables and signed module selections. Their test data stays local. Keep the original test replay, production package evidence and installer qualification separate.

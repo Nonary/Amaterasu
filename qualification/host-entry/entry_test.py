@@ -30,7 +30,10 @@ if WIN:
     ]
     import windows_native as native
     import windows_service as service
-elif Path.cwd() != Path("/tmp") or not Path("/input/libamaterasu_host.so").exists():
+elif Path.cwd() != Path("/tmp") or not (
+    Path("/input/libamaterasu_host.so").exists()
+    or Path("/package/vibeshine-core").is_file()
+):
     raise RuntimeError("use the isolated entry test")
 else:
     sys.path[:0] = ["/producer", "/scripts", "/"]
@@ -113,11 +116,11 @@ def call_entry(folder, reject=False):
     return start(payload, len(payload), ready)
 
 
-def prepare():
-    if WIN:
+def prepare(installed=None):
+    if WIN and not installed:
         for seed in (BASE, NEXT):
             shutil.copytree(ROOT / seed, seed)
-    else:
+    elif not installed:
         fixtures.prepare()
     for name in ["device"] + [f"astra-device{i}" for i in range(1, 5)]:
         if WIN:
@@ -149,7 +152,7 @@ def prepare():
         conn.execute("INSERT INTO devices VALUES (?)", (cert,))
 
 
-def check(label, folder, limit, identity=None):
+def check(label, folder, limit, identity=None, installed=None):
     READY.unlink(missing_ok=True)
     cmd = (
         [
@@ -160,20 +163,27 @@ def check(label, folder, limit, identity=None):
             str(folder),
             release.digest(folder / "root.json"),
         ]
-        if folder
+        if folder and not installed
         else [LINKED, "serve", str(DB), "--init-port", "48989"]
     )
+    if installed:
+        cmd = [installed.host, "serve", str(DB), "--init-port", "48989"]
     log = Path(label + ".log")
     with log.open("wb") as out:
         p = subprocess.Popen(
             cmd,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+            if installed and WIN
+            else 0,
             stdout=out,
             stderr=out,
             env=None if folder else dict(os.environ, STREAMING_WEB_DIR=str(DIST)),
         )
     try:
         ca = wire.wait_for_host(p, timeout=16)
-        if folder:
+        if installed:
+            installed.audit(p, label)
+        elif folder:
             for _ in range(150):
                 if READY.exists() or p.poll() is not None:
                     break
@@ -205,6 +215,9 @@ def check(label, folder, limit, identity=None):
         assert status == 200 and info.findtext("PairStatus") == "1"
         uid = info.findtext("uniqueid")
         assert uid and (not identity or identity == (ca, uid))
+        if installed:
+            wire.titles(game, label)
+            installed.media(admin, game, label)
         if not identity:
             assert (
                 admin.call("/api/config", {"sunshine_name": "Entry Lab"}, "PATCH")[0]
@@ -248,34 +261,43 @@ def check(label, folder, limit, identity=None):
         raise
     finally:
         if p.poll() is None:
-            p.terminate()
+            if WIN and installed:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                    capture_output=True,
+                    timeout=15,
+                    check=True,
+                )
+            else:
+                p.terminate()
         p.wait(10)
-        if sys.exc_info()[0] is None:
+        if sys.exc_info()[0] is None and not (installed and WIN):
             assert p.returncode in ((0, 1) if WIN else (0, -signal.SIGTERM))
 
 
-def main():
+def main(installed=None):
     global machine, DB
     for port in (48984, 48989, 48990):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", port))
     DB = Path("core.sqlite").resolve()
-    prepare()
-    assert (
-        subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                __file__,
-                "base",
-                release.digest(BASE / "root.json"),
-                "bad",
-            ]
-        ).returncode
-        == 1
-    )
-    assert not READY.exists()
+    prepare(installed)
+    if not installed:
+        assert (
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    __file__,
+                    "base",
+                    release.digest(BASE / "root.json"),
+                    "bad",
+                ]
+            ).returncode
+            == 1
+        )
+        assert not READY.exists()
     if WIN:
         machine = native.Trial(ROOT)
         machine.prepare(DB)
@@ -287,6 +309,8 @@ def main():
                 break
             time.sleep(0.02)
         identity = check("compatibility", None, 2)
+        if installed:
+            return installed.exercise(identity)
         for label, folder, limit in [
             ("baseline", BASE, 2),
             ("updated", NEXT, 3),
