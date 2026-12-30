@@ -1,0 +1,14 @@
+[Unit]
+Description=Amaterasu core protected State SDK broker for UID %i
+
+[Service]
+ExecStart=/usr/local/libexec/vibeshine2/vibeshine-module-state protect-core %i
+Restart=on-failure
+RestartSec=2
+UMask=0077
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

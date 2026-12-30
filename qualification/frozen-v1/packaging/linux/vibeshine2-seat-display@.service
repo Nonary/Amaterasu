@@ -1,0 +1,27 @@
+[Unit]
+Description=Amaterasu private Vibeshine DRM output
+After=vibeshine2-vkms.service vibeshine-vkms.service
+
+[Service]
+ExecStart=/usr/local/libexec/vibeshine2/amaterasu-seat-display
+StandardInput=socket
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=strict
+StateDirectory=amaterasu-generations
+StateDirectoryMode=0700
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ReadWritePaths=/sys/kernel/config/vibeshine-drm /run/vibeshine/vkms-leases
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077

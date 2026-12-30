@@ -1,0 +1,8 @@
+{
+  "local": true,
+  "broker": true,
+  "local_viewer": ["seat-v1", "isolated"],
+  "worker_endpoints": ["capture", "input"],
+  "commands": ["linux-seat-check", "linux-seat-gamepads", "linux-seat-worker"],
+  "executable": "steam"
+}
