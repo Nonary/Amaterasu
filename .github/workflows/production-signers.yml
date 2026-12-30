@@ -1,0 +1,57 @@
+name: Verify production signing identities
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  prove:
+    if: github.repository == 'Nonary/Amaterasu' && github.ref == 'refs/heads/main'
+    environment: production-v1-${{ matrix.role }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: console
+            secret_name: AMATERASU_CONSOLE_ED25519
+            expected: '4d84accf5b33dce969af9677a0463b41b120bf9d4d81d90dc7f2ba47fe041c4e'
+          - role: native
+            secret_name: AMATERASU_NATIVE_ED25519
+            expected: '9c2170574e0d8e2e6769b08a5bea4964a9e9e31d18a16c4763921a7d4a059ad4'
+          - role: pairing
+            secret_name: AMATERASU_PAIRING_ED25519
+            expected: 'b2b3ce970366d09f5f28c7afda4bc491146bbb6ff4c3a7f3e58ceccda15ee60f'
+          - role: release
+            secret_name: AMATERASU_RELEASE_ED25519
+            expected: '2c599635918dd943613662b441a1d6b1e86365c9f635492121ab42f99fe277d7'
+          - role: release
+            secret_name: AMATERASU_RELEASE_NEXT_ED25519
+            expected: 'fdecc20c084f54916cc35c197a520a550ebdca441fdb4b94444b189e9c866611'
+          - role: root
+            secret_name: AMATERASU_ROOT_ED25519
+            expected: 'bfe3945b2af3a4ece9e6ac33c40043d7d7e70f1b5ec764787cff2c3fdad2805f'
+    steps:
+      - name: Check the public key and sign a fresh non-release challenge
+        env:
+          SIGNER: ${{ secrets[matrix.secret_name] }}
+          EXPECTED: ${{ matrix.expected }}
+        run: |
+          node <<'JS'
+          const crypto = require('node:crypto')
+          try {
+            const key = crypto.createPrivateKey(process.env.SIGNER)
+            delete process.env.SIGNER
+            const pub = crypto.createPublicKey(key)
+            const raw = Buffer.from(pub.export({format:'jwk'}).x, 'base64url')
+            if (key.asymmetricKeyType !== 'ed25519' || raw.toString('hex') !== process.env.EXPECTED) throw Error()
+            const challenge = Buffer.concat([Buffer.from('amaterasu/provision-check/v1'), crypto.randomBytes(32)])
+            if (!crypto.verify(null, challenge, pub, crypto.sign(null, challenge, key))) throw Error()
+            console.log('Signing identity verified')
+          } catch {
+            console.error('Signing identity missing or mismatched')
+            process.exitCode = 1
+          }
+          JS

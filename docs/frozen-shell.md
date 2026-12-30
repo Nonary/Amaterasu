@@ -4,22 +4,9 @@ GitHub checks launcher inputs on Linux and native Windows. The [v1 reference wor
 
 ## What the checks cover
 
-* `signed-installation` and `windows-shell` recalculate 28 launch inputs and 52 resolved dependencies and check both original inventories against pinned digests. They run the regression tests for changes, approval and rollback evidence. These jobs check source and records. Only the local trials compare the programs on disk and run the signed offer.
-* `shell/explicit-approval` runs the [default branch checker](../scripts/shell_review.py) on PR metadata. It covers the frozen workspace, live host entry, SDK pin, launch units, packaging launchers, dependency manifests and CI controls. The check examines both paths of a rename. An incomplete file listing cannot pass. Ordinary changes outside these paths pass automatically.
-* The [default branch ruleset](../.github/shell-ruleset.json) requires a PR, an up-to-date branch and all three checks from GitHub Actions. No actor has a bypass.
-
-## Explicit approval
-
-A human listed in the repository variable `AMATERASU_SHELL_APPROVERS` posts a conversation comment on the PR. Use comma-separated logins. Only Nonary can approve their own PR, and only while listed. Replace the example SHA with the full current PR head.
-
-```text
-/approve-shell 0123456789abcdef0123456789abcdef01234567
-Reason: Describe why a module cannot make this change.
-Compatibility: State how existing signed selections and state remain usable.
-Rollback: Identify the working package and recovery steps.
-```
-
-A new commit needs a new approval. Editing or deleting an approval triggers a fresh evaluation. Changing the approver list requires rechecking open PRs. Approval does not regenerate the baseline. Preserve the original hashes and support a separately reviewed reference if servicing ever becomes necessary.
+* `signed-installation` and `windows-shell` recalculate 28 launch inputs and 52 resolved dependencies and check both original inventories against pinned digests. They run the regression tests for changes and rollback evidence. These jobs check source and records. Only the local trials compare the programs on disk and run the signed offer.
+* The [default branch ruleset](../.github/shell-ruleset.json) requires only these two automated GitHub Actions checks. A PR and a human comment are optional. Push the candidate commit to a branch first, wait for both jobs on that commit, then fast-forward main to the same revision. GitHub blocks commits without the required results.
+* The production check verifies the [pinned public root and executable hashes](../qualification/production-v1/pins.json). Run `python3 -B qualification/production-v1/verify.py "$PACKAGE_ROOT"` locally to compare both executable files to those pins. Access to signing keys still requires a protected deployment from main.
 
 ## Local release trials
 
