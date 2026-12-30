@@ -2,8 +2,8 @@
 
 import hashlib
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PIN = "76f5b7ec2c578113839c1e97714841e0d1dfcdb1dd5c6d64c1d486802aa81dbe"

@@ -10,6 +10,7 @@ publish = false
 members = [
     "crates/multiuser",
     "crates/vibeshine-host",
+    "crates/host-entry",
     "crates/module-state",
 ]
 exclude = ["sdk/host-runtime", "sdk/abi", "sdk/modules", "sdk/host", "sdk/host-plugins", "tools/invariant-lints", "tools/invariant-lints/ui"]

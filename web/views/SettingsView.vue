@@ -60,7 +60,15 @@ function messageExists(key: string): boolean {
   return te(key) || te(key, 'en');
 }
 
+interface ModuleField extends SettingsField {
+  kind: 'number';
+  label: string;
+}
+
+const moduleFields = ref<ModuleField[]>([]);
+
 interface ConfigResponse extends Record<string, unknown> {
+  moduleFields?: ModuleField[];
   status?: boolean;
 }
 
@@ -354,7 +362,7 @@ const filteredGroups = computed(() => {
       .map<DisplaySettingsGroup>((group) => ({
         ...group,
         categoryId: settingsCategory.id,
-        fields: group.fields
+        fields: (group.id === 'network_security' ? [...group.fields, ...moduleFields.value] : group.fields)
           .map((field) => fieldForPlatform(field, hostPlatform.value))
           .filter((field) => {
             const matches =
@@ -480,7 +488,7 @@ function fieldIsInactive(field: SettingsField): boolean {
 }
 
 function fieldByKey(key: string): SettingsField | undefined {
-  return settingsFields.get(key);
+  return settingsFields.get(key) ?? moduleFields.value.find((field) => field.key === key);
 }
 
 function categoryLabel(id: string): string {
@@ -504,6 +512,8 @@ function groupDescription(id: string): string {
 }
 
 function fieldLabel(field: SettingsField): string {
+  const extension = moduleFields.value.find((candidate) => candidate.key === field.key);
+  if (extension) return extension.label;
   const configKey = `config.${field.key}`;
   const key =
     field.labelKey ??
@@ -776,8 +786,15 @@ async function load(latest?: ConfigResponse): Promise<void> {
     system.metadata = metadata;
     revision.value = Number(response.revision);
     restartAvailable.value = Boolean(response.restartRequired);
+    // Render bounded numeric controls only. Keep schema metadata out of PATCH.
+    moduleFields.value = (Array.isArray(response.moduleFields) ? response.moduleFields : []).filter(
+      (field) => field?.kind === 'number' && typeof field.label === 'string' &&
+        field.key === 'pairing_max_pending' && !settingsFields.has(field.key) &&
+        Object.hasOwn(response, field.key) && field.min === 1 && field.step === 1 &&
+        Number.isSafeInteger(field.max) && field.max! >= 1 && field.max! <= 8,
+    );
     const configured = normalizeConfiguredValues(
-      Object.fromEntries(Object.entries(response).filter(([key]) => !['status','revision','restartRequired'].includes(key))),
+      Object.fromEntries(Object.entries(response).filter(([key]) => !['status','revision','restartRequired','moduleFields'].includes(key))),
     );
     const defaults = { ...settingsDefaults };
     const buildNumber = Number(metadata.windows_build_number ?? 0);
@@ -857,10 +874,10 @@ function fieldDependencyLocked(field: SettingsField): boolean {
 async function save(): Promise<void> {
   if (!isDirty.value || saving.value || !saveAllowed.value) return;
   const invalid = dirtyKeys.value
-    .map((key) => ({ key, error: settingError(settingsFields.get(key), values[key]) }))
+    .map((key) => ({ key, error: settingError(fieldByKey(key), values[key]) }))
     .find((item) => item.error);
   if (invalid) {
-    error.value = `${fieldLabel(settingsFields.get(invalid.key)!)}: ${t(invalid.error!)}`;
+    error.value = `${fieldLabel(fieldByKey(invalid.key)!)}: ${t(invalid.error!)}`;
     return;
   }
   if (!form.value?.reportValidity()) return;
