@@ -7,6 +7,10 @@ permissions:
 
 jobs:
   verify:
+    env:
+      # Worker fixtures re-execute the test binary under the normal image limit.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,6 +29,7 @@ jobs:
           python3 -m unittest discover -s packaging/linux/proton -v
           python3 sdk/modules/host/display-engine/tests/placement_bridge.py -v
       - run: sudo apt-get update && sudo apt-get install -y clang bubblewrap ffmpeg libx264-dev libopus0 libavcodec-dev libavutil-dev libswscale-dev libva-dev libvulkan-dev libffmpeg-nvenc-dev libegl-dev libgles-dev libgbm-dev libdrm-dev
+      - run: sh sdk/scripts/ci-bubblewrap.sh
       - name: Check SDK operation coverage and host channels
         run: python3 -B sdk/scripts/check-sandbox.py --amaterasu .
       - run: pkg-config --exists egl gbm glesv2 libdrm

@@ -347,13 +347,13 @@ function start(action: UpdateAction, id?: string) {
   .package-policy select { grid-column: auto; grid-row: auto; min-block-size: 2.75rem; }
   .policy-description { padding: 0; }
 }
-@container updates (max-width: 21rem) {
+@container updates (max-width: 23rem) {
   .summary-actions:has(.vs-button + .vs-button) .vs-button:not(.quick-check) :deep(.vs-button__icon) { display: none; }
   .summary-actions .vs-button:not(.quick-check) { padding-inline: 0.375rem; }
 }
 @container updates (max-width: 19rem) {
   /* Use the inset for the refresh target without shrinking its hit area. */
-  .summary-actions:has(.quick-check) { margin-inline-start: -0.625rem; gap: 0.125rem; }
-  .summary-actions .quick-check + .vs-button { padding-inline: 0.25rem; }
+  .summary-actions:has(.quick-check) { margin-inline: -0.625rem; gap: 0.125rem; }
+  .summary-actions .quick-check ~ .vs-button { padding-inline: 0.125rem; }
 }
 </style>
