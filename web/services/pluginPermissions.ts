@@ -21,6 +21,7 @@ export interface Review {
   platform: string;
   revision: number;
   status: 'pending' | 'approved' | 'denied' | 'revoked' | 'unsupported';
+  automatic?: boolean;
   request: { level: 'user' | 'admin' | 'root'; required: Operation[]; optional: Operation[] };
   available: Operation[];
   approved: Operation[];
@@ -85,6 +86,7 @@ function validReview(r: Review): boolean {
     ['user', 'admin', 'root'].includes(r.request?.level) &&
     operations(r.request.required) && operations(r.request.optional) &&
     operations(r.approved) && operations(r.available) &&
+    (r.automatic === undefined || typeof r.automatic === 'boolean') &&
     (r.private_defaults === undefined || typeof r.private_defaults === 'boolean') &&
     (r.files === undefined || (!!r.files && typeof r.files === 'object' && !Array.isArray(r.files) &&
       Object.entries(r.files).every(([key, path]) => name.test(key) && typeof path === 'string'))) &&
