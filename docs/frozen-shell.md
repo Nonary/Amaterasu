@@ -56,3 +56,5 @@ The existing `crates/vibeshine-host` launcher calls `streaming_host_runtime::App
 2. Expose the current runtime through the versioned signed entry contract on a separate package path. Move independently replaceable providers, settings and pairing policy behind that contract while keeping the existing SDK features. Verify grants, state continuity and fallback for mixed generations.
 3. Test migration from a copy of each current installation, then test the real installer, rollback, desktop launch, machine vault, streaming and hardware restoration. Qualify macOS separately. The v1 evidence covers Linux x64 and Windows x64.
 4. Change the default packaging only after those tests pass and the transition has explicit approval. Retain the original test baselines. Pin the production launcher and roots separately and prove that subsequent signed module releases work on that same installation.
+
+The [production entry tests](../qualification/host-entry/README.md) exercise the current SDK, signed policy data, console and state compatibility in isolation. The compatibility launcher remains the default. These tests cannot satisfy the installed-shell release gate.

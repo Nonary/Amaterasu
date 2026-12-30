@@ -1,0 +1,31 @@
+[package]
+name = "amaterasu-host-entry"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["bundled", "desktop-text", "session-menu", "multiuser"]
+multiuser = ["streaming-host-runtime/multiuser"]
+session-menu = ["streaming-host-runtime/session-menu"]
+desktop-text = ["streaming-host-runtime/desktop-text"]
+bundled = ["streaming-host-runtime/bundled"]
+
+[lib]
+name = "amaterasu_host"
+path = "src/entry.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+hex = "0.4"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+streaming-host-runtime = { path = "../../sdk/host-runtime", default-features = false }
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+disallowed_methods = "deny"
