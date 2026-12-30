@@ -8,6 +8,7 @@ import subprocess
 CONTEXT = "shell/explicit-approval"
 PROTECTED = (
     "qualification/frozen-v1/",
+    "qualification/production-v1/",
     "crates/vibeshine-host/",
     ".github/workflows/",
     ".github/actions/",
