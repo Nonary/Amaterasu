@@ -209,6 +209,29 @@ The processing hooks and metadata reports also retain the graph's app and slot l
 
 Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only plan hooks and capture or encoder reports. File, network and other outbound permissions remain separate worker grants.
 
+## Process approved CPU frames
+
+Use the [signed CPU processor](../sdk/host-plugins/cpu-processor.md) for a worker that
+needs a complete packed BGRA8 SDR frame. The trusted host integration selects the
+source and calls `Config::review_for` followed by `open_for` after approval. Bind
+the approval to the application, source, dimensions, session and PLAY generation.
+Invalidate the live source on pause or desktop change.
+
+| Access | Input available to the worker | Use of returned pixels |
+| --- | --- | --- |
+| Read | Active pixels without row padding | Discarded |
+| Write | Zeroed image | Replace the current image |
+| Transform | Active pixels without row padding | Replace the current image |
+| Generate | Zeroed image with host-selected timing | Return a candidate for a separate host-owned output slot |
+
+In the trusted `StreamHooks::encoder` implementation, give `attach_desktop` the
+encoder hooks, actual stream IDs and a short timeout within the frame budget.
+It consumes the processor. Mismatched sessions and synthetic approvals cannot
+attach. The synchronous hook leaves the original intact on failure. For
+asynchronous use, submit one image and poll `try_take` on a processing thread.
+Generation uses `generate` separately. The stock encoder hook does not create
+additional transport slots. No processor is selected automatically.
+
 ## Offer a cosmetic frame plan
 
 1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan`. [Package and sign](module-state.md#approve-a-signed-worker) the executable and [manifest](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.manifest.json) as `example.color`.
