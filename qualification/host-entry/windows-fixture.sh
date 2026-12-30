@@ -12,7 +12,7 @@ mkdir "$dest"
 mkdir -p "$dest/packaging/modules/tests" "$dest/streaming-sdk/modules/web-console"
 v1=qualification/frozen-v1/packaging/modules
 cp "$v1"/{release,linkage}.py "$dest/packaging/modules/"
-cp "$v1"/tests/{windows_native,windows_service,wire}.py "$dest/packaging/modules/tests/"
+cp "$v1"/tests/{windows_layout,windows_native,windows_service,wire}.py "$dest/packaging/modules/tests/"
 cp sdk/modules/web-console/test-host.py "$dest/streaming-sdk/modules/web-console/"
 cp sdk/modules/web-console/pack.py "$dest"
 cp "$here"/{entry_test,entry_fixtures}.py "$dest"

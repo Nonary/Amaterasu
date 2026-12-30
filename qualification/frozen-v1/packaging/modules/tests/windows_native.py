@@ -21,6 +21,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+import windows_layout
 import windows_service as service
 
 OWNER = "builtin:vibeshine-core"
@@ -178,8 +179,9 @@ class Trial:
 
 @contextmanager
 def private_install():
-    folder = Path(tempfile.mkdtemp(prefix="amaterasu-native-"))
+    folder = Path(tempfile.mkdtemp(prefix="ama-", dir=windows_layout.profile_directory()))
     try:
+        service.event("private-install", directory=str(folder))
         yield folder
     finally:
         # Windows may briefly retain a mapping after the supervisor exits.
@@ -259,6 +261,7 @@ def main():
     with private_install() as work:
         target = work / "install"
         shutil.copytree(seed / "package", target)
+        windows_layout.check_install(target, seed / "feeds")
         local = work / "local"
         local.mkdir()
         os.environ["LOCALAPPDATA"] = str(local)

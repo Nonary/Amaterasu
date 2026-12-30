@@ -732,6 +732,7 @@ def main():
         parser.error("supply the Windows Moonlight receiver")
     sys.path.insert(0, str(HERE))
     import qualify
+    import windows_layout
 
     if not __debug__:
         raise ValueError("assertions are required for this gate")
@@ -743,11 +744,14 @@ def main():
         for k in os.environ
     ):
         raise ValueError("use a clean environment without host configuration")
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(
+        prefix="ama-", dir=windows_layout.profile_directory()
+    ) as folder:
         previous = Path.cwd()
         try:
             target = Path(folder) / "install"
             shutil.copytree(args.package, target)
+            windows_layout.check_install(target, args.feeds)
             exercise(
                 target,
                 args.feeds.resolve(),

@@ -32,6 +32,9 @@ class Installed:
             HERE / "client" / ("receiver.exe" if WIN else "receiver")
         ).is_file()
         self.verify()
+        if WIN:
+            longest = trial.native.windows_layout.check_install(self.package, OFFERS)
+            print("Longest native image path:", longest, "UTF-16 units", flush=True)
 
     def verify(self):
         assert trial.release.digest(self.host) == PIN[PLATFORM]
