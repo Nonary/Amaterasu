@@ -162,6 +162,14 @@ These optional hooks let a third-party worker propose settings at PLAY. The buil
 | `gamepad_plan` | Select local slots with a 16-bit mask, set a stick deadzone from 0 to 32767 and cap rumble and PCM haptics at 0 to 100%. Existing controller limits combine by largest deadzone and lowest amplitude. | Slot zero, 2400 deadzone, 60% rumble and 50% haptics |
 | `launch_plan` | Set either or both SDL defaults on the authorized direct game command for this app and generation. Explicit settings take precedence. | `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0` and `SDL_RENDER_VSYNC=0` |
 
+For app 44 the example also mixes 25% of the opposite audio channel before
+compression. The optional `crossfeed_percent` field accepts 0–50. Channel gain
+limits still apply. The gamepad plan uses `left_stick_percent`, `right_stick_percent`,
+`left_trigger_percent` and `right_trigger_percent` to reduce analog input on slot
+zero. Each accepts 0–100 and defaults to 100. `swap_feedback_channels` exchanges
+the low and high rumble channels and stereo haptic samples before applying the
+destination caps. Other slots keep their own settings.
+
 The graph's optional `processing.applications` list scopes all four hooks. An empty list disables them. `processing.gamepad_slots` limits the gamepad hook to a subset of slots in each stream. Bit 0 means local slot zero. A zero mask disables this hook. Omitted fields leave the corresponding scope unrestricted within existing authorizations. The review shows the configured app IDs and local gamepad slots. For more than 16 IDs, inspect the full list in the graph. Review again after changing the graph. These settings do not assign devices, change pairing permissions or restrict older `StreamPlan` and frame hooks.
 
 Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. The host keeps PCM, events, device handles, command lines and account details local. No worker request runs per sample, event or feedback poll.
