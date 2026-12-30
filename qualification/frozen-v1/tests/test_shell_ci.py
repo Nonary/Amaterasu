@@ -1,8 +1,7 @@
-"""Offline regressions for the trusted PR check and pinned release inputs."""
+"""Offline regressions for automated shell checks and pinned release inputs."""
 
 import io
 import json
-import os
 import sys
 import tarfile
 import tempfile
@@ -19,144 +18,24 @@ sys.path[:0] = [
 ]
 import qualify
 import release_candidate as candidate
-import shell_review as review
 
 HEAD = "a" * 40
-COMMAND = f"/approve-shell {HEAD}\nReason: fix startup\nCompatibility: v1\nRollback: restore v1"
 
 
-class ReviewTests(unittest.TestCase):
-    def setUp(self):
-        self.pr = {
-            "state": "open",
-            "base": {"ref": "main"},
-            "user": {"login": "author"},
-            "head": {"sha": HEAD},
-            "changed_files": 1,
-        }
-        self.files = [{"filename": "packaging/modules/shell-v1.json"}]
-        self.comments = [
-            {"id": 7, "user": {"login": "Reviewer", "type": "User"}, "body": COMMAND}
-        ]
-        self.states = []
-        self.enterContext(
-            patch.dict(
-                os.environ,
-                {
-                    "DEFAULT_BRANCH": "main",
-                    "PR_NUMBER": "3",
-                    "APPROVERS": "author, reviewer",
-                    "GITHUB_RUN_ID": "2",
-                    "GITHUB_SERVER_URL": "https://github.com",
-                    "GITHUB_REPOSITORY": "Nonary/Amaterasu",
-                },
-            )
-        )
-        self.enterContext(patch.object(review, "api", self.api))
-
-    def api(self, path, *, pages=False, **fields):
-        if fields:
-            self.assertEqual(path, "statuses/" + HEAD)
-            self.assertEqual(fields["context"], "shell/explicit-approval")
-            self.states.append(fields["state"])
-        elif path == "pulls/3":
-            return self.pr
-        else:
-            self.assertTrue(pages)
-            return {
-                "pulls/3/files?per_page=100": self.files,
-                "issues/3/comments?per_page=100": self.comments,
-            }[path]
-
-    def test_approved_then_revoked(self):
-        review.main()
-        self.assertEqual(self.states, ["pending", "success"])
-        self.comments.clear()
-        with self.assertRaises(SystemExit):
-            review.main()
-        self.assertEqual(self.states[-2:], ["pending", "failure"])
-
-    def test_unrelated_change_and_rename(self):
-        self.comments.clear()
-        self.files = [{"filename": "crates/host-config/src/policy.rs"}]
-        review.main()
-        self.assertEqual(self.states[-1], "success")
-        self.files[0]["previous_filename"] = "crates/amaterasu-shell/src/main.rs"
-        with self.assertRaises(SystemExit):
-            review.main()
-        self.assertEqual(self.states[-1], "failure")
-
-    def test_incomplete_list_cannot_pass(self):
-        self.pr["changed_files"] = 3001
-        with self.assertRaises(ValueError):
-            review.main()
-        self.assertEqual(self.states, ["pending"])
-
-    def test_unrelated_base_cannot_replace_status(self):
-        self.pr["base"]["ref"] = "dev"
-        review.main()
-        self.assertFalse(self.states)
-
-    def test_requires_independent_human_and_full_current_justification(self):
-        for login, kind, body in [
-            ("Author", "User", COMMAND),
-            ("stranger", "User", COMMAND),
-            ("reviewer", "Bot", COMMAND),
-            ("reviewer", "User", COMMAND.replace(HEAD, "b" * 40)),
-            ("reviewer", "User", COMMAND.replace(HEAD, HEAD[:8])),
-            ("reviewer", "User", COMMAND.replace("fix startup", " ")),
-            ("reviewer", "User", COMMAND.replace("Rollback:", "")),
-            ("reviewer", "User", COMMAND.replace("Compatibility:", "")),
-        ]:
-            with self.subTest(login=login, kind=kind, body=body):
-                comment = {"user": {"login": login, "type": kind}, "body": body}
-                self.assertIsNone(
-                    review.approval([comment], HEAD, "author", {"author", "reviewer"})
-                )
-        self.assertIsNone(review.approval(self.comments, HEAD, "author", set()))
-
-    def test_owner_must_still_post_the_exact_approval(self):
-        self.pr["user"]["login"] = "Nonary"
-        self.comments[0]["user"]["login"] = "Nonary"
-        with self.assertRaises(SystemExit):
-            review.main()
-        with patch.dict(os.environ, APPROVERS="Nonary"):
-            review.main()
-            self.assertEqual(self.states[-1], "success")
-            self.comments[0]["body"] = "Approved"
-            with self.assertRaises(SystemExit):
-                review.main()
-
-    def test_gate_covers_launchers_and_itself(self):
-        snapshot = json.loads((ROOT / "packaging/modules/shell-v1.json").read_bytes())
-        for name in snapshot["inputs"]:
-            if not name.startswith(("streaming-sdk/", "vibeshine-priority/")):
-                self.assertTrue(review.protected(name), name)
-        for name in (
-            "qualification/frozen-v1/scripts/check_shell.py",
-            "qualification/frozen-v1/reference/windows/reference.json",
-            "crates/vibeshine-host/src/main.rs",
-            "sdk",
-            "Cargo.lock",
-            "scripts/check_shell.py",
-            "scripts/shell_review.py",
-            "scripts/release_candidate.py",
-            ".github/workflows/shell-approval.yml",
-            ".github/workflows/frozen-shell.yml",
-            ".github/shell-ruleset.json",
-            "packaging/modules/tests/qualify.py",
-        ):
-            self.assertTrue(review.protected(name), name)
-        rules = json.loads((REPO / ".github/shell-ruleset.json").read_bytes())["rules"]
-        checks = next(
-            r["parameters"]["required_status_checks"]
-            for r in rules
-            if r["type"] == "required_status_checks"
-        )
+class RulesTests(unittest.TestCase):
+    def test_automated_checks_without_pr_or_comment(self):
+        config = json.loads((REPO / ".github/shell-ruleset.json").read_bytes())
+        self.assertEqual(config["enforcement"], "active")
+        self.assertEqual(config["bypass_actors"], [])
+        self.assertEqual(config["conditions"]["ref_name"]["include"], ["~DEFAULT_BRANCH"])
+        rules = config["rules"]
+        self.assertNotIn("pull_request", [rule["type"] for rule in rules])
+        (required,) = [r["parameters"] for r in rules if r["type"] == "required_status_checks"]
         self.assertEqual(
-            {c["context"] for c in checks},
-            {review.CONTEXT, "signed-installation", "windows-shell"},
+            {(c["context"], c["integration_id"]) for c in required["required_status_checks"]},
+            {("signed-installation", 15368), ("windows-shell", 15368)},
         )
+        self.assertFalse((REPO / ".github/workflows/shell-approval.yml").exists())
 
 
 class ReleaseTests(unittest.TestCase):
