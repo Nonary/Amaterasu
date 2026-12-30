@@ -1466,6 +1466,8 @@
       "title": "Permissions",
       "description": "Standard plugins run in a sandbox. Signed updates keep approved access within the same scope. New options stay off until you allow them.",
       "refresh": "Refresh permissions",
+      "automatic": "Automatic",
+      "local_playback": "Local playback access is limited to the features listed here. You can revoke it at any time.",
       "level": {
         "user": "Standard",
         "admin": "Standard · Host permissions",

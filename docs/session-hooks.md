@@ -209,6 +209,19 @@ The processing hooks and metadata reports also retain the graph's app and slot l
 
 Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only plan hooks and capture or encoder reports. File, network and other outbound permissions remain separate worker grants.
 
+## Automatic playback access
+
+In **Plugins → Permissions**, **Automatic** means the sandbox can run a
+local playback feature without a separate approval step. Expand the entry
+to see its scope or choose **Revoke** to stop it.
+
+Eligible signed User workers use one local role, such as a CPU frame
+processor, a frame or audio plan, or a capture or encoder metadata report.
+For example, a color filter can change the picture without access to your
+files or network. Additional requests, including optional access and device
+controls, still go through review. The host checks the signed package and
+the selected deployment on activation.
+
 ## Process approved CPU frames
 
 Use the [signed CPU processor](../sdk/host-plugins/cpu-processor.md) for a worker that
@@ -235,7 +248,7 @@ additional transport slots. No processor is selected automatically.
 ## Offer a cosmetic frame plan
 
 1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan`. [Package and sign](module-state.md#approve-a-signed-worker) the executable and [manifest](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.manifest.json) as `example.color`.
-2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Approve the exact deployment under **Plugins → Permissions**.
+2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Check the exact deployment under **Plugins → Permissions** and approve it if pending.
 3. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host. If other hooks are enabled, merge the provider and hook into the existing graph and review the changed graph.
 
 Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. Revocation stops future use of the leased matrix. An encoder may need to reopen to clear a conversion setting. Already processed images cannot be recalled. Resume requests a fresh plan.
