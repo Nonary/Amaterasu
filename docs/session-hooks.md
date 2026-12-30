@@ -215,8 +215,12 @@ In **Plugins → Permissions**, **Automatic** means the sandbox can run a
 local playback feature without a separate approval step. Expand the entry
 to see its scope or choose **Revoke** to stop it.
 
-Eligible signed User workers use one local role, such as a CPU frame
-processor, a frame or audio plan, or a capture or encoder metadata report.
+Eligible signed User workers can process CPU frames or combine local audio,
+frame and encoder plans with capture and encoder metadata reports.
+The host remembers the choice across plays for the same publisher, plugin,
+account, application and source scope. Each playback still needs a live
+source and a matching session ID and generation. A new playback cannot
+reuse a retired frame buffer.
 For example, a color filter can change the picture without access to your
 files or network. Additional requests, including optional access and device
 controls, still go through review. The host checks the signed package and

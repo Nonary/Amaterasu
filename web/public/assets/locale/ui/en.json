@@ -1464,7 +1464,7 @@
     },
     "permissions": {
       "title": "Permissions",
-      "description": "Standard plugins run in a sandbox. Signed updates keep approved access within the same scope. New options stay off until you allow them.",
+      "description": "Your approval carries over to future sessions and signed updates. New optional access stays off. You can revoke access here.",
       "refresh": "Refresh permissions",
       "automatic": "Automatic",
       "local_playback": "Local playback access is limited to the features listed here. You can revoke it at any time.",
@@ -1506,7 +1506,7 @@
       "granted": "Granted",
       "previously_granted": "Previously granted",
       "additional": "New access",
-      "compare": "Compare this update with the previous approval. Check the full selection before approving.",
+      "compare": "This update needs additional access. Your current version stays selected until you approve the changes below.",
       "unavailable": "Unavailable",
       "ungranted": "Not granted",
       "empty": "This package requests no additional operations.",
