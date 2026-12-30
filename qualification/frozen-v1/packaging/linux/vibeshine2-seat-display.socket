@@ -1,0 +1,14 @@
+[Unit]
+Description=Amaterasu private display allocation
+
+[Socket]
+ListenStream=/run/vibeshine-virtual-screen/seat.sock
+SocketUser=root
+SocketMode=0600
+RemoveOnStop=yes
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

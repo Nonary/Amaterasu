@@ -1,0 +1,16 @@
+[Unit]
+Description=UID-scoped Virtual Screen control for Amaterasu Core
+# This boot-time listener must not wait for the machine pool. Its workers do.
+
+[Socket]
+ListenStream=/run/vibeshine-virtual-screen/control.sock
+Accept=yes
+# An administrator must assign the one trusted unprivileged core UID.
+SocketUser=root
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
