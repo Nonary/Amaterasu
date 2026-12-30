@@ -249,12 +249,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_QUALIFICATION_WORKER = (Resolve-Path 'sdk/host-runtime/target/debug/examples/qualification_worker.exe').Path
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test worker_isolation --test admin_display --test permissions
+      # The runner's x265 4.3 port only builds 8-bit encoders. Pin the first
+      # multilib port and provide software AV1 decoding on GPU-less runners.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/vcpkg
+          ref: 93bae39b6f0e2f25ab5285edba4dc5065fde66a9
+          path: ci-vcpkg
+          persist-credentials: false
       - name: Provision the Windows FFmpeg encoder and decoder libraries
         shell: pwsh
         run: |
-          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
-          $installed = Join-Path $vcpkg 'installed/x64-windows'
-          & "$vcpkg/vcpkg.exe" install 'ffmpeg[ffmpeg,ffprobe,gpl,x264,x265,amf,qsv,nvcodec]:x64-windows' 'pkgconf:x64-windows'
+          $vcpkg = Join-Path $env:GITHUB_WORKSPACE 'ci-vcpkg'
+          $env:VCPKG_ROOT = $vcpkg
+          & "$vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Only the release DLLs are loaded by the Rust tests.
+          $overlay = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ffmpeg-triplets" -Force
+          $triplet = Join-Path $overlay.FullName 'x64-windows-ci.cmake'
+          Copy-Item "$vcpkg/triplets/x64-windows.cmake" $triplet
+          Add-Content $triplet 'set(VCPKG_BUILD_TYPE release)'
+          $installed = Join-Path $vcpkg 'installed/x64-windows-ci'
+          & "$vcpkg/vcpkg.exe" install "--overlay-triplets=$($overlay.FullName)" --triplet=x64-windows-ci 'ffmpeg[ffmpeg,ffprobe,gpl,x264,x265,dav1d,amf,qsv,nvcodec]' 'x265[multilib]' pkgconf
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $pkgconf = "$installed/tools/pkgconf/pkgconf.exe"
           $env:Path = "$installed/bin;$env:Path"
@@ -265,6 +281,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($encoder in 'libx264', 'libx265', 'h264_qsv', 'h264_amf', 'h264_mf') {
             if (-not ($encoders -match "\b$encoder\b")) { throw "Windows FFmpeg lacks $encoder" }
+          }
+          $formats = & "$installed/tools/ffmpeg/ffmpeg.exe" -hide_banner -h encoder=libx265 2>&1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($format in 'yuv420p10le', 'yuv444p10le') {
+            if (-not ($formats -match "\b$format\b")) { throw "Windows x265 lacks $format" }
+          }
+          $decoders = & "$installed/tools/ffmpeg/ffmpeg.exe" -hide_banner -decoders
+          if ($LASTEXITCODE -ne 0 -or -not ($decoders -match '\blibdav1d\b')) {
+            throw 'Windows FFmpeg lacks software AV1 decoding via libdav1d'
           }
           "PKG_CONFIG=$pkgconf" >> $env:GITHUB_ENV
           "PKG_CONFIG_LIBDIR=$($env:PKG_CONFIG_LIBDIR)" >> $env:GITHUB_ENV
