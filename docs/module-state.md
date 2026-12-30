@@ -190,7 +190,8 @@ A User or Admin approval covers signed updates under the same publisher key, mod
 | New optional access | Leave it off. The update can run without it. The console flags additional file reads even when the review is collapsed. |
 | v2 to v3 | If state or settings was withheld, review the newly required access. |
 | Optional becomes required | Continue if it was granted. Otherwise hold the update for review. |
-| Extra required access or a move from User to Admin | Keep the installed version selected. Review the new request, locally for Admin. |
+| New required private storage or a local audio, frame, encoder or capture plan | Continue within the same User deployment if the host offers the operation and no previously withheld option or new confirmation is involved. |
+| Other extra required access, such as a new network destination, or a move from User to Admin | Keep the installed version selected. Review the new request, locally for Admin. |
 | Different publisher, account, resource or connected route | Review a separate deployment. The new worker cannot borrow a grant from another scope. |
 | Native Root | Approve the exact package and graph and supply a new startup pin. |
 
