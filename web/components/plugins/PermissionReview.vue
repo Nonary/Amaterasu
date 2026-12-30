@@ -36,6 +36,7 @@ const tones: Record<Review['status'], StatusTone> = {
 const identity = computed(() => props.review.owner.split(':'));
 const root = computed(() => props.review.request.level === 'root');
 const approved = computed(() => props.review.status === 'approved');
+const automaticPlayback = computed(() => approved.value && props.review.request.level === 'user' && props.review.automatic === true);
 const editable = computed(() => props.review.request.level === 'user' && props.review.status !== 'unsupported');
 const extending = computed(() => approved.value && selected.value.length > 0);
 const missing = computed(() => props.review.request.required.some((op) => !has(props.review.available, op)));
@@ -105,6 +106,7 @@ function submit() {
       <code class="digest">{{ review.artifact.slice(0, 12) }}</code>
       <StatusBadge v-if="readNotice" compact :tone="readNotice === 'read_off' ? 'neutral' : 'warning'"
         :label="t('ui.permissions.' + readNotice)" />
+      <StatusBadge v-if="automaticPlayback" compact tone="info" :label="t('ui.permissions.automatic')" />
       <span class="level">{{ t('ui.permissions.level.' + review.request.level) }}</span>
       <StatusBadge compact :tone="tones[review.status]" :label="t('ui.permissions.status.' + review.status)" announce="polite" />
     </summary>
@@ -160,6 +162,7 @@ function submit() {
     <template v-else-if="review.status === 'unsupported'">
       <p v-if="!combinations?.some(rule => rule.action === 'deny')">{{ t('ui.permissions.unsupported') }}</p>
     </template>
+    <p v-else-if="review.status === 'approved' && automaticPlayback">{{ t('ui.permissions.local_playback') }}</p>
     <p v-else-if="review.status === 'approved'">
       {{ t(isolation?.active ? 'ui.permissions.change' : 'ui.permissions.activation') }}
     </p>

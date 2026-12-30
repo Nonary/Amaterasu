@@ -162,6 +162,14 @@ These optional hooks let a third-party worker propose settings at PLAY. The buil
 | `gamepad_plan` | Select local slots with a 16-bit mask, set a stick deadzone from 0 to 32767 and cap rumble and PCM haptics at 0 to 100%. Existing controller limits combine by largest deadzone and lowest amplitude. | Slot zero, 2400 deadzone, 60% rumble and 50% haptics |
 | `launch_plan` | Set either or both SDL defaults on the authorized direct game command for this app and generation. Explicit settings take precedence. | `SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS=0` and `SDL_RENDER_VSYNC=0` |
 
+For app 44 the example also mixes 25% of the opposite audio channel before
+compression. The optional `crossfeed_percent` field accepts 0–50. Channel gain
+limits still apply. The gamepad plan uses `left_stick_percent`, `right_stick_percent`,
+`left_trigger_percent` and `right_trigger_percent` to reduce analog input on slot
+zero. Each accepts 0–100 and defaults to 100. `swap_feedback_channels` exchanges
+the low and high rumble channels and stereo haptic samples before applying the
+destination caps. Other slots keep their own settings.
+
 The graph's optional `processing.applications` list scopes all four hooks. An empty list disables them. `processing.gamepad_slots` limits the gamepad hook to a subset of slots in each stream. Bit 0 means local slot zero. A zero mask disables this hook. Omitted fields leave the corresponding scope unrestricted within existing authorizations. The review shows the configured app IDs and local gamepad slots. For more than 16 IDs, inspect the full list in the graph. Review again after changing the graph. These settings do not assign devices, change pairing permissions or restrict older `StreamPlan` and frame hooks.
 
 Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. The host keeps PCM, events, device handles, command lines and account details local. No worker request runs per sample, event or feedback poll.
@@ -201,10 +209,50 @@ The processing hooks and metadata reports also retain the graph's app and slot l
 
 Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only plan hooks and capture or encoder reports. File, network and other outbound permissions remain separate worker grants.
 
+## Automatic playback access
+
+In **Plugins → Permissions**, **Automatic** means the sandbox can run a
+local playback feature without a separate approval step. Expand the entry
+to see its scope or choose **Revoke** to stop it.
+
+Eligible signed User workers can process CPU frames or combine local audio,
+frame and encoder plans with capture and encoder metadata reports.
+The host remembers the choice across plays for the same publisher, plugin,
+account, application and source scope. Each playback still needs a live
+source and a matching session ID and generation. A new playback cannot
+reuse a retired frame buffer.
+For example, a color filter can change the picture without access to your
+files or network. Additional requests, including optional access and device
+controls, still go through review. The host checks the signed package and
+the selected deployment on activation.
+
+## Process approved CPU frames
+
+Use the [signed CPU processor](../sdk/host-plugins/cpu-processor.md) for a worker that
+needs a complete packed BGRA8 SDR frame. The trusted host integration selects the
+source and calls `Config::review_for` followed by `open_for` after approval. Bind
+the approval to the application, source, dimensions, session and PLAY generation.
+Invalidate the live source on pause or desktop change.
+
+| Access | Input available to the worker | Use of returned pixels |
+| --- | --- | --- |
+| Read | Active pixels without row padding | Discarded |
+| Write | Zeroed image | Replace the current image |
+| Transform | Active pixels without row padding | Replace the current image |
+| Generate | Zeroed image with host-selected timing | Return a candidate for a separate host-owned output slot |
+
+In the trusted `StreamHooks::encoder` implementation, give `attach_desktop` the
+encoder hooks, actual stream IDs and a short timeout within the frame budget.
+It consumes the processor. Mismatched sessions and synthetic approvals cannot
+attach. The synchronous hook leaves the original intact on failure. For
+asynchronous use, submit one image and poll `try_take` on a processing thread.
+Generation uses `generate` separately. The stock encoder hook does not create
+additional transport slots. No processor is selected automatically.
+
 ## Offer a cosmetic frame plan
 
 1. Build the [SDK example](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.rs) with `cargo build --locked --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan`. [Package and sign](module-state.md#approve-a-signed-worker) the executable and [manifest](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.manifest.json) as `example.color`.
-2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Approve the exact deployment under **Plugins → Permissions**.
+2. Supply the package, detached signature and publisher pin at the paths in [frame_plan.json](https://github.com/Nonary/Streaming-SDK/blob/main/host/examples/frame_plan.json). Set an explicit non-root worker account for a root Linux host. Review with `vibeshine-module-state review-interfaces DATABASE frame_plan.json`. Check the exact deployment under **Plugins → Permissions** and approve it if pending.
 3. Set `VIBESHINE_SESSION_HOOKS` to the absolute graph path before starting the host. If other hooks are enabled, merge the provider and hook into the existing graph and review the changed graph.
 
 Only Moonlight can request the reserved hook. The provider and each participating layer need the User `frame_plan` grant. Missing grants, invalid replies and timeouts skip the contribution. The first valid matrix in registration order wins within the shared 100 ms PLAY budget. Revocation stops future use of the leased matrix. An encoder may need to reopen to clear a conversion setting. Already processed images cannot be recalled. Resume requests a fresh plan.
