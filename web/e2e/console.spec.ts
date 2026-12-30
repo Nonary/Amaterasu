@@ -179,7 +179,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
         reason: staleCause,
         outcome: 'The management operation fails. Other requests can continue.',
       }));
-      await expect(page.getByRole('region', { name: 'Drivers' }).getByText('Vibeshine VKMS')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Drivers' }).getByRole('heading', { name: 'Vibeshine VKMS', exact: true })).toBeVisible();
       await page.getByRole('spinbutton', { name: 'DRM card number' }).fill('1048575');
       const check = page.getByRole('button', { name: 'Check capture' });
       await expect(check).toBeDisabled();
