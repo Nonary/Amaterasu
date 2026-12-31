@@ -14,6 +14,7 @@ const unconfigured = computed(() => modules.value.filter((m) => !m.configured &&
 const hasSources = computed(() => modules.value.some((m) => m.configured));
 const offers = computed(() => modules.value.filter((m) => m.available).length);
 const rollback = ref<{ id: string; version: string }>();
+const rollbackHost = computed(() => modules.value.find((m) => m.id === rollback.value?.id)?.deployment);
 // Cancel a stale prompt if another administrator changes the selection.
 watch([status, unavailable, channel], ([, , current], [, , previous]) => {
   const target = rollback.value;
@@ -59,6 +60,9 @@ const summary = computed(() => {
       @dismiss="warning = undefined">{{ t('ui.packages.' + warning) }}</InlineAlert>
     <InlineAlert v-if="status?.error" tone="warning" announce="polite">{{ status.error }}</InlineAlert>
     <template v-if="report">
+      <InlineAlert v-if="report.unmatched_sources" tone="warning" announce="polite">
+        {{ t('ui.core_updates.unmatched', report.unmatched_sources) }}
+      </InlineAlert>
       <div v-if="channel" class="row policy">
         <div>
           <label for="core-channel"><UiIcon name="package" />{{ t('ui.core_updates.channel') }}</label>
@@ -93,9 +97,26 @@ const summary = computed(() => {
       <ul v-if="managed.length">
         <li v-for="m in managed" :key="m.id" class="row">
           <div>
-            <strong dir="ltr">{{ m.id }}</strong>
+            <strong dir="ltr">{{ m.deployment ? t('ui.core_updates.host') : m.id }}</strong>
             <span v-if="m.changed && !disabled && !status?.error" class="changed">{{ t('ui.core_updates.changed') }}</span>
-            <p>
+            <template v-if="m.deployment">
+              <p>
+                {{ t('ui.core_updates.running', { version: m.deployment.running, count: m.deployment.modules }) }}
+                <b v-if="m.available" dir="ltr"> → {{ m.available }}</b>
+              </p>
+              <p v-if="m.deployment.restart" class="changed">
+                {{ t('ui.core_updates.restart', { version: m.selected }) }}
+              </p>
+              <p v-else-if="m.deployment.failed" class="error">
+                {{ t('ui.core_updates.recovered', { version: m.deployment.failed }) }}
+              </p>
+              <details v-if="m.deployment.changes?.length" class="selection">
+                <summary>{{ t('ui.core_updates.changes', m.deployment.changes.length) }}</summary>
+                <p dir="ltr">{{ m.deployment.changes.join(', ') }}</p>
+              </details>
+              <p>{{ t('ui.core_updates.host_source') }}</p>
+            </template>
+            <p v-else>
               {{ t('ui.core_updates.selected', { version: m.selected }) }}
               <b v-if="m.available" dir="ltr"> → {{ m.available }}</b>
               <span v-if="m.bundled !== m.selected"> · {{ t('ui.core_updates.bundled', { version: m.bundled }) }}</span>
@@ -126,7 +147,7 @@ const summary = computed(() => {
       </details>
     </template>
     <ConfirmDialog :open="!!rollback" :title="t('ui.core_updates.confirm', { name: rollback?.id ?? '' })"
-      :description="t('ui.core_updates.restore')" :confirm-label="t('ui.core_updates.rollback')"
+      :description="rollbackHost ? t('ui.core_updates.restore_host', { modules: rollbackHost.rollback?.join(', ') }) : t('ui.core_updates.restore')" :confirm-label="t('ui.core_updates.rollback')"
       :busy="disabled" @update:open="rollback = undefined"
       @confirm="rollback && send({ action: 'rollback', id: rollback.id })" />
   </section>
@@ -142,6 +163,9 @@ const summary = computed(() => {
 ul, p { margin: 0; padding: 0; }
 .row, .actions, label { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .row { justify-content: space-between; gap: 0.75rem; padding: 0.875rem var(--inset); }
+.selection { margin-block: 0.35rem; overflow-wrap: anywhere; }
+.selection summary { cursor: pointer; font-size: 0.875rem; }
+.row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 header.row { padding-block: 1.25rem; }
 h2 {
   margin: 0 0 0.25rem;

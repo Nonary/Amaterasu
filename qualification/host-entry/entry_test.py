@@ -78,7 +78,7 @@ def call_entry(folder, reject=False):
             )
     else:
         release.verify_seed(folder, TARGET)
-    _, signed = release.read_release(folder / "release.json")
+    manifest, signed = release.read_release(folder / "release.json")
     modules = {k: json.loads(item["signed"]) for k, item in signed.items()}
     directory = folder.resolve().with_suffix(".image")
     directory.mkdir(exist_ok=True)
@@ -93,7 +93,7 @@ def call_entry(folder, reject=False):
         modules[POLICY]["grants"] = ["native"]
     payload = json.dumps(
         dict(
-            graph=dict(modules=modules, entry="host.entry"),
+            graph=dict(modules=modules, entry="host.entry", sequence=manifest["sequence"]),
             directory=str(directory),
             arguments=["serve", str(DB), "--init-port", "48989"]
             if WIN
@@ -152,7 +152,7 @@ def prepare(installed=None):
         conn.execute("INSERT INTO devices VALUES (?)", (cert,))
 
 
-def check(label, folder, limit, identity=None, installed=None):
+def check(label, folder, limit, identity=None, installed=None, *, maximum=5):
     READY.unlink(missing_ok=True)
     cmd = (
         [
@@ -229,7 +229,7 @@ def check(label, folder, limit, identity=None, installed=None):
             assert admin.request("/") == (DIST / "index.html").read_bytes()
         if folder == NEXT:
             assert config["moduleFields"][0]["key"] == FIELD and config[FIELD] == limit
-            assert admin.call("/api/config", {FIELD: 6}, "PATCH")[0] == 400
+            assert admin.call("/api/config", {FIELD: maximum + 1}, "PATCH")[0] == 400
         else:
             assert FIELD not in config
         wire.pairing(admin, label, limit)

@@ -1,6 +1,6 @@
 Amaterasu for Windows x64
 
-Extract this entire folder to a trusted location. Run Amaterasu.cmd as
+Extract this entire folder to a short, trusted path such as C:\Amaterasu. Run Amaterasu.cmd as
 administrator in the desktop session you want to stream. Open the HTTPS
 console address printed in the terminal and create the administrator account.
 Press Ctrl+C to stop the host.
@@ -15,6 +15,22 @@ Use the actual client's address. Check the printed ports if another host
 is running. Optional driver status is available with
 
     vibeshine-core.exe drivers check
+
+Signed updates
+
+Open Plugins > Core module updates. Amaterasu host shows the signed release
+and pending changes. When all streams are idle, restart to try the staged
+release. The launcher restores the previous selection if startup fails.
+Run these commands in an elevated prompt in this directory.
+
+    vibeshine-core.exe modules status
+    vibeshine-core.exe modules list
+    vibeshine-core.exe modules updater status
+
+The administrator can set AMATERASU_RELEASE_FEED to a trusted HTTPS or local
+release directory. An adjacent updates directory overrides the default
+public Windows x64 host feed. Keep the signed folder and launcher together.
+See docs/package-updates.md for staging, rollback and provider channels.
 
 For Sunshine virtual displays, install the optional display service once
 from an elevated Windows PowerShell in the extracted folder.

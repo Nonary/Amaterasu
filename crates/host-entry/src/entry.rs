@@ -2,6 +2,7 @@
 //! launcher owns verification, generation control and the readiness marker.
 #[path = "../../vibeshine-host/src/application.rs"]
 mod application;
+mod deployment;
 mod release_source;
 
 use serde::Deserialize;
@@ -11,13 +12,14 @@ use std::{
     io::Read,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::OnceLock,
 };
 use streaming_host_runtime::Error;
 
 type Ready = extern "C" fn() -> bool;
 static READY: OnceLock<Ready> = OnceLock::new();
+// The selected host receives authenticated console bytes, never a checkout path.
+const WEB_ROOT: &str = "";
 
 #[derive(Deserialize)]
 struct Selection {
@@ -29,6 +31,7 @@ struct Selection {
 
 #[derive(Deserialize)]
 struct Graph {
+    sequence: u64,
     entry: String,
     modules: BTreeMap<String, Module>,
 }
@@ -103,6 +106,10 @@ impl Selection {
     // graph operations must go through the same installed verifier as startup.
     fn generation(&self, args: &[String]) -> Result<bool, Error> {
         match args {
+            [action] if action == "status" => {
+                println!("{}", deployment::status()?);
+                return Ok(true);
+            }
             [action] if action == "list" => {
                 for (id, module) in &self.graph.modules {
                     let contracts = module
@@ -124,35 +131,13 @@ impl Selection {
             {
                 if let Some(id) = tail.first()
                     && !self.graph.modules.contains_key(id)
-                    && std::env::var_os("AMATERASU_RELEASE_FEED").is_none()
                 {
                     return Ok(false);
                 }
-                let mut command = Command::new(std::env::current_exe()?);
-                command.arg("generation");
-                if action == "rollback" {
-                    command.arg("rollback");
-                } else {
-                    let feed = PathBuf::from(
-                        std::env::var_os("AMATERASU_RELEASE_FEED")
-                            .ok_or("supply an absolute local signed release directory")?,
-                    );
-                    if !feed.is_absolute() {
-                        return Err("expected an absolute release path".into());
-                    }
-                    command
-                        .arg(if action == "check" {
-                            "inspect"
-                        } else {
-                            "stage"
-                        })
-                        .arg(self.resolve_feed(feed)?);
-                }
-                if !command.args(tail).status()?.success() {
-                    return Err(
-                        "the installed verifier rejected the requested generation operation".into(),
-                    );
-                }
+                println!(
+                    "{}",
+                    self.operation(action, tail.first().map(String::as_str))?
+                );
                 return Ok(true);
             }
             _ => {}
@@ -160,7 +145,7 @@ impl Selection {
         Ok(false)
     }
 
-    fn run(self, ready: Ready) -> Result<(), Error> {
+    fn run(mut self, ready: Ready) -> Result<(), Error> {
         let entry = self
             .graph
             .modules
@@ -184,8 +169,10 @@ impl Selection {
         if self.trial {
             READY.set(ready).map_err(|_| "duplicate trial callback")?;
         }
-        let args = service_args(self.arguments)?;
-        application::host().run_verified(args, &policy, console, confirm)
+        let args = service_args(std::mem::take(&mut self.arguments))?;
+        let app = application::host();
+        deployment::register(self)?;
+        app.run_verified_with_updates(args, &policy, console, confirm, Some(deployment::run))
     }
 }
 

@@ -235,7 +235,7 @@ def build(work):
         check=True,
     )
     env.update(
-        RUSTFLAGS="-Cprefer-dynamic",
+        CARGO_ENCODED_RUSTFLAGS=f"-Cprefer-dynamic\x1f--remap-path-prefix={work}=/amaterasu",
         CARGO_PROFILE_RELEASE_LTO="false",
         AWS_LC_SYS_STATIC="0",
         LIBSQLITE3_SYS_USE_PKG_CONFIG="1",

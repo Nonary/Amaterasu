@@ -19,6 +19,14 @@ interface CoreModule {
   available: string | null;
   can_rollback: boolean;
   changed: boolean;
+  deployment?: {
+    running: string;
+    restart: boolean;
+    modules: number;
+    changes: string[] | null;
+    rollback: string[] | null;
+    failed: number | null;
+  };
   error: string | null;
 }
 
@@ -30,6 +38,7 @@ interface Status {
     channel?: Channel | null;
     last_check: number | null;
     next_check: number | null;
+    unmatched_sources?: number;
     modules: CoreModule[];
   } | null;
 }

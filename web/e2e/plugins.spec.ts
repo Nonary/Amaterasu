@@ -1308,3 +1308,40 @@ test('application notices use the Amaterasu feed and respect the saved channel',
   await expect(page.getByText('Amaterasu 1.2.0-rc.2 is available')).toBeVisible();
   await expect(page.locator('.update-notice a')).toHaveAttribute('href', release('1.2.0-rc.2', true).html_url);
 });
+
+test('signed host updates show the affected modules and preserve running streams', async ({ page }) => {
+  const deployment = { running: '22', restart: false, modules: 28, failed: null,
+    changes: ['host.runtime', 'host.core'], rollback: ['host.runtime', 'host.core'] };
+  const host = { id: 'amaterasu.host', configured: true, bundled: '22', selected: '22',
+    available: '23' as string | null, changed: false, can_rollback: false, error: null, deployment };
+  const report = { mode: 'off', last_check: null, next_check: null, unmatched_sources: 10, modules: [host] };
+  const actions: unknown[] = [];
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
+    false, [plugin], async (route) => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        actions.push(body);
+        deployment.restart = body.action === 'update';
+        Object.assign(host, { available: null, selected: deployment.restart ? '23' : '22',
+          can_rollback: deployment.restart, changed: true });
+      }
+      return route.fulfill({ json: { report, busy: false, error: null } });
+    });
+  const panel = page.getByRole('region', { name: 'Core module updates' });
+  await expect(panel.getByText(/10 custom sources/)).toBeVisible();
+  await expect(panel.getByText(/Running release 22/)).toBeVisible();
+  await panel.getByText('View 2 changed modules').click();
+  await expect(panel.getByText('host.runtime, host.core')).toBeVisible();
+  await panel.getByRole('button', { name: 'Update amaterasu.host' }).click();
+  await expect(panel.getByText(/when streams are idle to load release 23/)).toBeVisible();
+  await expect(panel.getByText(/Running release 22/)).toBeVisible();
+  await expect(panel.getByLabel('Automatic module updates')).toHaveValue('off');
+  await page.setViewportSize({ width: 360, height: 780 });
+  await packageLayout(page, 'signed-host-mobile');
+  await panel.getByRole('button', { name: 'Roll back amaterasu.host' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText(/Affected modules include host.runtime, host.core/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Roll back', exact: true }).click();
+  await expect(panel.getByText(/when streams are idle/)).toHaveCount(0);
+  expect(actions).toEqual([{ action: 'update', id: host.id }, { action: 'rollback', id: host.id }]);
+});

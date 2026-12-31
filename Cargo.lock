@@ -18,6 +18,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "streaming-host-runtime",
+ "streaming-updates",
+ "tempfile",
 ]
 
 [[package]]

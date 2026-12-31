@@ -1,6 +1,81 @@
-# Frozen shell qualification
+# Signed host releases
 
-GitHub checks launcher inputs on Linux and native Windows. The [v1 reference workspace](../qualification/frozen-v1) contains the original shell source, launch inputs, locked dependency graph, test drivers and per-file hashes. It has no prebuilt executables, replay archives or signing keys. Changes to this workspace do not replace an installed executable.
+The Windows and Linux x64 packages use one pinned v1 executable per platform. It authenticates a complete selection, keeps each process on its own files and supervises the next start. The product entry, SDK runtime, updater, native providers and console are selected modules. The [operator guide](package-updates.md#core-modules) covers checking, installing and rolling back an offer.
+
+The frozen contract covers the host process. A change to the bootstrap protocol or loader itself still requires a launcher migration. Drivers, privileged services, desktop launchers and optional external codec dependencies are packaged separately. Ordinary Cargo builds of `vibeshine-host` are linked development and compatibility tools.
+
+## Prepare a release
+
+Start with the previous authenticated package for the same architecture and authority. It contains the retained executable and `signed/vibeshine-core/{root.json,release.json,objects/}`, plus `roots.json` after rotation. The production [pin inventory](../qualification/production-v1/pins.json) is checked before assembly. Git contains public pins and the [reference source](../qualification/frozen-v1), without the executables or private keys. Preserve the previous package and keep keys outside both input and output directories.
+
+Use Python 3.12 or later with cryptography 41 or later, binutils for Linux and LLVM's `llvm-readobj` for Windows. Use the locked dependencies and the [qualified toolchains](../qualification/production-v1/README.md#native-delivery). Commands below run from the Amaterasu checkout. Use `linux` or `windows` for `$platform` and absolute paths outside the checkout for build and release directories. Check the current package first.
+
+```sh
+python3 -B packaging/frozen.py "$platform" "$base" verify
+```
+
+For an independent UI update, build the console and endorse it with the console and release authorities. Use a fresh sequence above the highest issued for the platform, including failed and rolled-back offers. Repeat `--key` as required by the current quorum.
+
+```sh
+npm ci --prefix web
+npm run build --prefix web
+python3 -B packaging/frozen.py "$platform" "$base" compose "$out" \
+  --sequence "$sequence" --web web/dist \
+  --key "console=$console_key" --key "release=$release_key"
+```
+
+For pairing capacity alone, use `--policy updates/host.pairing-policy.json` and `--key "pairing=$pairing_key"` in place of the web arguments. The selected SDK validates the policy. Neither data update requires a Rust build.
+
+For native changes, build only the loadable image. Linux requires patchelf. The Windows cross-build uses the GNU toolchain on Linux, Rust nightly 2026-08-20, `MINGW_ROOT`, `WINDOWS_SYSROOT` and `WINDOWS_MEDIA` as described in [build-host](../packaging/build-host). Pre-fetch locked dependencies before using the offline build.
+
+```sh
+bash packaging/build-host "$platform" "$work" --image-only
+python3 -B packaging/frozen.py "$platform" "$base" compose "$out" \
+  --sequence "$sequence" --image "$work/image" --only host.encode \
+  --key "native=$native_key" --key "release=$release_key"
+```
+
+Use `--only` for a compatible existing library. Repeat it for a small group or omit it for the complete native build. A compiler, dependency, ABI or interface change can require coordinated replacements. Inspect the reported IDs and test the mixed selection. Import checks alone cannot verify Rust data layouts. The runtime invokes providers and retains ownership of permissions and resources. Native modules run with host privileges.
+
+## Deliver an update or a fresh installation
+
+The producer emits `$out/offer` with the full signed selection and only the changed objects. Supply this directory to installations on the exact base. For clients skipping releases, serve all objects from `$out/$platform/signed/vibeshine-core`. The updater fetches only the ones it lacks. For an HTTPS repository, put content at `objects/<sha256>` before making `release.json` visible. Never mix the two platforms in one directory. Test a new offer in isolation before distribution.
+
+On Linux, ship the [Virtual Screen installer](linux-vkms.md#install-the-capture-broker) alongside native releases for hosts using capture. The full helper build needs curl, patch and a C++20 compiler. To build offline, set `VIBESHINE_VKMS_ARCHIVE` to the pinned libvirtualdisplay tarball. Its digest is checked before extraction.
+
+For a fresh install use `$out/$platform`. Build helpers by running `bash packaging/build-host "$platform" "$work"` without `--image-only` in a new directory. Use the matching packager.
+
+```sh
+python3 -B packaging/linux/package.py "$out/linux" "$work/helpers/release" "$destdir"
+helpers="$work/helpers/x86_64-pc-windows-gnu/release"
+python3 -B packaging/windows/package.py "$out/windows" "$WINDOWS_MEDIA" "$zip" \
+  --helpers "$helpers" --module-state "$helpers/vibeshine-module-state.exe"
+```
+
+The [Linux service](web-console.md#persistent-linux-service) uses the staged tree. Add `--pyrowave "$codec"` for the optional output of `packaging/linux/build-pyrowave`. For Windows, extract the ZIP into a short trusted directory and use that verified tree for [MSI authoring](../packaging/windows/setup/README.md). The Windows package preflight also checks the default Program Files image path budget.
+
+## Publish the built-in feeds
+
+After testing both packages, publish each platform from its full signed seed with GitHub CLI access to Nonary/Amaterasu-Modules. Run one publisher at a time for each platform.
+
+```sh
+python3 -I -B packaging/publish-host.py "$platform" "$out/$platform"
+```
+
+The publisher verifies the package and checks the existing release sequence. It uploads missing objects to the fixed `host-v1-linux-x64` or `host-v1-windows-x64` release, verifies their GitHub digests, then replaces `release.json`. Initial provisioning alone uses `--initialize` to prepare a draft. Keep older objects available to clients finishing downloads. GitHub assets use digest basenames. Custom mirrors retain the `objects/` directory layout.
+
+## Keep a release available
+
+Release envelopes are valid for 30 days for new installations and offers. Already accepted selections remain valid for startup. To keep a feed available without changing any module, use the latest valid package and a fresh sequence before the envelope expires.
+
+```sh
+python3 -B packaging/frozen.py "$platform" "$base" compose "$out" \
+  --sequence "$sequence" --renew --key "release=$release_key"
+```
+
+Replace only the feed's `release.json` from `$out/offer` and keep the existing objects available. A host with the same modules sees no change or restart. Retain `$out/$platform` as the new base for installers and future updates. The command preserves all module versions, signatures and bytes.
+
+If an envelope has already expired, use the [seed refresh procedure](../qualification/production-v1/README.md#signing) first. A same-sequence refresh is for creating a fresh seed. An existing host can reject a different envelope with a previously accepted sequence.
 
 ## What the checks cover
 
@@ -27,16 +102,3 @@ python -B scripts/replay.py --package "$PACKAGE" --archive "$ARCHIVE" --pin "$PI
 The trial verifies the original deployment, stages the exact signed offer and checks live selection, client continuity, application listing, policy behavior when requested and rollback. It produces a local `receipt.json` only after success. Keep all detailed logs private.
 
 Local replay is optional. Keep receipts for troubleshooting or comparing builds. Tags and releases do not require manual replay statuses or an approver list. Passing the automated checks alone does not prove that either installed application was replayed.
-
-## Migration plan for the current host
-
-The existing `crates/vibeshine-host` launcher calls `streaming_host_runtime::Application::run` from the pinned `sdk/host-runtime`. That product currently links runtime behavior. A passing v1 reference check cannot establish that the production package uses the v1 loader.
-
-1. Keep the current SDK and product as the compatibility baseline. Inventory the live startup, channels, admin and state paths, signed workers and each operating system's packaging. Pin the current installed bytes and compare those behaviors with the reference trials.
-2. Expose the current runtime through the versioned signed entry contract on a separate package path. Move independently replaceable providers, settings and pairing policy behind that contract while keeping the existing SDK features. Verify grants, state continuity and fallback for mixed generations.
-3. Test migration from a copy of each current installation, then test the real installer, rollback, desktop launch, machine vault, streaming and hardware restoration. Qualify macOS separately. The v1 evidence covers Linux x64 and Windows x64.
-4. Change the default packaging only after those tests pass and the transition has explicit approval. Retain the original test baselines. Pin the production launcher and roots separately and prove that subsequent signed module releases work on that same installation.
-
-The [production entry tests](../qualification/host-entry/README.md) exercise the current SDK, signed policy data, console and state compatibility in isolation. The compatibility launcher remains the default. These tests do not exercise a deployed frozen shell.
-
-The [production package trials](../qualification/production-v1/README.md) exercise the separately pinned executables and signed module selections. Their test data stays local. Keep the original test replay, production package evidence and installer qualification separate.

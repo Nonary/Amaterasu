@@ -1,6 +1,6 @@
 # Amaterasu Setup
 
-AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.0 release includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
+AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.6 candidate includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
 
 | Setting | Value |
 | --- | --- |
@@ -10,6 +10,10 @@ AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming 
 | Machine options | HKLM\SOFTWARE\Amaterasu\Setup |
 | User profile | %LOCALAPPDATA%\Amaterasu\state.sqlite |
 | Display service | AmaterasuDisplay in %ProgramFiles%\AmaterasuDisplay |
+
+## Windows beta qualification
+
+Stage the signed [Windows x64 package](../../../docs/frozen-shell.md#deliver-an-update-or-a-fresh-installation) with its matching `--helpers` and `--module-state` arguments. The linked development executable from Build-GnuHost.ps1 does not pass the production pin check. Use `tests/Smoke.ps1 -Upgrade` for an existing older MSI and the ordinary smoke test for a clean machine. Both tests stop before installation.
 
 ## The installed experience
 
@@ -30,10 +34,7 @@ The eleven files listed in drivers.sha256 belong to the Core MSI feature. Driver
 
 ## Build and test
 
-The MSI stage accepts the fixed FFmpeg and Opus DLL list. A [portable
-ZIP](../../../docs/package-updates.md) built with additional locked runtime
-DLLs cannot be used as this installer stage. Use a runtime that satisfies
-the MSI list and test it without the compiler toolchain on PATH.
+Use the [frozen x64 package](../../../docs/frozen-shell.md) as the MSI stage. The setup build verifies the launcher, root, signed selection, objects and media imports with Python 3.12+, cryptography 41+ and LLVM's `llvm-readobj` on PATH. The authoring tool checks the copied object list and hashes again. Keep the default short Program Files path. The MSI excludes loose web assets, runtime media DLLs, generated selections and operator state.
 
 Use an independently verified Amaterasu-Windows-x64 tree and the corresponding signed driver directory. Never harvest a running host. The Windows build needs MSVC 14.44, the Windows 10.0.26100.0 SDK with SignTool, and the tools in [SETUP.md](SETUP.md). Build-Drivers.ps1 checks the pinned file list, catalog publishers and every INF, DLL and SYS catalog membership before compiling the native action. In Windows PowerShell, from this directory run
 

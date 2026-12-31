@@ -4,7 +4,7 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 prod=$(realpath "$1")
 case "${2:-installed}" in
-  installed|feed_test|integrate_test|interruption) script="${2:-installed}" ;;
+  installed|feed_test|integrate_test|interruption|package_trial) script="${2:-installed}" ;;
   *) exit 2 ;;
 esac
 entry="$PWD/qualification/host-entry"
@@ -29,6 +29,7 @@ bwrap --unshare-all --uid 0 --gid 0 --die-with-parent --tmpfs / \
   --ro-bind-try "$prod/reject/linux" /reject \
   --ro-bind "$here/integrate_test.py" /integrate_test.py \
   --ro-bind "$here/feed_test.py" /feed_test.py \
+  --ro-bind "$here/package_trial.py" /package_trial.py \
   --ro-bind "$here/installed.py" /installed.py \
   --clearenv --setenv PATH /usr/bin --setenv HOME /home/test \
   --setenv LANG C.UTF-8 --chdir /tmp /usr/bin/python3 -I -B "/$script.py"

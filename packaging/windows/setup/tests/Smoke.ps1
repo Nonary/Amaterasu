@@ -5,6 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Compiler,
+    [switch]$Upgrade,
     [switch]$ScenariosOnly
 )
 Set-StrictMode -Version Latest
@@ -43,7 +44,7 @@ try {
     }
     Compile @('/target:exe','/out:NativeEntry.exe',"/win32manifest:$root\setup.manifest",
         "/r:$framework\WPF\UIAutomationTypes.dll","/r:$framework\WPF\UIAutomationProvider.dll","$root\tests\NativeEntry.cs")
-    & .\NativeEntry.exe $setup
+    if ($Upgrade) { & .\NativeEntry.exe $setup --upgrade } else { & .\NativeEntry.exe $setup }
     if ($LASTEXITCODE) { throw 'Native entry test failed' }
     "WPF renders and scenario reports in $pwd\renders"
 } finally { Pop-Location }

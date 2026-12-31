@@ -28,7 +28,7 @@ if ($Peer.AddressFamily -ne 'InterNetwork' -or $Peer.Equals([ipaddress]::Any)) {
 }
 if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
 $exe = Join-Path $PSScriptRoot 'vibeshine-core.exe'
-foreach ($name in 'vibeshine-core.exe','streaming-host-remote-hdr.exe','web\index.html','ChildDesktop.cs') {
+foreach ($name in 'vibeshine-core.exe','streaming-host-remote-hdr.exe','signed\vibeshine-core\release.json','ChildDesktop.cs') {
     if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)) {
         throw "Missing package file $name"
     }
@@ -368,7 +368,6 @@ try {
         $worker.StartInfo.EnvironmentVariables.Remove('VIBESHINE_MULTIUSER_PROFILE')
         if ($secondary) { $worker.StartInfo.EnvironmentVariables['VIBESHINE_MULTIUSER_PROFILE'] = '1' }
     }
-    $worker.StartInfo.EnvironmentVariables['STREAMING_WEB_DIR'] = Join-Path $PSScriptRoot 'web'
     $worker.StartInfo.EnvironmentVariables['VIBESHINE_DESKTOP_TEXT_GRANTS'] = '[]'
     $worker.StartInfo.EnvironmentVariables['VIBESHINE_MULTIUSER_SUPERVISED'] = '1'
     $worker.StartInfo.Arguments = "serve ""$(Join-Path $state 'state.sqlite')"" --init-port $Port $Peer"

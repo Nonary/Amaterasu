@@ -1,0 +1,18 @@
+#!/bin/bash
+# Local host deployments, including those that replace only the signed image.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cargo_cmd=(cargo)
+target=${CARGO_TARGET_DIR:-sdk/modules/target}
+if command -v codex-project-build >/dev/null; then
+    cargo_cmd=(codex-project-build cargo)
+    target=$(codex-project-build cargo-dir)
+fi
+broker=streaming-host-virtual-screen-capture
+"${cargo_cmd[@]}" build --locked --offline --release --manifest-path sdk/modules/Cargo.toml \
+    -p streaming-host-virtual-screen --bin "$broker"
+install -m 0755 "$target/release/$broker" "$work/"
+bash packaging/linux/build-control-helpers "$work"
+sudo python3 -I packaging/linux/install-virtual-screen.py "$(id -u)" --helpers "$work" "$@"

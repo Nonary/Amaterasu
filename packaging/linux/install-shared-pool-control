@@ -74,12 +74,7 @@ existing_exec=$(systemctl show -p ExecStart --value "$instance")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 stage "$work" "$package_dir"
-cat >"$work/managed-helper.conf" <<'EOF'
-[Service]
-ExecStart=
-ExecStart=/usr/local/libexec/vibeshine2/vkms/vibeshine-vkms-peercred /usr/local/libexec/vibeshine2/vkms/vibeshine-vkms control
-RuntimeMaxSec=infinity
-EOF
+cp "$package_dir/shared-pool/vibeshine2-core-control@.service.d/managed-helper.conf" "$work/managed-helper.conf"
 sources=("$work/upstream/linux/packaging/vibeshine-vkms" "$work/vibeshine-vkms-peercred" "$work/managed-helper.conf")
 targets=("$helpers/vibeshine-vkms" "$helpers/vibeshine-vkms-peercred" "$dropin")
 modes=(755 755 644)

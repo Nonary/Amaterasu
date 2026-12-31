@@ -57,10 +57,10 @@ internal sealed class Package {
             if (Regex.IsMatch(lower, @"(^|/)(portable\.dat|data|logs?|profiles?|config|users?|cache|state)(/|$)|\.(sqlite.*|db|log|pair|pem|key|pfx|pending|ini|conf|dmp|bak|tmp|lnk|zip|pdb)$"))
                 throw new IOException("Unexpected runtime state: " + rel);
             bool expected = Host ?
-                Regex.IsMatch(lower, @"^(drivers/(display/sunshinevirtualdisplaydriver\.(cat|dll|inf)|usbip/(usbip2_(ude|filter)\.(cat|sys|inf)|release-lock\.json|license\.txt))|web/.+\.(js|json|css|ico|svg|webmanifest|png|webp|woff2|html|txt)|docs/.+\.(md|txt)|licenses/.+\.txt|addons/amaterasuseat\.addon64|amaterasu-worker\.ps1|managedseatcontroller\.(cs|ps1)|set-multiseataccount\.ps1|(amaterasu(-seat)?|streaming-host-(display|remote-hdr))\.exe|vibeshine-core\.exe|amaterasu\.cmd|start-multiuser\.ps1|start-profilegame\.ps1|childdesktop\.cs|install-displayservice\.ps1|getting started\.txt|readme\.txt|avcodec-63\.dll|avutil-61\.dll|swresample-7\.dll|swscale-10\.dll|libopus-0\.dll)$") :
+                Regex.IsMatch(lower, @"^(drivers/(display/sunshinevirtualdisplaydriver\.(cat|dll|inf)|usbip/(usbip2_(ude|filter)\.(cat|sys|inf)|release-lock\.json|license\.txt))|signed/vibeshine-core/((root|roots|release)\.json|objects/[0-9a-f]{64})|docs/.+\.(md|txt)|licenses/.+\.txt|addons/amaterasuseat\.addon64|amaterasu-worker\.ps1|managedseatcontroller\.(cs|ps1)|set-multiseataccount\.ps1|(amaterasu(-seat)?|streaming-host-(display|remote-hdr))\.exe|vibeshine-core\.exe|amaterasu\.cmd|start-multiuser\.ps1|start-profilegame\.ps1|childdesktop\.cs|install-displayservice\.ps1|getting started\.txt|readme\.txt)$") :
                 Regex.IsMatch(lower, @"^(tsuki(-ui-backend)?\.exe|[^/]+\.dll|license[^/]*(/.*)?|core-plugins/[^/]+\.(json|dll)|ui/(tsuki\.exe|license[^/]*|inter-ofl\.txt|[^/]+\.dll|core-plugins/[^/]+\.(json|rcc)|(generic|iconengines|imageformats|networkinformation|platforms|qml|qmltooling|tls|translations)/(.+\.(dll|png|qml|qm|qmltypes|js)|.+/qmldir)))$");
             // Optional SDK helpers have fixed locations and the same x64 PE checks as the backend.
-            if (lower == "libexec/streaming-peer-worker.exe" || (Host && lower == "vibeshine-module-state.exe"))
+            if (lower == "installerupdates.exe" || lower == "libexec/streaming-peer-worker.exe" || (Host && (lower == "vibeshine-module-state.exe" || lower == "workerlibrary.exe")))
                 expected = true;
             if (!expected) throw new IOException("Unexpected file in stage: " + rel);
             if (lower.EndsWith(".sys") || lower.EndsWith(".exe") || lower.EndsWith(".dll") || lower.EndsWith(".addon64")) {
@@ -76,25 +76,57 @@ internal sealed class Package {
         }
     }
 
+    // The producer and installed shell authenticate the envelopes. Also ensure
+    // that staging did not substitute the bootstrap or lose any signed bytes.
+    sealed class Envelope { public string signed; }
+    sealed class Selection { public string project, platform; public Envelope[] modules; }
+    sealed class Artifact { public string sha256; public long size; }
+    void CheckSelection() {
+        const string seed = "signed/vibeshine-core/";
+        if (Sha(files["vibeshine-core.exe"]) != "D7D19582E9E44FD49D7702B9ACF3DD11F6C9A790694FCE84CB3DDE1A261235C7" ||
+            Sha(files[seed+"root.json"]) != "0ED2B961F51FE35CEC97882042B0793B3522E3AD9C5AC9FD4D0DDFD32FCC4961")
+            throw new IOException("Unexpected Amaterasu launcher or root.");
+        var json = new JavaScriptSerializer();
+        var envelope = json.Deserialize<Envelope>(File.ReadAllText(files[seed+"release.json"]));
+        var release = json.Deserialize<Selection>(envelope.signed);
+        if (release.platform != "x86_64-windows" || release.project != "amaterasu.host" || release.modules.Length == 0)
+            throw new IOException("Wrong signed selection.");
+        var objects = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in release.modules) {
+            var module = json.Deserialize<Artifact>(item.signed);
+            string name = seed+"objects/"+module.sha256;
+            if (!Regex.IsMatch(module.sha256, "^[0-9a-f]{64}$") || !files.ContainsKey(name) ||
+                new FileInfo(files[name]).Length != module.size || Sha(files[name]) != module.sha256.ToUpperInvariant())
+                throw new IOException("Missing or damaged signed object.");
+            objects.Add(name);
+        }
+        if (!objects.SetEquals(files.Keys.Where(k => k.StartsWith(seed+"objects/", StringComparison.OrdinalIgnoreCase))))
+            throw new IOException("Unexpected signed object.");
+    }
+
     void CheckStage() {
         string[] required = Host ?
-            new[] { "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
+            new[] { "WorkerLibrary.exe", "InstallerUpdates.exe", "vibeshine-module-state.exe", "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
                 "Getting started.txt", "drivers/Display/SunshineVirtualDisplayDriver.cat", "drivers/Display/SunshineVirtualDisplayDriver.inf",
                 "drivers/Display/SunshineVirtualDisplayDriver.dll", "drivers/USBIP/usbip2_ude.cat",
                 "drivers/USBIP/usbip2_ude.inf", "drivers/USBIP/usbip2_ude.sys", "drivers/USBIP/usbip2_filter.cat",
                 "drivers/USBIP/usbip2_filter.inf", "drivers/USBIP/usbip2_filter.sys", "drivers/USBIP/release-lock.json",
                 "drivers/USBIP/LICENSE.txt", "Start-Multiuser.ps1", "Start-ProfileGame.ps1", "Amaterasu-Worker.ps1", "ChildDesktop.cs", "Install-DisplayService.ps1", "addons/AmaterasuSeat.addon64",
-                "web/index.html", "docs/multiuser.md", "docs/NOTICES.txt", "licenses/FFmpeg-LICENSE.txt",
+                "signed/vibeshine-core/root.json", "signed/vibeshine-core/release.json",
+                "docs/multiuser.md", "docs/NOTICES.txt", "licenses/FFmpeg-LICENSE.txt",
                 "licenses/FFmpeg-README.txt", "licenses/Opus-COPYING.txt", "README.txt" } :
             new[] { "tsuki.exe", "tsuki-ui-backend.exe", "streaming-client-pyro.dll", "SDL2.dll",
                 "UI/Qt6Core.dll", "UI/Qt6Quick.dll", "UI/SDL3.dll", "UI/platforms/qwindows.dll",
                 "UI/platforms/qoffscreen.dll", "core-plugins/video-pacing.json", "core-plugins/core.vrr.dll",
                 "UI/core-plugins/launcher-ui.json", "UI/core-plugins/core.launcher-ui.rcc", "UI/LICENSE",
                 "UI/Inter-OFL.txt", "UI/msvcp140.dll", "UI/vcruntime140.dll", "vcruntime140.dll", "msvcp140.dll" };
-        foreach (string rel in required.Concat(new[] { Launcher, "avcodec-63.dll", "avutil-61.dll", "libopus-0.dll", "swresample-7.dll", "swscale-10.dll" })) {
+        var runtime = Host ? new[] { Launcher } :
+            new[] { Launcher, "avcodec-63.dll", "avutil-61.dll", "libopus-0.dll", "swresample-7.dll", "swscale-10.dll" };
+        foreach (string rel in required.Concat(runtime)) {
             if (!files.ContainsKey(rel) || new FileInfo(files[rel]).Length == 0)
                 throw new IOException("Missing dependency: " + rel);
         }
+        if (Host) CheckSelection();
         if (!Host && Sha(files["tsuki.exe"]) != Sha(files["tsuki-ui-backend.exe"]))
             throw new IOException("The launcher companion must match the backend.");
         if (files.Count != files.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count())
@@ -131,6 +163,14 @@ internal sealed class Package {
         product.Add(parent);
         var comp = Component(parent, feature, id);
         comp.Add(Anchor(id, "1"));
+        if (id == "StartMenuLink") {
+            if (Host) comp.Add(E("Shortcut", A("Id","PluginLink"), A("Name",DisplayName + " plugins"),
+                A("Target","[#" + Id("F", "WorkerLibrary.exe") + "]"), A("WorkingDirectory","ApplicationFolder"),
+                A("Icon","Product.ico")));
+            comp.Add(E("Shortcut", A("Id","UpdateLink"), A("Name",DisplayName + " updates"),
+                A("Target","[#" + Id("F", "InstallerUpdates.exe") + "]"), A("WorkingDirectory","ApplicationFolder"),
+                A("Icon","Product.ico")));
+        }
         comp.Add(E("Shortcut", A("Id",id), A("Name",DisplayName), A("Target","[#" + Id("F", Launcher) + "]"),
             A("WorkingDirectory", Host ? "ApplicationFolder" : Id("D","UI")), A("Icon","Product.ico")));
     }

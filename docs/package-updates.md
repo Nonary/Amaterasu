@@ -15,103 +15,47 @@ the update check interval to zero to disable automatic release checks.
 
 ## Core modules
 
-In the local management console, open **Plugins → Core module updates**.
-Check or update all configured modules or choose one to update or roll back.
-The host remembers the automatic mode independently from worker and bundle
-updates. With the built-in channels, new profiles start with **Install updates**
-on Stable. The first check runs at startup. Saved settings, including **Off**,
-are preserved. Custom sources start off. Choose Stable or Pre-Release here or with
-`vibeshine-core modules updater channel pre-release`. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules)
-checks main daily. Maintainers manually promote a tested Pre-Release to Stable.
-Each channel has separate selections and rollback history. A change applies
-when a component next loads. Notify-only and install modes check every four
-hours while the service runs. Custom `STREAMING_MODULES` sources override
-GitHub channels and retain a six-hour interval.
-The browser cannot change feed URLs or signing keys. See the
-[shared updater guide](../sdk/modules/README.md#core-module-self-updater)
-for provisioning, scheduling and the JSON command interface.
+On Linux hosts using Virtual Screen, apply the matching [display package](linux-vkms.md#install-the-capture-broker) before activating a native update. The unprivileged module updater cannot replace system services. Console-only and policy-only updates leave the display package unchanged.
+
+On a signed Windows or Linux x64 installation, open **Plugins → Core module updates**. The **Amaterasu host** row covers the signed host release. Expand the change list to see its modules. Check and stage a release, then restart when streams are idle. The running process keeps its current selection. If the new release fails to initialize, the launcher restores the last working selection. **Roll back** cancels a pending update or selects the previous authorized release for the next start.
+
+The same controls are available from the installation directory. Run them as the service user on Linux or from an elevated prompt on Windows. Use `./vibeshine-core` or `.\vibeshine-core.exe` if the command is outside PATH.
+
+```sh
+vibeshine-core modules list
+vibeshine-core modules status
+vibeshine-core modules check
+vibeshine-core modules update
+vibeshine-core modules rollback
+```
+
+Run rollback only to undo a change. Append a signed ID such as `host.ui` to **check**, **update** or **rollback** to require a change to exactly that module. The verifier rejects a larger change. Use the full operation for coordinated releases. A rollback keeps the sequence floor, so a withdrawn release cannot reinstall itself. Reload the browser after a console update.
+
+### Host release source
+
+The administrator can set `AMATERASU_RELEASE_FEED` to an absolute directory or an HTTPS directory containing `release.json` and `objects/<sha256>`. Set it in the service environment for the console and scheduled checks. The browser cannot specify a URL, path or key. New x64 packages check the official [Linux](https://github.com/Nonary/Amaterasu-Modules/releases/tag/host-v1-linux-x64) or [Windows](https://github.com/Nonary/Amaterasu-Modules/releases/tag/host-v1-windows-x64) host feed automatically. An explicit source takes priority. An adjacent `updates` directory or a configured release provider retains local control. Remove an obsolete local override to resume public checks. A saved Off setting stays off.
+
+The installed verifier authenticates the complete offer before an HTTPS update fetches any changed objects. Staging checks their sizes and hashes. Deploy the [producer's output](frozen-shell.md#deliver-an-update-or-a-fresh-installation) for your platform. Never overwrite the bootstrap, root or installation seed to apply a module change.
+
+### Independent SDK sources
+
+The SDK also manages the keyboard map and pointer on Linux and Windows, plus desktop input, controller output and capture on Windows. The GNU and MSVC providers have separate targets. Choose Stable or Pre-Release for these sources. A channel change preserves the automatic mode and its own rollback history. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules) checks for changes daily and maintainers promote tested builds to Stable. The host release uses its own publisher and source.
 
 ```sh
 vibeshine-core modules updater status
 vibeshine-core modules updater check
-vibeshine-core modules updater update host.management.console
+vibeshine-core modules updater update host.input.pointer
+vibeshine-core modules updater check amaterasu.host
 vibeshine-core modules updater policy check
 ```
 
-Run `vibeshine-core modules list` to see the components supported by this build.
-The [Streaming SDK module guide](../sdk/modules/README.md) describes the
-publisher pins in `STREAMING_MODULES`, provider builds and rollback. Both the CLI and the console use this store. Worker packages and the
-distribution bundle keep their own update settings. For example, to change only the [web console](../sdk/modules/web-console/README.md)
-after configuring its trusted publisher, run
+The **updater** commands and the console cover both inventories. Built-in channels default to Install on new profiles and check at startup, then every four hours. A saved Off setting stays off. A custom `STREAMING_MODULES` file overrides the built-in SDK channels, starts off and uses a six-hour interval. Both the signed host and SDK respect the scheduled action. Worker packages and application notices remain separate.
 
-```sh
-vibeshine-core modules check host.management.console
-vibeshine-core modules update host.management.console
-vibeshine-core modules status host.management.console
-```
+The console reports how many custom sources match no usable module. Compare `modules updater status` with the [SDK migration table](../sdk/modules/README.md#migration). Reissue compatible signed manifests for the installed ID, contract and target. Renaming configuration keys alone leaves the signatures bound to the old metadata. Preserve the approved public keys and use a version above prior selections. See the [SDK updater guide](../sdk/modules/README.md#core-module-self-updater).
 
-Restart the management listener and reload the browser to see the new build.
-Use `vibeshine-core modules rollback host.management.console` and restart the listener to undo it.
-Keep the original web directory installed. A running listener holds one verified
-asset set. Incompatible API changes require a matching host release.
+### Packaging Windows helpers
 
-On Linux, the regular `host.input.devices` feed updates the keyboard map. To update
-the native input stack, audio, display, encoder and other linked providers
-independently, build the modular distribution from the host checkout.
-
-```sh
-python3 -B sdk/modules/distribution.py build host . out/host --target-dir target/modular
-out/host/vibeshine-core modules list
-```
-
-On Windows x64, build the capture provider and the seat pacing add-on into
-the Amaterasu release tree. The [Windows packager](../packaging/windows/package.py)
-looks for `examples/seat_pacing.dll` beside the host executable.
-
-```powershell
-cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-windows-capture --example windows_capture
-cargo build --release --locked --manifest-path sdk/host-runtime/Cargo.toml --target-dir target -p streaming-host-multiuser --example seat_pacing
-```
-
-Windows media builds such as MSYS2 UCRT64 can import additional DLLs. For
-a self-contained x64 ZIP, stage the five normal FFmpeg and Opus DLLs plus
-their dependencies in `runtime`. Include the usual licenses and a reviewed
-`runtime/licenses/Runtime-NOTICES.txt` for the extra dependencies. Keep a
-separately reviewed `runtime.sha256` file with one line per DLL and one for
-`licenses/Runtime-NOTICES.txt`. Use a lowercase SHA-256 digest, two spaces and
-the lowercase DLL basename or the exact notice path. Check the licenses
-and distribution requirements before approving those files.
-
-```powershell
-python packaging/windows/package.py target/release/vibeshine-core.exe runtime host.zip `
-  --module-state target/release/vibeshine-module-state.exe `
-  --peer-worker target/release/streaming-peer-worker.exe `
-  --runtime-lock runtime.sha256 --objdump C:\msys64\ucrt64\bin\objdump.exe
-```
-
-Run this on x64 Windows with a trusted GNU objdump. The packager follows
-static imports from each executable, DLL and seat add-on. It rejects
-unapproved dependencies, unused approvals and mismatched digests. The peer
-worker and game helpers must import only API sets and installed System32
-dependencies. The host runtime stays outside their search paths. Omitting
-both options retains the original five-DLL package list without checking
-imports.
-
-Extract the ZIP to a new trusted test folder and launch the packaged worker
-tests from an x64 Windows developer shell. The compiler remains on PATH for
-the fixture build. The test gives the host and worker only Windows paths.
-
-```powershell
-$hostDir = (Resolve-Path .\Amaterasu-Windows-x64).Path
-python sdk/scripts/test-plugin-groups.py --system-path --cc gcc `
-  --app "amaterasu=$hostDir\vibeshine-core.exe" `
-  --adapter "$hostDir\libexec\streaming-peer-worker.exe"
-```
-
-This is a portable ZIP check. The [MSI collector](../packaging/windows/setup/README.md)
-rejects supplemental DLLs even if listed in the ZIP lock. Use the separately
-qualified five-DLL build for the installer. Removing required imports from
-the ZIP would prevent the host from launching.
+The [Windows packager](../packaging/windows/package.py) takes a verified package and a separate helper build directory. The signed selection includes media libraries. For additional portable helper DLLs, supply `--runtime-lock` and `--objdump` together on native Windows. The lock lists lowercase SHA-256, two spaces and a DLL basename per line, plus `licenses/Runtime-NOTICES.txt`. The MSI collector accepts only the reviewed helper list. The [release guide](frozen-shell.md) covers building and staging.
 
 The signed capture, VHF, pointer, keyboard and mouse providers use separate
 release IDs. The [managed seat package](../sdk/modules/seat-helpers/README.md)
@@ -121,16 +65,14 @@ has its own machine-wide approval and installation requirements.
 
 Amaterasu uses the [Streaming-SDK update queue](../sdk/host-plugins/src/queue.rs) and keeps the existing management routes, timer, settings namespace and network broker. The [publisher command](../scripts/publish_plugin_update.py) forwards to the SDK. Other hosts can use the [standalone manager](../sdk/host-plugins/README.md) with their own bundle IDs and storage.
 
-For built-in libraries use `vibeshine-core modules list` and the [SDK module commands](https://github.com/Nonary/Streaming-SDK/tree/main/modules).
-For example, on a modular Linux host with a pinned source, run `vibeshine-core modules update host.input.devices` and restart when sessions are idle.
-Use a trusted native publisher with `"native": true` for the combined input release. The [migration table](https://github.com/Nonary/Streaming-SDK/tree/main/modules#migration) covers renamed IDs and replacement feeds.
+Older modular Linux bundles have a different native contract for `host.input.devices`. They use the SDK [distribution builder](../sdk/modules/distribution.py) and need a trusted native publisher for the combined input library. A signed host uses `host.input-devices` for the library and `host.input.devices` for keyboard data.
 The console controls below apply to registered worker packages.
 
 ## Encoding and HDR
 
 The SDK groups FFmpeg, native encoders, PyroWave, NVIDIA TrueHDR and Windows Auto HDR under `host.video.encoder`. Windows builds include both HDR providers. A Windows host first tries native HDR. A game with explicit `rtx_hdr: true` in its application overrides can also use SDR capture with a negotiated 10-bit HDR stream. The encoder defaults to TrueHDR on NVIDIA and Auto HDR on other adapters. Set the host environment variable `STREAMING_HDR_PROVIDER=auto-hdr` to select Auto HDR on NVIDIA. This choice does not enable processing on its own.
 
-Auto HDR uses the local Windows DXGI transform only when its shader and parameter hashes match known versions. While loading or if unavailable, the converter uses neutral SDR-to-PQ. An incompatible capture or encoder can still fall back to ordinary SDR. Linux keeps its existing TrueHDR path. Independent host library delivery currently requires the modular Linux build.
+Auto HDR uses the local Windows DXGI transform only when its shader and parameter hashes match known versions. While loading or if unavailable, the converter uses neutral SDR-to-PQ. An incompatible capture or encoder can still fall back to ordinary SDR. Linux keeps its existing TrueHDR path. Use the signed host selection for native encoder library updates on Windows and Linux.
 
 ## Worker packages
 
@@ -160,9 +102,9 @@ Installation changes which artifact a subsequent launch selects. It never forces
 
 The operator configures the repository, original version, local directory and publisher key. The browser cannot supply or change these. Use a private, writable directory under the service account's control, separate from the repository. The original files and configuration stay in place. Key and storage paths resolve relative to the configuration file. A repository is an absolute local directory or a public HTTPS origin with an optional path prefix. Serve static files on port 443 with a content length and no redirects or transfer encoding.
 
-### Built-in plugins
+### Legacy linked distributions
 
-The distribution can update [keyboard mapping and the Linux FFmpeg encoder](https://github.com/Nonary/Streaming-SDK/tree/main/modules) individually through the module CLI. The bundle below replaces the host executable and its linked defaults together. Set `VIBESHINE_BUNDLE_UPDATES` in the service environment to the path of a JSON file like this one.
+The following executable replacement configuration applies only to older linked builds. The verified entry always loads its signed selection. Use [host releases](#host-release-source) for a frozen installation.
 
 ```json
 {
@@ -213,7 +155,6 @@ Run the [publisher](../scripts/publish_plugin_update.py) on the publisher machin
 
 ```sh
 python3 scripts/publish_plugin_update.py releases example.observer linux-x86_64 1.10.0 observer.worker observer.key
-python3 scripts/publish_plugin_update.py releases vibeshine-core linux-x86_64 3.0.1 target/release/vibeshine-core distribution.key
 ```
 
 Publish only the contents of `releases/`. Keep signing keys outside that directory. For each module and target, publish the SHA-256-named `.bin` file first. Then publish `latest.json` for Stable or `pre-release.json` for a preview. Leave the other channel intact. The release signature covers the v1 domain, module, platform, version, digest and worker signature. Packages must be newer than both the original version and the installed selection. Workers are limited to 128 MiB and the distribution to 256 MiB. The host checks the saved bytes before atomically selecting a new version. Publish compatible packages together and test them before distribution. The manager installs independently and does not perform an interface smoke test or a coordinated migration across packages.

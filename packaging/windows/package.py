@@ -1,13 +1,17 @@
-"""Bundle a release host, built web console and licensed Windows runtime files."""
+"""Bundle the pinned Windows launcher, signed host selection and platform helpers."""
 
 import argparse
 import os
 import subprocess
+import tempfile
+import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE.parent))
+from frozen import verified_files
 HOST_CRATES = ROOT / "sdk/host-runtime/crates"
 SEAT_HELPERS = HOST_CRATES / "multiuser/windows"
 NAME = "Amaterasu-Windows-x64"
@@ -15,9 +19,10 @@ NAME = "Amaterasu-Windows-x64"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host", type=Path, help="release vibeshine-core.exe")
-    parser.add_argument("runtime", type=Path, help="FFmpeg 9 and Opus DLLs with licenses/")
+    parser.add_argument("host", type=Path, help="signed Windows package directory")
+    parser.add_argument("runtime", type=Path, help="FFmpeg and Opus licenses plus any locked helper dependencies")
     parser.add_argument("output", type=Path, help="new ZIP file")
+    parser.add_argument("--helpers", type=Path, required=True, help="platform helper build directory")
     parser.add_argument("--session-xinput", type=Path, help="optional x64 session XInput runtime directory")
     parser.add_argument("--remote-display", type=Path, help="optional built SunshineSeatDisplay.dll")
     parser.add_argument("--peer-worker", type=Path, help="optional built streaming-peer-worker.exe")
@@ -27,14 +32,13 @@ def main():
     args = parser.parse_args()
     if bool(args.runtime_lock) != bool(args.objdump):
         parser.error("--runtime-lock and --objdump must be used together")
-    web = ROOT / "web/dist"
     files = {
-        "vibeshine-core.exe": args.host,
-        "amaterasu-seat.exe": args.host.with_name("amaterasu-seat.exe"),
+        **verified_files(args.host, "windows"),
+        "amaterasu-seat.exe": args.helpers / "amaterasu-seat.exe",
         "Amaterasu-Worker.ps1": HOST_CRATES / "core/src/moonlight/library/windows/process/worker.ps1",
-        "addons/AmaterasuSeat.addon64": args.host.parent / "examples/seat_pacing.dll",
-        "streaming-host-display.exe": args.host.with_name("streaming-host-display.exe"),
-        "streaming-host-remote-hdr.exe": args.host.with_name("streaming-host-remote-hdr.exe"),
+        "addons/AmaterasuSeat.addon64": args.helpers / "examples/seat_pacing.dll",
+        "streaming-host-display.exe": args.helpers / "streaming-host-display.exe",
+        "streaming-host-remote-hdr.exe": args.helpers / "streaming-host-remote-hdr.exe",
         "docs/multiuser.md": ROOT / "crates/multiuser/README.md",
         "docs/NOTICES.txt": HOST_CRATES / "multiuser/NOTICES.txt",
         "Install-DisplayService.ps1": HERE / "Install-DisplayService.ps1",
@@ -44,12 +48,11 @@ def main():
     for name in ("ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
         files[name] = SEAT_HELPERS / name
     for name in (
-        "avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "swscale-10.dll",
-        "libopus-0.dll", "licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
+        "licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
         "licenses/Opus-COPYING.txt",
     ):
         files[name] = args.runtime / name
-    for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md"):
+    for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md", "package-updates.md"):
         files[f"docs/{name}"] = ROOT / "docs" / name
     if args.peer_worker:
         files["libexec/streaming-peer-worker.exe"] = args.peer_worker
@@ -64,10 +67,6 @@ def main():
         for path in sorted((SEAT_HELPERS / "ManagedDisplay").iterdir()):
             if path.suffix in {".cpp", ".def", ".cmd", ".md", ".ps1"} or path.name == "LICENSE":
                 files[f"ManagedDisplay/{path.name}"] = path
-    files["web/index.html"] = web / "index.html"
-    for path in sorted(web.rglob("*")):
-        if path.is_file():
-            files[f"web/{path.relative_to(web).as_posix()}"] = path
     for path in files.values():
         if not path.is_file():
             parser.error(f"missing package input {path}")
@@ -81,9 +80,14 @@ def main():
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         print(f"Verified Windows runtime imports for {images} images")
-    with ZipFile(args.output, "x", ZIP_DEFLATED, compresslevel=3) as archive:
-        for name, path in files.items():
-            archive.write(path, f"{NAME}/{name}")
+    # Reproducible inputs can have a Unix epoch timestamp. Publish a ZIP only
+    # after every member has been written, without replacing another build.
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as scratch:
+        staged = Path(scratch) / "host.zip"
+        with ZipFile(staged, "x", ZIP_DEFLATED, compresslevel=3, strict_timestamps=False) as archive:
+            for name, path in files.items():
+                archive.write(path, f"{NAME}/{name}")
+        os.link(staged, args.output)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ Use **Plugins → Package updates** to check versions, download updates for late
 
 ## Launch
 
-Build the assets once from the repository root. Rebuild after changing the UI.
+The packaged console comes from the signed host release. See [Core modules](package-updates.md#core-modules) to update it without rebuilding the host. For linked development builds, build the assets from the repository root and rebuild after UI changes.
 
 ```sh
 npm ci --prefix web
@@ -51,7 +51,7 @@ Enable pairing and LAN WebUI access. The phone uses TCP base + 2 (normally 47991
 2. Check the host address. For a self-signed certificate, compare the SHA-256 fingerprint with **Devices → Pair a device → Verify phone pairing** in the local console before entering credentials. If you cannot verify the certificate, use the local PIN form.
 3. Sign in if prompted. A valid session goes straight to review. Check the PC and Tsuki address, enter a client name and choose **Approve pairing**, or choose **Deny**. Wait for Tsuki to confirm completion.
 
-For a packaged binary, set `STREAMING_WEB_DIR` to the deployed contents of `web/dist`. Source builds look for the bundle in the checkout. The original positional pairing command remains available for terminal PIN approval.
+Linked development builds look for `web/dist` in the checkout and accept `STREAMING_WEB_DIR`. Signed hosts use the authenticated console bytes. The original positional pairing command remains available for terminal PIN approval.
 
 ## Persistent Linux service
 
@@ -61,24 +61,21 @@ After saving the source on **Plugins → Virtual Screen capture**, use **Check c
 
 The supplied system unit runs the protected State SDK broker for the numeric UID of the administrator. With lingering enabled for the host account, the user unit runs core at boot before login, stores its ordinary SQLite database in the systemd user state directory (normally `~/.local/state/vibeshine2/core.sqlite`), and serves the UI at **https://127.0.0.1:48990/**. The broker stores the host identity, administrator password verifier, remembered sessions and scoped API token records in `/var/lib/vibeshine-protected/protected.sqlite`. Back up both databases together and protect the broker backup like a private key.
 
-Build the web bundle as above and use optimized binaries for a streaming host. Set `BIN_DIR` to the Cargo release output directory containing both Rust executables and `LEGACY_VIBESHINE_CHECKOUT` to a Vibeshine checkout containing the pinned PyroWave source. The build script stages the native encoder and its licenses. Core finds the encoder next to its installed executable, so the service needs no PyroWave environment setting.
+For a fresh install, unpack the [staged Linux package](frozen-shell.md#deliver-an-update-or-a-fresh-installation) into an empty directory and set `DESTDIR` to that directory. Review the files before installing. On an upgrade, keep the existing account, database, protected-state broker and service settings. Check user service overrides for old executable paths and obsolete `STREAMING_MODULES` pins. Back up the old installation, stop it when idle and use the same database path. For signed module updates, follow the [update guide](package-updates.md#core-modules).
 
 ```sh
-cargo build --release --locked -p vibeshine-host -p vibeshine-module-state --bins
-cargo build --release --locked --manifest-path sdk/modules/Cargo.toml --target-dir target -p streaming-host-priority --bin streaming-host-launch
-./packaging/linux/build-pyrowave "$LEGACY_VIBESHINE_CHECKOUT" "$BIN_DIR/pyrowave"
-sudo install -D -m755 "$BIN_DIR/pyrowave/libpyrowave-shared.so.1.0.0" /usr/local/libexec/vibeshine2/pyrowave/libpyrowave-shared.so.1.0.0
-sudo install -d /usr/local/share/licenses/vibeshine2/pyrowave
-sudo install -m644 "$BIN_DIR/pyrowave/licenses/"* /usr/local/share/licenses/vibeshine2/pyrowave/
-sudo install -D -m755 "$BIN_DIR/vibeshine-core" /usr/local/libexec/vibeshine2/vibeshine-core
-sudo install -D -m755 "$BIN_DIR/vibeshine-module-state" /usr/local/libexec/vibeshine2/vibeshine-module-state
-sudo install -m750 -g "$(id -gn)" "$BIN_DIR/streaming-host-launch" /usr/local/libexec/vibeshine2/streaming-host-launch
+# For new Virtual Screen hosts, provision the pool and set pool to shared or standalone.
+# Upgrades automatically use the installed profile.
+if [ -f /etc/systemd/system/vibeshine2-virtual-capture.socket ] || [ -f /etc/systemd/system/vibeshine2-core-control.socket ]; then
+    sudo python3 -I "$DESTDIR/virtual-screen/install-virtual-screen.py" "$(id -u)" || exit 1
+elif [ -n "${pool:-}" ]; then
+    sudo python3 -I "$DESTDIR/virtual-screen/install-virtual-screen.py" "$(id -u)" --pool "$pool" || exit 1
+fi
+sudo cp -R "$DESTDIR/usr/local/." /usr/local/
+sudo cp -R "$DESTDIR/etc/systemd/." /etc/systemd/
+sudo chgrp "$(id -gn)" /usr/local/libexec/vibeshine2/streaming-host-launch
+sudo chmod 0750 /usr/local/libexec/vibeshine2/streaming-host-launch
 sudo setcap cap_sys_nice=p /usr/local/libexec/vibeshine2/streaming-host-launch
-sudo install -d /usr/local/share/vibeshine2/web
-sudo cp -R web/dist/. /usr/local/share/vibeshine2/web/
-sudo install -m644 packaging/linux/vibeshine2-state@.service /etc/systemd/system/
-sudo install -m644 packaging/linux/{vibeshine2-core,vibeshine2-display-session}.service /etc/systemd/user/
-sudo install -m755 packaging/linux/publish-display-session /usr/local/libexec/vibeshine2/
 sudo loginctl enable-linger "$(id -un)"
 sudo systemctl daemon-reload
 sudo systemctl enable --now "vibeshine2-state@$(id -u).service"

@@ -11,7 +11,7 @@ pub fn host() -> Application {
         } else {
             "vibeshine2"
         },
-        web_root: concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist"),
+        web_root: crate::WEB_ROOT,
         user_service: Some("vibeshine2-core.service"),
         channels: Some(include_str!("../../../updates/channels.json")),
     }

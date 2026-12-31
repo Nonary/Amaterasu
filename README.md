@@ -9,12 +9,20 @@ Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/
 Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look under **Assets** for **AmaterasuSetup.exe**, not a source archive. If the installer is missing, there is no Windows setup for that release. Review the private-network and driver options, then start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
 
 - **Plugins → Core module updates** automatically installs signed Stable modules on a new profile. Select **Pre-Release** here to try earlier builds. Choose **Off** for manual checks only.
-- **Plugins → Package updates** installs updates for configured packages. For new workers an administrator must first [provision the signed worker](docs/module-state.md#approve-a-signed-worker). Use **Plugins → Permissions** to review, deny or revoke access.
-- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. [Update settings](docs/package-updates.md) do not silently run the Windows installer.
+- **Plugins → Package updates** installs updates for configured packages. On Windows, open **Start → Amaterasu plugins** to [install a new signed standalone worker](docs/module-state.md#install-a-standalone-worker-on-windows). Use **Plugins → Permissions** to review, deny or revoke access.
+- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. This is separate from automatic installer upgrades.
+- **Start → Amaterasu updates**: opt into automatic Windows installer upgrades after a clean exit. Choose **Pre-Release** to receive betas, **Stable** to skip them, or **Off** (default). Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
+
+**Upgrading from Windows Beta 1–3?** Close Amaterasu and run [AmaterasuSetup.exe from Beta 4 or later](https://github.com/Nonary/Amaterasu/releases) once. Earlier installer helpers cannot complete the automatic upgrade. You do not need to uninstall or reset your module choices.
+
+## Install on Linux x64
+
+Use the [signed Linux package and systemd units](docs/web-console.md#persistent-linux-service).
+The desktop helper publishes the Wayland session separately from the user service.
 
 ## About Amaterasu
 
-The [Amaterasu entry point](crates/vibeshine-host/src/main.rs) supplies the product identity, state directory, web console path and update channels to [`streaming-host-runtime`](sdk/host-runtime/). Amaterasu selects the bundled features and ships the console, installers and existing commands. The SDK runs the network services, pairing, capture, streaming sessions and administration API.
+The Linux and Windows x64 packagers use the [frozen v1 launcher](docs/frozen-shell.md). It verifies the selected modules, starts the [signed host entry](crates/host-entry/src/entry.rs) and restores the previous selection if a trial fails. The SDK runtime, streaming providers, updater, console and pairing policy can change without replacing the launcher. Direct Cargo builds of `vibeshine-host` remain available for development.
 
 You can add a [video encoder](docs/encode.md) or other plugin through the [Streaming SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md) without maintaining a host fork.
 
@@ -22,7 +30,7 @@ PyroWave clients can [negotiate their existing wire format](docs/stream-compatib
 
 Amaterasu was previously called Vibeshine 3.0. Existing installations keep their service names, state directories and plugin identifiers. Custom host names are preserved.
 
-Run `vibeshine-core modules list` to see independently updatable components. The [SDK module guide](https://github.com/Nonary/Streaming-SDK/tree/main/modules) covers signing, rollback and building the modular Linux host with `sdk/modules/distribution.py`.
+New x64 packages check the official signed host feed for their platform automatically. Open **Plugins → Core module updates** to inspect and stage a signed host release. Restart when streams are idle. Use `vibeshine-core modules list` for the active modules and hashes, `modules status` for pending changes and rollback, and `modules updater status` for the combined [feed inventory](docs/package-updates.md#core-modules).
 
 Developers can use [isolated plugin groups](sdk/groups/README.md) with `vibeshine-core plugins peers-v1` on Linux and Windows. Each group runs only for the lifetime of that command.
 

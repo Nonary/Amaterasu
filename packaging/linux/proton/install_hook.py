@@ -12,7 +12,9 @@ import stat
 import tempfile
 
 
-HOOK_SOURCE = Path(__file__).resolve().parents[3] / "sdk/host-runtime/proton/vibeshine_limiter.py"
+HOOK_SOURCE = Path(__file__).resolve().with_name("vibeshine_limiter.py")
+if not HOOK_SOURCE.exists():
+    HOOK_SOURCE = Path(__file__).resolve().parents[3] / "sdk/host-runtime/proton/vibeshine_limiter.py"
 _HELPER = "_vibeshine_frame_limiter_v1.py"
 # Upgrade only known, unmodified releases of the helper.
 _LIMITER_ONLY_SHA256 = "8388630d1ae0473f3b72f0782bd1e9bf814905ebfc3a6fe9d3bc3863d21301f2"

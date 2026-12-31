@@ -29,7 +29,7 @@ namespace StreamSetup {
                 FileName = Path.Combine(root,"vibeshine-core.exe"), WorkingDirectory = root, UseShellExecute = false,
                 Arguments = "serve \"" + Path.Combine(state,"state.sqlite") + "\" " + string.Join(" ",peers)
             };
-            start.EnvironmentVariables["STREAMING_WEB_DIR"] = Path.Combine(root,"web");
+            start.EnvironmentVariables.Remove("STREAMING_WEB_DIR");
             return start;
         }
         [STAThread]
@@ -41,6 +41,16 @@ namespace StreamSetup {
                 string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Amaterasu");
                 Directory.CreateDirectory(state);
                 using (var child = Process.Start(Prepare(root,state,Clients()))) {
+                    // The helper has no access to web-supplied paths or options.
+                    string updater = Path.Combine(root, "InstallerUpdates.exe");
+                    if (File.Exists(updater)) {
+                        try {
+                            using (var watch = Process.Start(new ProcessStartInfo(updater,
+                                "/watch " + Process.GetCurrentProcess().Id) { UseShellExecute = false, WorkingDirectory = root })) {}
+                        } catch (System.ComponentModel.Win32Exception error) {
+                            Console.Error.WriteLine("Update check unavailable: " + error.Message);
+                        }
+                    }
                     child.WaitForExit();
                     if (child.ExitCode != 0)
                         MessageBox.Show("Amaterasu stopped. Check the console and start it in the desktop session you want to stream.",

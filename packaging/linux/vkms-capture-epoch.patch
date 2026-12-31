@@ -192,7 +192,7 @@
 +                   static_cast<uint64_t>(monotonic.tv_nsec);
 +  char value[17];
 +  if (std::snprintf(value, sizeof(value), "%016" PRIx64, epoch) != 16 ||
-+      fsetxattr(fd, "user.vibeshine_capture_epoch", value, 16, XATTR_CREATE) != 0) {
++      fsetxattr(fd, "user.streaming_capture_epoch", value, 16, XATTR_CREATE) != 0) {
 +    return fail("could not stamp the capture owner receipt");
 +  }
 +  close(fd);

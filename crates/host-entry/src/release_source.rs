@@ -6,6 +6,43 @@ use std::path::{Component, Path, PathBuf};
 const MAX_MAJOR: u32 = 2;
 const INTERFACE: &str = "release-source";
 
+pub(super) fn source(
+    exe: &Path,
+    configured: Option<std::ffi::OsString>,
+    provider: bool,
+) -> Result<Option<std::ffi::OsString>, Error> {
+    if configured.is_some() || provider {
+        return Ok(configured);
+    }
+    match exe.with_file_name("updates").symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(Some(super::deployment::public_feed().into()))
+        }
+        Err(e) => Err(e.into()),
+        Ok(_) => Ok(None),
+    }
+}
+
+pub(super) fn feed_directory(exe: &Path, configured: Option<PathBuf>) -> Result<PathBuf, Error> {
+    if let Some(path) = configured {
+        if !path.is_absolute() {
+            return Err("expected an absolute release path".into());
+        }
+        return Ok(path);
+    }
+    // A fresh install can inspect its complete signed seed. An administrator
+    // can then drop a differential offer beside it without changing that seed.
+    // Never hide an incomplete or damaged configured source by falling back.
+    let updates = exe.with_file_name("updates");
+    match updates.symlink_metadata() {
+        Ok(_) => Ok(updates),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(exe.with_file_name("signed").join("vibeshine-core"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn contract(module: &Module, id: &str) -> Result<u32, Error> {
     if module.id != id
         || module.publisher != "native"
@@ -121,6 +158,34 @@ fn channel(image: &Path, major: u32, out: &mut [u8]) -> Result<usize, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn use_the_complete_seed_only_until_a_source_is_configured() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("vibeshine-core");
+        let default = root.path().join("updates");
+        let custom = root.path().join("custom");
+        assert_eq!(
+            feed_directory(&exe, None).unwrap(),
+            root.path().join("signed/vibeshine-core")
+        );
+        assert_eq!(
+            source(&exe, None, false).unwrap().unwrap(),
+            super::super::deployment::public_feed()
+        );
+        assert!(source(&exe, None, true).unwrap().is_none());
+        assert_eq!(
+            source(&exe, Some(custom.clone().into()), false)
+                .unwrap()
+                .unwrap(),
+            custom.as_os_str()
+        );
+        std::fs::create_dir(&default).unwrap();
+        assert!(source(&exe, None, false).unwrap().is_none());
+        assert_eq!(feed_directory(&exe, None).unwrap(), default);
+        assert_eq!(feed_directory(&exe, Some(custom.clone())).unwrap(), custom);
+        assert!(feed_directory(&exe, Some(PathBuf::from("relative"))).is_err());
+    }
+
     #[test]
     fn directory_must_be_one_bounded_component() {
         assert_eq!(component(b"stable-2", 8).unwrap(), "stable-2");

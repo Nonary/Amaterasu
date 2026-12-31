@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "pending": 2,
+  "control": {
+    "label": "Maximum pending pairing requests",
+    "maximum": 8
+  }
+}

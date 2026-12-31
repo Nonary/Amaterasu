@@ -312,7 +312,9 @@ namespace StreamSetup {
                         if (Drivers.Observe(info.Trim())) continue;
                     }
                     if (line.IndexOf("FirewallExceptions:",StringComparison.OrdinalIgnoreCase) >= 0 &&
-                        line.IndexOf("Error 0x",StringComparison.OrdinalIgnoreCase) >= 0) {
+                        // WiX emits “Error 0x0” for an omitted interface filter. Zero is
+                        // success; still require the installed private-subnet rules to match.
+                        Regex.IsMatch(line, @"\bError 0x(?!0+\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) {
                         if (NetworkWarning == null) NetworkWarning = line.Trim();
                         if (failed && detail == null) detail = line.Trim();
                     }

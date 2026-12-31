@@ -1,6 +1,6 @@
 # Production host entry qualification
 
-The shipping application still uses the compatibility launcher. These tests invoke the new `amaterasu_start_v1` entry directly in a separate process. The test driver supplies a signed selection and a readiness callback. It does not exercise the installed shell's store, supervision, recovery or trust pin. Passing this test cannot authorize a release or a shell replay status.
+The [Linux and Windows packages](../../docs/frozen-shell.md) use the signed entry. These tests invoke the `amaterasu_start_v1` entry directly in a separate process. The test driver supplies a signed selection and a readiness callback. It does not exercise the installed shell's store, supervision, recovery or trust pin. Passing this test cannot authorize a release or a shell replay status.
 
 ## Trust and state
 
@@ -27,7 +27,7 @@ The producer stages private dynamic libraries from the pinned sources. It checks
 
 ## Windows x64
 
-Use the same web build and the MinGW x64 output containing the compatibility executable and `amaterasu_host.dll`. Prepare the fixture on the producer with LLVM tools. The Windows entry currently links the SDK providers into one DLL. It only proves independent policy and console selection. It does not qualify the Linux library split on Windows.
+Use the same web build and the MinGW x64 output containing the compatibility executable and `amaterasu_host.dll`. Prepare the fixture on the producer with LLVM tools. This direct Cargo fixture links the SDK providers into one DLL and exercises independent policy and console selection. The [production Windows build](../production-v1/README.md#native-delivery) creates separate native libraries. Qualify those with the installed launcher.
 
 ```bash
 codex-project-build cargo build --offline --locked --target x86_64-pc-windows-gnu -p vibeshine-host -p amaterasu-host-entry
@@ -38,4 +38,4 @@ Transfer only the private trial archive to a fresh test directory and verify its
 
 ## Outstanding release evidence
 
-Keep the reference archives and CI pins unchanged. New selections for the original executable need its authorized signers. A separately provisioned production executable would be a new baseline and needs a separate decision. Before a default cutover, demonstrate installed activation, failed-start recovery, key rotation, mixed provider delivery and streaming, independent provider addition and removal, and installer and hardware recovery on the production package. Verify macOS separately. The archived prototype trials cover different code.
+Keep the reference archives and CI pins unchanged. New selections for the original executable need its authorized signers. A separately provisioned production executable would be a new baseline and needs a separate decision. For release qualification, demonstrate installed activation, failed-start recovery, key rotation, mixed provider delivery and streaming, independent provider addition and removal, and installer and hardware recovery on the production package. Verify macOS separately. The archived prototype trials cover different code.

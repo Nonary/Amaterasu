@@ -29,19 +29,17 @@ class WindowsPackage(unittest.TestCase):
             sources[name] = SEAT / name
         for name in ("LICENSE", "README.md", "build.cmd", "check.cpp", "seat_display.cpp", "seat_display.def"):
             sources[f"ManagedDisplay/{name}"] = SEAT / "ManagedDisplay" / name
-        for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md"):
+        for name in ("web-console.md", "module-state.md", "encode.md", "apollo-compatibility.md", "package-updates.md"):
             sources[f"docs/{name}"] = Path("docs") / name
 
         built = {
-            "web/index.html": "web/dist/index.html",
             "addons/AmaterasuSeat.addon64": "release/examples/seat_pacing.dll",
             "ManagedDisplay/SunshineSeatDisplay.dll": "display/SunshineSeatDisplay.dll",
         }
-        for name in ("vibeshine-core.exe", "amaterasu-seat.exe", "streaming-host-display.exe",
+        for name in ("amaterasu-seat.exe", "streaming-host-display.exe",
                      "streaming-host-remote-hdr.exe"):
             built[name] = f"release/{name}"
-        for name in ("avcodec-63.dll", "avutil-61.dll", "swresample-7.dll", "swscale-10.dll",
-                     "libopus-0.dll", "licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
+        for name in ("licenses/FFmpeg-LICENSE.txt", "licenses/FFmpeg-README.txt",
                      "licenses/Opus-COPYING.txt"):
             built[name] = f"runtime/{name}"
         for name in ("xinput1_1.dll", "xinput1_2.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll", "LICENSE"):
@@ -52,12 +50,22 @@ class WindowsPackage(unittest.TestCase):
             for relative in [WINDOWS / "package.py", *sources.values()]:
                 (root / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / relative, root / relative)
+            # Only exercise the layout here. test_frozen_package.py checks the
+            # real packager against independently signed selections and failures.
+            signed = ["vibeshine-core.exe", "signed/vibeshine-core/root.json",
+                      "signed/vibeshine-core/release.json", "signed/vibeshine-core/objects/" + "a" * 64]
+            (root / "packaging/frozen.py").write_text(
+                "def verified_files(package, platform):\n"
+                "    assert platform == 'windows' and package.is_dir()\n"
+                f"    return {{name: package / name for name in {signed!r}}}\n"
+            )
+            built.update({name: "signed host/" + name for name in signed})
             for relative in built.values():
                 (root / relative).parent.mkdir(parents=True, exist_ok=True)
                 (root / relative).write_bytes(relative.encode())
 
             subprocess.run([
-                sys.executable, "packaging/windows/package.py", "release/vibeshine-core.exe",
+                sys.executable, "packaging/windows/package.py", "signed host", "--helpers", "release",
                 "runtime", "host.zip", "--remote-display", "display/SunshineSeatDisplay.dll",
                 "--session-xinput", "xinput",
             ], cwd=root, check=True)
@@ -69,13 +77,14 @@ class WindowsPackage(unittest.TestCase):
                     with self.subTest(file=name):
                         self.assertEqual(archive.read(prefix + name), (root / relative).read_bytes())
                 self.assertIn(b"vibeshine-core.exe", archive.read(prefix + "Amaterasu.cmd"))
+                self.assertNotIn(b"STREAMING_WEB_DIR", archive.read(prefix + "Amaterasu.cmd"))
                 self.assertIn(b"amaterasu-seat.exe", archive.read(prefix + "Start-Multiuser.ps1"))
 
             helpers = ("libexec/streaming-peer-worker.exe", "vibeshine-module-state.exe")
             for identifier, name in enumerate(helpers):
                 (root / f"built {identifier}.exe").write_bytes(name.encode("ascii"))
             base = [sys.executable, "packaging/windows/package.py",
-                    "release/vibeshine-core.exe", "runtime", "with peers.zip"]
+                    "signed host", "--helpers", "release", "runtime", "with peers.zip"]
             missing = subprocess.run(base + ["--peer-worker", "wrong.exe"], cwd=root,
                                      stderr=subprocess.PIPE, check=False)
             self.assertNotEqual(missing.returncode, 0)

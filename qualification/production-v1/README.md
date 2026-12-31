@@ -2,7 +2,7 @@
 
 The production executables use the v1 bootstrap sources with the SHA-256 of [root.json](root.json) embedded at build time. [pins.json](pins.json) identifies the two retained executables, root and source inventory. A signing change goes through the root rotation protocol. Never regenerate a trust anchor to refresh a release, replace these programs during a trial, or publish this proof as a customer build.
 
-The historical test executables have separate pins and authorities. The shipping compatibility launcher is still the default. The production host uses a private installation of the frozen shell with a signed entry, native providers, web assets and pairing policy. Its compatibility check uses a separate linked program outside the package. That program creates and reopens the test profile. It does not serve requests for the signed entry.
+The historical test executables have separate pins and authorities. The [Windows and Linux x64 packagers](../../docs/frozen-shell.md) use the pinned production executables. These trials use a private installation of the frozen shell with a signed entry, native providers, web assets and pairing policy. Its compatibility check uses a separate linked program outside the package. That program creates and reopens the test profile. It does not serve requests for the signed entry.
 
 ## Signing
 
@@ -10,11 +10,24 @@ GitHub environments named `production-v1-{root,native,console,pairing,release}` 
 
 Keep the original seed, offers and recovery credentials private. The [release producer](../frozen-v1/packaging/modules/release.py) verifies signatures and native import closure. Its release envelopes expire in 30 days. Use `refresh` for a retained seed and its existing authority, preserving the sequence and module endorsements. Use `rotate` with both root quorums and reauthorize the exact working generation before changing the release authority. Persist the successor for future offers. Do not reuse the qualification sequence numbers on an already updated installation.
 
+For an expired installer envelope with a still-valid trust root, work in a new private directory and use the release authority. Here `$base` is the previous package and `$exe` is its pinned launcher filename. The producer verifies the existing signatures and checks the complete result before use.
+
+```sh
+producer=qualification/frozen-v1/packaging/modules/release.py
+seed=signed/vibeshine-core
+python3 -B "$producer" --key "release=$release_key" --output "$work/refresh" refresh "$base/$seed"
+python3 -B "$producer" --output "$work/base/$seed" seed "$base/$seed" "$work/refresh/release.json"
+cp "$base/$exe" "$work/base/$exe"
+python3 -B packaging/frozen.py "$platform" "$work/base" verify
+```
+
+Use the verified `$work/base` with a [fresh feed sequence](../../docs/frozen-shell.md#keep-a-release-available) for distribution.
+
 ## Native delivery
 
 Build a new provider in a private staging tree with the same target, compiler, flags and locked external dependencies. The [Linux builder](../host-entry/build_linux.py) creates release dylibs with local runtime paths. The [Windows staging helper](stage_windows.py) adds the Windows-only shared crates and explicit Opus import. Use the x86_64 Windows GNU target, matching MinGW runtime, shared SQLite and AWS-LC, and FFmpeg import libraries matching the distributed DLLs. Run [collect_windows.py](collect_windows.py) with the build root, MinGW runtime directory, Rust target library directory and FFmpeg/Opus directory. Confirm the full import graph before endorsing any changed library. A native provider runs with full host authority.
 
-`AMATERASU_RELEASE_FEED` names an absolute local directory. `modules check`, `update` and `rollback` use the installed verifier. An optional `AMATERASU_RELEASE_PROVIDER` selects a signed native library by exact ID for feed lookup. The entry requires the native publisher, native grant and a supported `release-source` major. The [sample provider](stable.c) exports v1 and, with `-DDUAL`, v2. The caller supplies a 64-byte buffer and capacity. V2 prepends a platform code of 1 for Linux, 2 for Windows or 0 otherwise. The return is a byte count for one lowercase ASCII, digit or hyphen component. Pointers expire on return. The verifier still authenticates the entire selection. Removing a provider requires clearing its optional selection to return to the default directory.
+`AMATERASU_RELEASE_FEED` names an absolute local directory. `modules check`, `update` and `rollback` use the installed verifier. The current product entry also accepts an HTTPS directory. Without an override or provider, an adjacent `updates` directory takes precedence over the platform’s public feed. An optional `AMATERASU_RELEASE_PROVIDER` selects a signed native library by exact ID for feed lookup. The entry requires the native publisher, native grant and a supported `release-source` major. The [sample provider](stable.c) exports v1 and, with `-DDUAL`, v2. The caller supplies a 64-byte buffer and capacity. V2 prepends a platform code of 1 for Linux, 2 for Windows or 0 otherwise. The return is a byte count for one lowercase ASCII, digit or hyphen component. Pointers expire on return. The verifier still authenticates the entire selection. Removing a provider requires clearing its optional selection to return to the default directory.
 
 ## Run locally
 
@@ -24,6 +37,7 @@ On Linux run `bash qualification/production-v1/trial.sh "$PRIVATE_ROOT" MODE` in
 
 | Mode | Observable requirement |
 | --- | --- |
+| `package_trial` | Start with the previous installation and its console in `original-dist/`. Supply a signed `offers/linux/runtime/` and a subsequent `offers/linux/console/` for the authenticated update and rollback trial. Build the new console in `web/dist/`. For the older pairing fixture, supply `policy/` instead of `console/`. Both trials reject a damaged object and replay, stream through the transitions and reopen the same profile. |
 | `installed` | Validate mappings, client identity, administrator and settings. Reject missing, altered, unsigned and unauthorized offers. Fail a first start, recover, activate an 85-byte capacity change, roll back, rotate and reactivate. With the media clients, stream before and after individual encoder and input changes. |
 | `feed_test` | Introduce a new feed provider, run the old consumer with the dual provider and the new consumer with the old provider, then select v2 and remove the provider with metadata alone. |
 | `interruption` | Supply fresh rejection fixtures in `reject/<platform>/`. Stop staging after files exist. Verify the old selection, automatic draft cleanup and successful restaging. |

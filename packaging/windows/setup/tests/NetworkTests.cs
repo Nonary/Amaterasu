@@ -22,7 +22,7 @@ namespace StreamSetup {
             string profile = Path.Combine(root,"User space & accents é");
             var start = HostLauncher.Prepare(root,profile,peers);
             Require(start.FileName==Path.Combine(root,"vibeshine-core.exe") && start.WorkingDirectory==root &&
-                !start.UseShellExecute && start.EnvironmentVariables["STREAMING_WEB_DIR"]==Path.Combine(root,"web"),"Direct launch and existing web folder");
+                !start.UseShellExecute && start.EnvironmentVariables["STREAMING_WEB_DIR"]==null,"Direct launch with signed console");
             // Substitute this inert test program before starting any process.
             // No core is present in the temporary component test directory.
             start.FileName=typeof(NetworkTests).Assembly.Location;

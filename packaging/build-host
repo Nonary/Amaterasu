@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Build the loadable host and platform helpers, never the pinned launcher.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ ( $# != 2 && $# != 3 ) || ( $1 != linux && $1 != windows ) || ( $# == 3 && $3 != --image-only ) ]]; then
+    echo "Usage: bash packaging/build-host linux|windows NEW_BUILD_DIRECTORY [--image-only]" >&2
+    exit 2
+fi
+work=$(realpath -m "$2")
+if [[ -e $work || -L $work || $work == "$PWD"/* || $work == *[[:space:]]* ]]; then
+    echo "Use a fresh build directory without spaces outside the source tree" >&2
+    exit 2
+fi
+mkdir -p "$(dirname "$work")"
+export SOURCE_DATE_EPOCH=1
+cargo_cmd=(cargo)
+if command -v codex-project-build >/dev/null; then cargo_cmd=(codex-project-build cargo); fi
+helpers=(build --offline --locked --release --target-dir "$work/helpers")
+if [[ $1 == linux ]]; then
+    python3 -B qualification/host-entry/build_linux.py "$work"
+    if [[ ${3:-} == --image-only ]]; then exit; fi
+    "${cargo_cmd[@]}" "${helpers[@]}" -p vibeshine-module-state --bins
+    "${cargo_cmd[@]}" "${helpers[@]}" --manifest-path sdk/modules/Cargo.toml \
+        -p streaming-host-priority -p streaming-host-virtual-screen --bins
+    bash packaging/linux/build-control-helpers "$work/helpers/release"
+    exit
+fi
+
+# Cross-build from the Linux release machine using the qualified GNU toolchain.
+: "${MINGW_ROOT:?MinGW prefix containing bin and x86_64-w64-mingw32/bin}"
+: "${WINDOWS_SYSROOT:?Rust target sysroot containing lib/rustlib}"
+: "${WINDOWS_MEDIA:?FFmpeg and Opus DLLs, import libraries and pkgconfig directory}"
+export PATH="$MINGW_ROOT/bin:$PATH"
+export RUSTC=$(rustup which --toolchain nightly-2026-08-20 rustc)
+target=x86_64-pc-windows-gnu
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--sysroot=$WINDOWS_SYSROOT -Cdebuginfo=0 -Cstrip=symbols -Clink-arg=-Wl,--no-insert-timestamp --remap-path-prefix=$work=/amaterasu"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="$WINDOWS_MEDIA/pkgconfig"
+helpers+=(--target "$target")
+mkdir "$work"
+python3 -B qualification/production-v1/stage_windows.py "$work/source"
+if [[ ${3:-} != --image-only ]]; then
+    "${cargo_cmd[@]}" "${helpers[@]}" -p vibeshine-multiuser -p vibeshine-module-state --bins
+    "${cargo_cmd[@]}" "${helpers[@]}" --manifest-path sdk/host-runtime/Cargo.toml \
+        -p streaming-host-multiuser --example seat_pacing
+    "${cargo_cmd[@]}" "${helpers[@]}" --manifest-path sdk/modules/Cargo.toml \
+        -p streaming-host-display-engine --bins
+fi
+
+# Keep one shared SQLite in the signed selection, built from the locked sources.
+export CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS -Cprefer-dynamic"
+"${cargo_cmd[@]}" build --locked --offline -p vibeshine-module-state \
+    --target "$target" --target-dir "$work/sqlbuild"
+mapfile -t archives < <(find "$work/sqlbuild/$target/debug/build" -name libsqlite3.a)
+[[ ${#archives[@]} == 1 ]] || { echo "Expected one bundled SQLite archive" >&2; exit 1; }
+# MinGW hashes the output path to select a preferred image base.
+(
+    cd "$work"
+    x86_64-w64-mingw32-gcc -shared -o sqlite3.dll -Wl,--no-insert-timestamp -Wl,--out-implib,libsqlite3.dll.a \
+        -Wl,--whole-archive "${archives[0]}" -Wl,--no-whole-archive -Wl,--export-all-symbols
+)
+export AWS_LC_SYS_STATIC=0 LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_LIB_DIR="$work"
+export SQLITE3_NO_PKG_CONFIG=1 SQLITE3_STATIC=0
+export LDFLAGS_x86_64_pc_windows_gnu="-Wl,--no-insert-timestamp"
+manifest="$work/source/Cargo.toml"
+"${cargo_cmd[@]}" tree --offline --target "$target" --manifest-path "$manifest" -p amaterasu-host-entry >/dev/null
+python3 -B - "$work" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, "qualification/host-entry")
+from build_linux import registry
+if registry(Path(sys.argv[1]) / "source/Cargo.lock") != registry(Path("Cargo.lock")):
+    sys.exit("external dependency drift")
+PY
+"${cargo_cmd[@]}" build --release --offline --locked --target "$target" \
+    --manifest-path "$manifest" --target-dir "$work/target" -p amaterasu-host-entry --lib
+python3 -B qualification/production-v1/collect_windows.py "$work" \
+    "$MINGW_ROOT/x86_64-w64-mingw32/bin" "$WINDOWS_SYSROOT/lib/rustlib/$target/lib" "$WINDOWS_MEDIA"

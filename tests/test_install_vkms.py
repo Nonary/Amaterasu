@@ -429,7 +429,7 @@ class ManagedConnector(unittest.TestCase):
                 held.stdin.flush()
                 self.assertEqual(held.stdout.readline(), "OK claimed Virtual-8\n")
                 self.assertEqual(self.status.read_text(), "1\n")
-                epoch = int(os.getxattr(self.leases / "Virtual-1.owner", "user.vibeshine_capture_epoch"), 16)
+                epoch = int(os.getxattr(self.leases / "Virtual-1.owner", "user.streaming_capture_epoch"), 16)
                 self.assertLess(before_claim, epoch)
                 self.assertLessEqual(epoch, time.monotonic_ns())
                 self.assertEqual(
@@ -450,7 +450,7 @@ class ManagedConnector(unittest.TestCase):
         self.assertEqual(self.invoke(claim), "OK claimed Virtual-8\nOK retired Virtual-8\n")
         self.assertEqual(self.status.read_text(), "2\n")
         self.assertEqual(self.invoke("connect Virtual-8"), "OK connected Virtual-8\n")
-        self.assertNotIn("user.vibeshine_capture_epoch", os.listxattr(self.leases / "Virtual-1.owner"))
+        self.assertNotIn("user.streaming_capture_epoch", os.listxattr(self.leases / "Virtual-1.owner"))
         self.assertEqual(self.invoke(claim), "EXTERNAL Virtual-8\n")
         self.assertEqual(self.status.read_text(), "1\n")
         self.assertEqual(self.invoke("disconnect Virtual-8"), "OK disconnected Virtual-8\n")

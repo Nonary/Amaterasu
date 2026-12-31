@@ -1,0 +1,12 @@
+#!/bin/bash
+# Build the same verified userspace helpers as the driver installer. No DKMS changes.
+set -euo pipefail
+package_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$package_dir/install-vkms"
+output=${1:?expected a helpers directory}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+stage "$work" "$package_dir" 0 "${VIBESHINE_VKMS_ARCHIVE:-}"
+mkdir -p "$output"
+install -m 0644 "$work/upstream/LICENSE" "$output/libvirtualdisplay.LICENSE"
+install -m 0755 "$work/upstream/linux/packaging/vibeshine-vkms" "$work/vibeshine-vkms-peercred" "$output/"

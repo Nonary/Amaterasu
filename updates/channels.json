@@ -25,28 +25,32 @@
       "contract": "pointer-output/1",
       "targets": [
         "x86_64-unknown-linux-gnu",
-        "x86_64-pc-windows-msvc"
+        "x86_64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu"
       ]
     },
     {
       "id": "host.input.desktop",
       "contract": "desktop-input/1",
       "targets": [
-        "x86_64-pc-windows-msvc"
+        "x86_64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu"
       ]
     },
     {
       "id": "host.input.controller",
       "contract": "vhf-port/1",
       "targets": [
-        "x86_64-pc-windows-msvc"
+        "x86_64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu"
       ]
     },
     {
       "id": "host.video.capture",
       "contract": "windows-capture/1",
       "targets": [
-        "x86_64-pc-windows-msvc"
+        "x86_64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu"
       ]
     }
   ]

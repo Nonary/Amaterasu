@@ -75,11 +75,18 @@ try {
     Copy-Item -LiteralPath "$root\brand.ico" -Destination .
     $spec | ConvertTo-Json | Set-Content -Encoding UTF8 Product.json
     Copy-Stage $stagePath "$out\payload"
+    & "$root\..\..\..\sdk\modules\updates\windows\build.ps1" -Product $spec.Name -Version $spec.PackageVersion `
+        -Compiler $compilerPath -Destination "$out\payload\InstallerUpdates.exe"
     if ($spec.Name -eq 'Amaterasu') {
+        & python -I -B "$root\..\..\frozen.py" windows "$out\payload" verify
+        if ($LASTEXITCODE) { throw 'Signed Amaterasu host verification failed' }
         "[assembly:System.Reflection.AssemblyVersion(""$($spec.PackageVersion).0"")]" | Set-Content -Encoding ASCII Version.cs
         [IO.File]::Copy("$root\GettingStarted.txt","$out\payload\Getting started.txt",$false)
         Copy-Stage $Drivers "$out\payload\drivers"
         & "$root\Build-Drivers.ps1" -VcVars $VcVars -Payload "$out\payload"
+        if (!(Test-Path -LiteralPath 'payload\vibeshine-module-state.exe' -PathType Leaf)) {throw 'Missing plugin broker'}
+        Compile @('/target:winexe', '/out:payload\WorkerLibrary.exe', '/win32icon:brand.ico', 'Version.cs',
+            "/r:$framework\System.Windows.Forms.dll", "/r:$framework\System.Drawing.dll", "$root\WorkerLibrary.cs")
         Compile @('/target:exe', '/out:payload\Amaterasu.exe', '/win32icon:brand.ico',
             "/win32manifest:$root\launcher.manifest", 'Version.cs', "$root\HostLauncher.cs",
             "/r:$framework\System.Management.dll","$root\PrivateNetwork.cs")

@@ -23,6 +23,8 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 streaming-host-runtime = { path = "../../sdk/host-runtime", default-features = false }
+streaming-updates = { path = "../../sdk/modules/updates" }
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "deny"

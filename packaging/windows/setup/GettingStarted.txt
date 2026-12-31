@@ -48,3 +48,12 @@ Your local data is in %LOCALAPPDATA%\Amaterasu.
 The original Amaterasu.cmd and README.txt describe portable operation.
 See docs\web-console.md for console settings and docs\multiuser.md
 for additional requirements for remote seats.
+
+Plugins and updates
+
+Use Start > Amaterasu plugins to install a signed standalone worker.
+Verify its publisher's public key independently. Installation records the
+request but does not launch it. Review access in Plugins > Permissions.
+Signed core modules install from Stable automatically. Switch to Pre-Release
+in Plugins > Core module updates. To opt into Windows setup upgrades after
+clean shutdown, open Start > Amaterasu updates.

@@ -23,8 +23,11 @@ jobs:
       - run: cargo fmt --manifest-path sdk/host/Cargo.toml --all -- --check
       - run: cargo fmt --manifest-path sdk/host-plugins/Cargo.toml --all -- --check
       - run: cargo fmt --manifest-path sdk/host-runtime/Cargo.toml --all -- --check
-      - name: Verify VKMS installation and application placement
+      - name: Verify signed packages, VKMS installation and application placement
         run: |
+          python3 -m venv "$RUNNER_TEMP/amaterasu-package-tests"
+          source "$RUNNER_TEMP/amaterasu-package-tests/bin/activate"
+          python3 -m pip install 'cryptography>=41'
           python3 -m unittest discover -s tests -p 'test_*.py' -v
           python3 -m unittest discover -s packaging/linux/proton -v
           python3 sdk/modules/host/display-engine/tests/placement_bridge.py -v

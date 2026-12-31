@@ -5,7 +5,7 @@ Virtual Screen uses Vibeshine’s `vibeshine_drm` kernel module, managed virtual
 Use the built-in **Plugins** page or run the following command as the core service account to see whether the driver and pool are available.
 
 ```sh
-/usr/local/libexec/vibeshine2/vibeshine-core drivers check
+/usr/local/libexec/vibeshine2/frozen/vibeshine-core drivers check
 ```
 
 Driver readiness covers the running module and enabled pool. The capture check below additionally verifies the selected connector, its owner, and frame export. An unavailable driver leaves the configuration console accessible.
@@ -68,26 +68,27 @@ SocketUser=1000
 sudo systemctl enable --now vibeshine2-vkms.service
 ```
 
-When an existing Vibeshine or Amaterasu installation already has a compatible driver and pool service, use that installation’s provisioning. Keep one distribution in charge of the module and pool. For capture, restrict its control socket to the trusted core account. For the upstream `vibeshine-vkms-control.socket` unit, use `sudo systemctl edit vibeshine-vkms-control.socket` to set `SocketUser=` to the core account and `SocketMode=0600` in `[Socket]`, then restart the control socket. This replaces group access to the virtual display pool.
+If a machine-wide Vibeshine service already manages the pool, use the [private shared endpoint](#use-a-private-endpoint-with-the-machine-pool). Leave the machine listener and its access settings intact.
 
 ## Install the capture broker
 
-From the Vibeshine checkout, build the broker and install its binary and the system socket units.
+Run the display installer before activating a new Linux host or native display update. Use the same trusted build as the host. On a fresh installation, provision the driver and pool first. Set `pool=shared` for an existing machine pool or `pool=standalone` for the dedicated v2 pool.
+
+From a staged Linux package, run as the host account with sudo access.
 
 ```sh
-cargo build --manifest-path sdk/modules/Cargo.toml --locked --release -p streaming-host-virtual-screen --bin streaming-host-virtual-screen-capture
-sudo install -D -m 0755 sdk/modules/target/release/streaming-host-virtual-screen-capture \
-    /usr/local/libexec/vibeshine2/streaming-host-virtual-screen-capture
-sudo install -m 0644 packaging/linux/vibeshine2-virtual-capture.socket \
-    packaging/linux/vibeshine2-virtual-capture@.service /etc/systemd/system/
-sudo systemctl daemon-reload
+sudo python3 -I "$DESTDIR/virtual-screen/install-virtual-screen.py" "$(id -u)" --pool "$pool"
 ```
 
-The socket defaults to root ownership. Run `sudo systemctl edit vibeshine2-virtual-capture.socket` and give it the same `[Socket]` and `SocketUser=` lines from the previous step. Use the trusted non-root OS account that holds the display lease.
+From the matching checkout, the following command builds the capture broker and pinned control helpers as the current user and runs the same installer. Omit `--pool` for upgrades to an existing installation. Use `--check` to verify an installation without changing units or helpers.
 
 ```sh
-sudo systemctl enable --now vibeshine2-virtual-capture.socket
+bash packaging/linux/deploy-virtual-screen --pool "$pool"
 ```
+
+The installer preserves the account grant, updates the capture worker and listener, and refreshes the private control listener and bind mount on shared pools. It leaves the machine driver and pool running. The two helpers agree on the `user.streaming_capture_epoch` timestamp so capture can accept the first presentation after a managed claim.
+
+An unchanged installation passes without interrupting streams. When changes are needed, wait for idle. The installer checks connection counts, stops the old listeners before replacing files, reloads systemd, starts the listeners and checks their paths, modes, ownership and worker configuration. On failure it restores the previous files and listener state. Verify [managed PLAY](#qualify-a-managed-pyrowave-hdr-launch-on-kwin) on a spare connector after a native update.
 
 Both `/run/vibeshine/vkms-control.sock` and `/run/streaming-host-virtual-screen/capture.sock` as seen by the broker must be owned by the same trusted non-root UID with mode `0600`. The broker checks both socket grants and the current connector lease before exporting a frame. A group-shared control socket blocks capture. Kernel frame export privileges are scoped to the system broker. For a dedicated shared-pool control listener, install the [capture service grant drop-in](#use-a-private-endpoint-with-the-machine-pool) so the capture broker sees that listener at its expected path.
 
@@ -246,26 +247,7 @@ alone is not a passing game test.
 
 When the machine's `vibeshine-vkms.service` owns the display pool, a dedicated
 private endpoint can grant the v2 Core account access without changing the machine
-control socket. The administrator owns the private unit configuration. The v2
-helper installer does **not** create, replace, or enable the base units.
-
-For a new private endpoint, install the reference units in
-[`packaging/linux/shared-pool/`](../packaging/linux/shared-pool/) as root-owned
-`0644` files under `/etc/systemd/system/`. Do not overwrite existing host units.
-The reference control template expects the machine distribution's peer credential
-wrapper, control helper, and `/run/vibeshine/vkms-leases` directory. Use that
-installation's normal pool provisioning; do not also install a standalone v2 pool.
-
-- Install `vibeshine2-core-control.socket` and `vibeshine2-core-control@.service`.
-  Set `SocketUser=` in a `[Socket]` drop-in on the control listener to Core's
-  trusted non-root UID. Keep `SocketMode=0600` and the root-owned parent directory.
-- For capture, follow the build-and-copy steps for the
-  [stock capture units](#install-the-capture-broker), but do not enable the socket
-  yet. Apply the same `SocketUser=` setting to `vibeshine2-virtual-capture.socket`.
-  Install the shared profile's `vibeshine2-virtual-capture@.service.d/control-grant.conf`
-  under `/etc/systemd/system/` at that relative path. It binds the private control
-  endpoint read-only over `/run/vibeshine/vkms-control.sock` **inside the capture
-  connection service only**.
+control socket. Run the [display installer](#install-the-capture-broker) with `--pool shared`. It installs the private listener and capture grant under `/etc/systemd/system/` and uses the managed helpers under `/usr/local/libexec/vibeshine2/vkms/`. The private control endpoint is bound over `/run/vibeshine/vkms-control.sock` inside the capture worker only. Keep site-specific settings in separate drop-ins.
 
 ### Keep the listeners bootable
 
@@ -308,8 +290,7 @@ that the pool is ready.
 
 ### Install the v2 connection helper
 
-With the machine pool and private control listener running, install only the v2
-control helper from a trusted checkout:
+For a manually provisioned listener that only needs a first-time control helper install, run the following command. Use the [display installer](#install-the-capture-broker) for upgrades.
 
 ```sh
 sudo bash packaging/linux/install-shared-pool-control
@@ -366,7 +347,7 @@ printf 'connect Virtual-1\n' | socat - UNIX-CONNECT:/run/vibeshine/vkms-control.
 Use the desktop session’s display controls to enable the output and present content to it. Configure **Virtual Screen** on the **Plugins** page with the matching card and public connector number. From the same non-root OS account, give the check the database used by the running console.
 
 ```sh
-/usr/local/libexec/vibeshine2/vibeshine-core capture-check ~/.local/state/vibeshine2/core.sqlite
+/usr/local/libexec/vibeshine2/frozen/vibeshine-core capture-check ~/.local/state/vibeshine2/core.sqlite
 ```
 
 The check captures an already configured output and reports frame metadata. The two-second wait for a fresh presentation starts after capture and any configured observers have started. When the test account acquired a dedicated lease for this check, it can release that lease after its consumers finish.

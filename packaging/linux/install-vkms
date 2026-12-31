@@ -12,7 +12,7 @@ frame_gamma_patch_sha=e79fbf6fea4e8ef1b2916743c9b686f28a494a38285f992e0a8149b50c
 version=1.5.0.vibeshine2.40ae76f0.next.frame3
 drm_patch_sha=7a36f871ddc93ee371f712d765a5bf4bc9c93abfc399b91ff212b83fd6318b32
 managed_lease_patch_sha=7c8525decc219adaf4c810727bc3250acc05d67d1bfb0a0d028bae0b99614aba
-capture_epoch_patch_sha=e5344c3a0a45fbdf47a6d52f769c59c962d17f2213ef9a62b6826ed7c6f1219c
+capture_epoch_patch_sha=d6593d4f57a2da62146a3c85172b98b8d33dcd46da54b73b6223a4128cc4579c
 previous_version=1.5.0.vibeshine2.40ae76f0.next-frame2
 module=vibeshine_drm
 source_name="vibeshine-drm-$version"
@@ -33,9 +33,13 @@ stage() {
     local staged="$work/$source_name"
     local patch_file
 
-    curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --fail --silent --show-error --location \
-        "https://codeload.github.com/Nonary/libvirtualdisplay/tar.gz/$revision" \
-        -o "$work/source.tar.gz"
+    if [[ -n ${4:-} ]]; then
+        cp -- "$4" "$work/source.tar.gz"
+    else
+        curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --fail --silent --show-error --location \
+            "https://codeload.github.com/Nonary/libvirtualdisplay/tar.gz/$revision" \
+            -o "$work/source.tar.gz"
+    fi
     (cd "$work" && printf '%s  source.tar.gz\n' "$archive_sha" | sha256sum --check --status) ||
         die "libvirtualdisplay source archive failed its pinned SHA-256 check"
     mkdir -- "$work/upstream" "$staged"
