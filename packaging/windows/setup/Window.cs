@@ -118,7 +118,7 @@ namespace StreamSetup {
             discovery = Ui<CheckBox>("Discovery");
             ShowPart("Modes",host);
             ShowPart("Location",host);
-            ShowPart("DriverLine",host);
+            ShowPart("OptionLine",host);
             ShowPart("AdvancedHeader",host);
             Button("Browse").Click += (s,e) => Browse();
             AutomationProperties.SetHelpText(desktop,"The Start menu shortcut is always included.");
@@ -133,7 +133,7 @@ namespace StreamSetup {
             ShowPart("Extras",host);
             Ui<AccessText>("NetworkTitle").Text = host ? "Private _network firewall rules" : "Private _network discovery";
             AutomationProperties.SetName(network,host ? "Private network firewall rules" : "Private network discovery");
-            Text("NetworkHint").Text = host ? "Allow streaming from devices on your private subnet." : "Find nearby PCs on private networks.";
+            Text("NetworkHint").Text = host ? "Allow streaming on your private subnet." : "Find nearby PCs on private networks.";
             Text("ShortcutHint").Text = "The Start menu shortcut is always included.";
             Text("Extras").Text = "Set up virtual display and USB/IP support.";
             AutomationProperties.SetHelpText(drivers,Text("Extras").Text);
@@ -215,6 +215,8 @@ namespace StreamSetup {
             resources["Ink"] = SystemColors.HighlightTextBrush;
         }
 
+        static Thickness PaddingFor(double x, double y) => new Thickness(x,y,x,y);
+
         void Adapt(Size size) {
             if (size.Width <= 0 || size.Height <= 0) return;
             bool wide = size.Width >= 780 && size.Height >= 470;
@@ -259,54 +261,66 @@ namespace StreamSetup {
             ShowPart("Mark",!contrast);
             ShowPart("Petals",wide && host && !contrast);
             ShowPart("Stages",!shortWindow);
-            Ui<Grid>("Stages").Margin = new Thickness(x,wide ? 38 : 20,x,0);
-            Ui<StackPanel>("Body").Margin = new Thickness(x,compact ? 8 : shortWindow ? 14 : 24,x,compact ? 6 : 18);
-            bool expanded = host && expand.IsChecked == true;
-            bool tight = expanded || compact || shortWindow;
-            Ui<StackPanel>("SetupOptions").Margin = new Thickness(0,compact ? 4 : tight ? 9 : 18,0,0);
+            // Position the setup form from the step row, independent of its content height.
+            bool form = page == Page.Start || page == Page.Channel;
+            bool expanded = page == Page.Start && expand.IsChecked == true;
+            double paneHeight = size.Height - (wide ? 0 : hero.Height);
+            bool dense = paneHeight < 580;
+            bool shortForm = paneHeight < 490;
+            bool tight = expanded || shortForm;
+            bool smallRows = compact || (expanded && shortForm);
+            Ui<Grid>("Stages").Margin = new Thickness(x,dense ? 18 : 32,x,0);
+            var body = Ui<StackPanel>("Body");
+            body.VerticalAlignment = form ? VerticalAlignment.Top : VerticalAlignment.Center;
+            body.Margin = new Thickness(x,shortForm ? 6 : dense ? 12 : 24,x,smallRows ? 4 : 10);
+            heading.FontSize = compact ? 22 : dense || slim ? 28 : 35;
+            description.Margin = new Thickness(0,compact ? 3 : 6,0,0);
+            description.FontSize = compact ? 13 : 15;
+            description.LineHeight = compact ? 17 : 22;
+            ShowPart("Description",!form || (!compact && !(dense && expanded)));
+
+            double gap = shortForm ? 6 : dense ? 10 : 16;
+            Ui<StackPanel>("SetupOptions").Margin = new Thickness(0,gap,0,0);
+            Ui<StackPanel>("Channels").Margin = new Thickness(0,gap,0,0);
+            bool singleLine = expanded || compact;
             foreach (var mode in new[]{portable,alwaysOn}) {
-                mode.Padding = new Thickness(slim ? 10 : 16,tight ? 9 : 14,slim ? 8 : 15,tight ? 9 : 14);
-                mode.Tag = tight ? "Compact" : "";
+                mode.Padding = PaddingFor(slim ? 12 : 16,tight ? 8 : dense ? 10 : 14);
+                mode.MinHeight = smallRows ? 36 : 40;
+                mode.Tag = singleLine ? "SingleLine" : "";
             }
-            Ui<AccessText>("PortableTitle").FontSize = Ui<AccessText>("ServiceTitle").FontSize = slim || tight ? 16 : 18;
-            ShowPart("PortableArt",!tight);
-            ShowPart("ServiceArt",!tight);
-            ShowPart("PortableHint",!expanded && !compact);
-            ShowPart("ServiceHint",!expanded && !compact);
-            Ui<DockPanel>("Location").Margin = new Thickness(0,tight ? 3 : 10,0,0);
-            foreach (var check in new[]{desktop,network,automatic,discovery})
-                check.Padding = new Thickness(0,compact ? 0 : host ? 5 : 9,0,compact ? 0 : host ? 5 : 9);
-            drivers.Padding = new Thickness(0,compact ? 0 : tight ? 5 : 12,0,compact ? 0 : tight ? 5 : 12);
-            foreach (var item in new[]{"DesktopIcon","NetworkIcon","DriverIcon","ShortcutHint","NetworkHint","Sun","Moonrise","UpdateIcon","DiscoveryIcon","UpdateHint","DiscoveryHint"})
-                ShowPart(item,!compact);
-            ShowPart("Extras",host && !compact && !expanded);
-            ShowPart("ShortcutHint",!compact && !expanded);
-            ShowPart("DriverIcon",!compact && !expanded);
-            Ui<StackPanel>("Channels").Margin = new Thickness(0,compact ? 7 : shortWindow ? 16 : 26,0,0);
-            foreach (var option in new[]{stable,preview}) {
-                option.Padding = new Thickness(slim ? 11 : 19,compact ? 9 : shortWindow ? 13 : 20,slim ? 10 : 19,compact ? 8 : shortWindow ? 13 : 20);
-                option.Tag = compact ? "Compact" : "";
+            foreach (var id in new[]{"Portable","Service"}) {
+                Ui<AccessText>(id+"Title").FontSize = slim || tight ? 16 : 18;
+                ShowPart(id+"Art",!tight);
+                ShowPart(id+"Hint",!singleLine);
             }
+            Ui<DockPanel>("Location").Margin = new Thickness(0,smallRows ? 2 : tight ? 4 : 10,0,0);
+            Ui<Border>("OptionLine").Margin = new Thickness(0,smallRows ? 2 : 6,0,2);
+            foreach (var check in new[]{drivers,desktop,network,automatic,discovery})
+                check.Padding = PaddingFor(0,smallRows ? 0 : tight ? 3 : dense ? 6 : 10);
+            foreach (var icon in new[]{"DriverIcon","DiscoveryIcon","DesktopIcon","NetworkIcon","UpdateIcon"})
+            {
+                var glyph = Ui<Border>(icon);
+                glyph.Width = glyph.Height = smallRows ? 28 : 36;
+                glyph.Margin = smallRows ? new Thickness(4,0,16,0) : new Thickness(0,0,12,0);
+            }
+            foreach (var hint in new[]{"Extras","DiscoveryHint","ShortcutHint","NetworkHint","UpdateHint"})
+                ShowPart(hint,!smallRows);
+
+            ShowPart("Sun",!compact);
+            ShowPart("Moonrise",!compact);
+            foreach (var option in new[]{stable,preview})
+                option.Padding = PaddingFor(slim ? 12 : 16,compact ? 8 : dense ? 12 : 16);
             Ui<AccessText>("PreviewTitle").FontSize = Ui<AccessText>("StableTitle").FontSize = slim ? 16 : 19;
             Button("Bundled").Margin = new Thickness(-5,compact ? 2 : 12,0,0);
             Ui<Border>("ActionLine").Margin = new Thickness(x,0,x,0);
-            Ui<Grid>("Actions").Margin = new Thickness(0,compact ? 7 : shortWindow ? 13 : 24,0,compact ? 7 : shortWindow ? 13 : 24);
+            double formWidth = size.Width - (wide ? art : 0) - 2*x;
+            primary.MinWidth = formWidth >= 450 ? 156 : 122;
+            double footerPadding = compact ? 7 : dense ? 12 : 20;
+            Ui<Grid>("Actions").Margin = PaddingFor(0,footerPadding);
             bool note = !slim && !String.IsNullOrEmpty(Text("Footnote").Text);
             ShowPart("Footnote",note);
             ShowPart("SmallNote",slim && (page == Page.Start || page == Page.Remove || page == Page.Result));
             Text("SmallNote").Margin = new Thickness(0,4,0,0);
-            heading.FontSize = compact ? 22 : shortWindow || slim ? 28 : 35;
-            if (page == Page.Start && host) {
-                Ui<StackPanel>("Body").Margin = new Thickness(x,compact ? 5 : 12,x,compact ? 4 : 10);
-            }
-            if (page == Page.Start && host && expanded) {
-                heading.FontSize = compact ? 21 : 28;
-                Ui<StackPanel>("Body").Margin = new Thickness(x,8,x,8);
-            }
-            description.Margin = new Thickness(0,compact ? 3 : 10,0,0);
-            description.FontSize = compact ? 13 : 15;
-            description.LineHeight = compact ? 17 : 22;
-            ShowPart("Description",page == Page.Start ? !compact && !expanded : page != Page.Channel || !compact);
             ShowPart("ResultIcon",page == Page.Result && !compact);
         }
 

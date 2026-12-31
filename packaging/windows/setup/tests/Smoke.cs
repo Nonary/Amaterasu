@@ -24,6 +24,39 @@ namespace StreamSetup {
             if (!yes) throw new Exception(message);
             checks++;
         }
+        static Rect Bounds(FrameworkElement element) =>
+            element.TransformToAncestor(view).TransformBounds(new Rect(element.RenderSize));
+
+        static void CheckAlignment(string name) {
+            var footer = Bounds(Get<Border>("ActionLine"));
+            foreach (var id in new[]{"Stages","Body"}) {
+                var panel = Get<FrameworkElement>(id);
+                if (panel.Visibility != Visibility.Visible) continue;
+                var bounds = Bounds(panel);
+                Require(Math.Abs(bounds.Left-footer.Left) <= 1 && Math.Abs(bounds.Right-footer.Right) <= 1,
+                        id + " out of alignment with footer at " + name);
+            }
+            if (Get<StackPanel>("SetupOptions").Visibility != Visibility.Visible ||
+                Get<Grid>("Modes").Visibility != Visibility.Visible) return;
+
+            var portable = Get<RadioButton>("Portable");
+            var card = Bounds(portable);
+            var other = Bounds(Get<RadioButton>("AlwaysOn"));
+            Require(Math.Abs(card.Width-other.Width) <= 1 && Math.Abs(card.Top-other.Top) <= 1 &&
+                    Math.Abs(card.Bottom-other.Bottom) <= 1, "Uneven mode cards at " + name);
+            if ((string)portable.Tag == "SingleLine") {
+                var dot = Bounds((FrameworkElement)portable.Template.FindName("Dot",portable));
+                Require(Math.Abs((card.Top+card.Bottom-dot.Top-dot.Bottom)/2) <= 1, "Off-center mode indicator at " + name);
+            }
+            if (Get<StackPanel>("Advanced").Visibility != Visibility.Visible) return;
+
+            var network = Get<CheckBox>("Network");
+            var toggle = Bounds((FrameworkElement)network.Template.FindName("Switch",network));
+            Require(Math.Abs(toggle.Right-footer.Right) <= 1, "Switch outside the action column at " + name);
+            Require(Math.Abs(Bounds(Get<TextBlock>("Folder")).Left-Bounds(Get<AccessText>("NetworkTitle")).Left) <= 1,
+                    "Folder and settings text misaligned at " + name);
+        }
+
         static void Render(string name, int width = 944, int height = 590, double scale = 1, bool save = true) {
             VisualTreeHelper.SetRootDpi(view,new DpiScale(scale,scale));
             view.Measure(new Size(width,height));
@@ -35,13 +68,17 @@ namespace StreamSetup {
             foreach (var id in new[] {"Primary","Secondary"}) {
                 var button = Get<Button>(id);
                 if (button.Visibility != Visibility.Visible) continue;
-                Rect area = button.TransformToAncestor(view).TransformBounds(new Rect(button.RenderSize));
+                Rect area = Bounds(button);
                 Require(area.Left >= 0 && area.Right <= width + 0.5 && area.Bottom <= height + 0.5 &&
                         button.ActualHeight >= 41 && area.Top >= 0, id + " clipped at " + name+" "+area);
             }
             var scroll = Get<ScrollViewer>("Scroller");
             Require(scroll.ViewportHeight > 64, "No room for content");
-            if (name == "service-advanced" || name == "options" || name == "start-small" || name == "start" || name == "always-on")
+            CheckAlignment(name);
+            if (name == "start" || name == "start-medium" || name == "start-small" ||
+                name == "options" || name == "options-medium" || name == "options-125" || name == "options-150" ||
+                name == "always-on" || name == "service-advanced" || name == "service-advanced-medium" ||
+                name == "service-advanced-150")
                 Require(scroll.ScrollableHeight < 1, name + " requires an unnecessary scroll of " + scroll.ScrollableHeight);
             if (save) {
                 var target = new RenderTargetBitmap((int)(width * scale), (int)(height * scale),
@@ -292,6 +329,8 @@ namespace StreamSetup {
                     Require(!Get<CheckBox>("Discovery").IsEnabled && Get<CheckBox>("Discovery").IsChecked == false,"No discovery without LAN");
                     Get<CheckBox>("Network").IsChecked = true;
                     Render("service-advanced");
+                    Render("service-advanced-medium",800,510);
+                    Render("service-advanced-150",652,448,1.5);
                     window.Secondary();
                     Require(Get<StackPanel>("Channels").Visibility == Visibility.Visible,"Back lost release page");
                     window.Bundled();
@@ -299,6 +338,8 @@ namespace StreamSetup {
                     manual.IsChecked = true;
                 }
                 Render("start");
+                var headingTop = Bounds(Get<TextBlock>("Heading")).Top;
+                var modesTop = Bounds(Get<Grid>("Modes")).Top;
                 Render("start-medium",800,510);
                 Render("start-150",650,500,1.5);
                 Render("start-small",420,316,2);
@@ -312,6 +353,11 @@ namespace StreamSetup {
                 Require(Get<Button>("Primary").IsEnabled,"Valid options");
                 if (Product.Host) Get<System.Windows.Controls.Primitives.ToggleButton>("ShowAdvanced").IsChecked = true;
                 Render("options");
+                Require(Math.Abs(Bounds(Get<TextBlock>("Heading")).Top-headingTop) <= 1 &&
+                        Math.Abs(Bounds(Get<Grid>("Modes")).Top-modesTop) <= 1, "Advanced moved the setup heading or mode cards");
+                Render("options-medium",800,510);
+                Render("options-125",944,590,1.25);
+                Render("options-narrow",398,520);
                 Render("options-150",652,448,1.5);
                 Render("options-small",420,316,2);
 
