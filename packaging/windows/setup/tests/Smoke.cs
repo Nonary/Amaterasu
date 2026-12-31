@@ -108,6 +108,17 @@ namespace StreamSetup {
         }
 
         static void Regression() {
+            var log = Path.GetTempFileName();
+            try {
+                var session = new InstallerSession(s=>{},CancellationToken.None);
+                File.WriteAllText(log,"ExecFirewallExceptions:  Error 0x0: All interfaces are empty values\r\n");
+                session.ReadLog(log,0);
+                Require(session.NetworkWarning == null, "WiX success mistaken for a network failure");
+                const string denied = "ExecFirewallExceptions:  Error 0x00000005: Access denied";
+                File.AppendAllText(log,denied+"\r\n");
+                session.ReadLog(log,0);
+                Require(session.NetworkWarning == denied,"Network failure lost after a WiX success");
+            } finally { File.Delete(log); }
             foreach (var scenario in new[]{"success","retained","unavailable","restart","rollback","cancelled","repair-error"}) {
                 string output, error;
                 int code = Child("--fixture " + scenario,out output,out error);
