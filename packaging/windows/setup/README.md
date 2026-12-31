@@ -1,6 +1,6 @@
 # Amaterasu Setup
 
-AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.1 candidate includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
+AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.2 candidate includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
 
 | Setting | Value |
 | --- | --- |
