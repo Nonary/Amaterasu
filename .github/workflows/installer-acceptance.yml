@@ -3,7 +3,9 @@ on:
   push:
     branches: [beta/installer-acceptance]
 permissions:
-  contents: read
+  # Draft release assets require repository collaborator access. Only the fixed
+  # download step receives the job token. No checkout, scripts or PR inputs.
+  contents: write
 jobs:
   install:
     if: github.repository == 'Nonary/Amaterasu'
