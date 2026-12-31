@@ -6,7 +6,7 @@ The historical test executables have separate pins and authorities. The shipping
 
 ## Signing
 
-GitHub environments named `production-v1-{root,native,console,pairing,release}` are restricted to main with deployment review. Root signs trust transitions, release signs complete selections, and the other three roles endorse only the artifact scopes in the root. The release environment includes a separate successor. The [identity proof](../../.github/workflows/production-signers.yml) signs an unpredictable non-release challenge without checking out project code. It never publishes keys or packages.
+GitHub environments named `production-v1-{root,native,console,pairing,release}` accept deployments only from `main`, without a separate approval step. Root signs trust transitions, release signs complete selections, and the other three roles endorse only the artifact scopes in the root. The release environment includes a separate successor. The [identity proof](../../.github/workflows/production-signers.yml) signs an unpredictable non-release challenge without checking out project code. It never publishes keys or packages.
 
 Keep the original seed, offers and recovery credentials private. The [release producer](../frozen-v1/packaging/modules/release.py) verifies signatures and native import closure. Its release envelopes expire in 30 days. Use `refresh` for a retained seed and its existing authority, preserving the sequence and module endorsements. Use `rotate` with both root quorums and reauthorize the exact working generation before changing the release authority. Persist the successor for future offers. Do not reuse the qualification sequence numbers on an already updated installation.
 

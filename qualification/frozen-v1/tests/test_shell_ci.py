@@ -23,18 +23,16 @@ HEAD = "a" * 40
 
 
 class RulesTests(unittest.TestCase):
-    def test_automated_checks_without_pr_or_comment(self):
+    def test_default_branch_ruleset_is_disabled(self):
         config = json.loads((REPO / ".github/shell-ruleset.json").read_bytes())
-        self.assertEqual(config["enforcement"], "active")
-        self.assertEqual(config["bypass_actors"], [])
-        self.assertEqual(config["conditions"]["ref_name"]["include"], ["~DEFAULT_BRANCH"])
-        rules = config["rules"]
-        self.assertNotIn("pull_request", [rule["type"] for rule in rules])
-        (required,) = [r["parameters"] for r in rules if r["type"] == "required_status_checks"]
-        self.assertEqual(
-            {(c["context"], c["integration_id"]) for c in required["required_status_checks"]},
-            {("signed-installation", 15368), ("windows-shell", 15368)},
-        )
+        self.assertEqual(config["enforcement"], "disabled")
+
+    def test_ci_runs_without_human_attestations(self):
+        workflow = (REPO / ".github/workflows/frozen-shell.yml").read_text()
+        for job in ("signed-installation", "windows-shell"):
+            self.assertIn(f"  {job}:", workflow.splitlines())
+        self.assertNotIn("release_status.py", workflow)
+        self.assertNotIn("AMATERASU_SHELL_APPROVERS", workflow)
         self.assertFalse((REPO / ".github/workflows/shell-approval.yml").exists())
 
 
@@ -175,30 +173,3 @@ class ReleaseTests(unittest.TestCase):
                 (package / "extra").write_bytes(b"new")
                 with self.assertRaisesRegex(ValueError, "extra"):
                     candidate.check_original(fixture, platform)
-
-
-class AttestationTests(unittest.TestCase):
-    def test_newest_status_for_each_platform_must_be_trusted_and_bound(self):
-        import release_status
-
-        rows = [
-            {
-                "url": "https://api.github.com/repos/Nonary/Amaterasu/statuses/" + HEAD,
-                "context": "shell/replay-" + platform,
-                "state": "success",
-                "creator": {"login": "Nonary"},
-                "description": "sha256=" + "1" * 64,
-            }
-            for platform in ("linux", "windows")
-        ]
-        check = release_status.verify
-        self.assertEqual(set(check(rows, HEAD, {"nonary"})), {"linux", "windows"})
-        for items, commit, reviewers in (
-            (rows[1:], HEAD, {"nonary"}),
-            (rows, "e" * 40, {"nonary"}),
-            (rows, HEAD, {"unknown"}),
-            ([dict(rows[0], state="pending"), *rows], HEAD, {"nonary"}),
-            ([dict(rows[0], description="passed"), *rows], HEAD, {"nonary"}),
-        ):
-            with self.assertRaises(ValueError):
-                check(items, commit, reviewers)
