@@ -172,7 +172,7 @@ destination caps. Other slots keep their own settings.
 
 The graph's optional `processing.applications` list scopes all four hooks. An empty list disables them. `processing.gamepad_slots` limits the gamepad hook to a subset of slots in each stream. Bit 0 means local slot zero. A zero mask disables this hook. Omitted fields leave the corresponding scope unrestricted within existing authorizations. The review shows the configured app IDs and local gamepad slots. For more than 16 IDs, inspect the full list in the graph. Review again after changing the graph. These settings do not assign devices, change pairing permissions or restrict older `StreamPlan` and frame hooks.
 
-Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. The host keeps PCM, events, device handles, command lines and account details local. No worker request runs per sample, event or feedback poll.
+Only the built-in Moonlight host requests these plans. Each method receives negotiated stream metadata. The first valid, authorized reply in registration order wins independently for each hook within the shared 100 ms PLAY budget. A worker can abstain. Unavailable or invalid contributions leave the existing endpoint usable. These four plans use metadata only. The host keeps device handles, command lines and account details local. Each sample or input permission below requires its own review.
 
 Pause, rollback, retirement, detected worker loss and [grant withdrawal](module-state.md#granted-resources-and-revocation) invalidate live settings. After invalidation the next PCM block, pointer or controller operation uses the original behavior. Previously queued data and codec history may persist. Avoid using this feature for privacy filtering. Resume asks for fresh settings and skips launch. Reapproval requires a fresh worker activation.
 
@@ -203,11 +203,31 @@ The host assigns a seat from the connection role. Combine it with `clients` to d
 | `parallel` | Connection assigned a parallel display |
 | `managed` | Managed Windows desktop worker with its own configured graph. The default worker uses a temporary database and does not inherit the main host's graph or approvals. |
 
-Specify at least one selector. Use `gamepad_slots` only on registrations that participate in a gamepad plan hook. Each list accepts any listed value. All specified fields and every participating layer must agree. An omitted field adds no restriction. An empty list matches nothing. Missing client or seat identity fails the corresponding check. The host checks each PLAY, including resume, before calling the workers. Client and seat identifiers stay in the host.
+Specify at least one selector for a plan. Use `gamepad_slots` for controller plans, filters or reports. The sample permissions below have stricter scope requirements. Each list accepts any listed value. All specified fields and every participating layer must agree. An omitted field adds no restriction. An empty list matches nothing. Missing client or seat identity fails the corresponding check. The host checks each PLAY, including resume, before calling the workers. Client and seat identifiers stay in the host.
 
-The processing hooks and metadata reports also retain the graph's app and slot limits. Slot masks intersect and apply only to `gamepad_plan`. A reply selecting any unapproved slot is skipped. The [frame plan](#offer-a-cosmetic-frame-plan) uses its registration's selectors and retains its accepted matrix while the approval and PLAY remain live.
+The processing hooks and metadata reports also retain the graph's app and slot limits. The graph and registration slot masks intersect for controller hooks. A reply selecting any unapproved slot is skipped. The [frame plan](#offer-a-cosmetic-frame-plan) uses its registration's selectors and retains its accepted matrix while the approval and PLAY remain live.
 
-Use separate registrations for ordinary services, legacy session preparation and events. A scoped registration accepts only plan hooks and capture or encoder reports. File, network and other outbound permissions remain separate worker grants.
+Use separate registrations for ordinary services, legacy session preparation and events. Use a scoped registration for plans and reports. The broker checks each participating layer independently.
+
+### Review audio and controller access
+
+On Linux and Windows, the User operations below require explicit, nonempty `session_scope.clients`, `seats` and `applications`. Each controller operation also requires a nonzero `gamepad_slots` mask. Keep these grants separate from files, networking and unrelated services. Changing the selection requires a new review. See the [SDK registration and limits](../sdk/host/sandbox-host.md).
+
+| Operation | Effect on the selected PLAY |
+| --- | --- |
+| `pcm_observe` | Read post-effect 48 kHz stereo before Opus. |
+| `pcm_filter` | Read and replace equal-length stereo packets before channel limits. |
+| `gamepad_observe` | Read translated controller state, buttons and axes after the paired input check. |
+| `gamepad_filter` | Suppress selected button presses. Releases, axes, presence and other slots pass through. |
+| `haptics_observe` | Read rumble and negotiated stereo haptics after limits. This grants no actuator access. |
+
+**Desktop audio may include other applications.** The app selector identifies a stream and cannot isolate its audio. Treat the publisher and its private storage as sensitive. Avoid recording samples.
+
+The host collects approved observer leases before asking plugins for synchronous PLAY decisions. A slow plan can time out while an independent observer continues receiving events. The host checks each source, session, and grant again before delivery. Revoking one observer leaves independent approvals in place.
+
+The host applies up to eight approved PCM filters in graph and participant order. A graph that requires sole access sets `processing.exclusive_pcm_filter` and declares a single filter. A conflict skips the chain. Active filtering adds 10 ms of buffering. The audio thread uses the matching original packet when a result misses its deadline. It discards queued contributions from a revoked grant. Observers run independently and may miss reports under load.
+
+Run `python -B scripts/check_signed_samples.py` from the Amaterasu checkout to test the signed worker with synthetic data. On Linux add `--pulse` for private device-free capture and independent Opus decoding. See the [audio test dependencies](../sdk/host/sandbox-host.md#filtering-desktop-pcm-before-opus).
 
 ## Automatic playback access
 

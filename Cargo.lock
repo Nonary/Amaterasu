@@ -1562,6 +1562,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -1941,6 +1942,7 @@ dependencies = [
  "streaming-host-sdk",
  "streaming-host-services",
  "streaming-portable-session",
+ "tempfile",
 ]
 
 [[package]]

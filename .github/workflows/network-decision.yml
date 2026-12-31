@@ -119,6 +119,13 @@ jobs:
             jq -r 'select(.target.name == "streaming_host_core" and .executable != null) | .executable')
           python3 sdk/host-runtime/crates/module-state/tests/native_provider.py target/debug/vibeshine-module-state \
             sdk/host/target/debug/examples/native_provider --namespace --host-test "$host_test"
+      - name: Exercise scoped capture, CPU processing and paired launch targets
+        run: |
+          cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example cpu_processor --example launch_target
+          export STREAMING_TEST_CPU_PROCESSOR="$PWD/sdk/host/target/debug/examples/cpu_processor"
+          export STREAMING_TEST_LAUNCH_TARGET="$PWD/sdk/host/target/debug/examples/launch_target"
+          cargo test --locked --offline --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test assigned
+          cargo test --locked --offline --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --include-ignored --test-threads=1 signed_cpu_play_matches studio_target::
       - name: Qualify signed User session plans on Linux
         run: |
           cargo build --locked --offline --manifest-path sdk/host/Cargo.toml --features worker --example frame_plan --example session_processing --example encoder_policy
@@ -131,6 +138,8 @@ jobs:
           cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib signed_endpoint_plans -- --ignored --test-threads=1
           export VIBESHINE_TEST_ENCODER_POLICY="$PWD/sdk/host/target/debug/examples/encoder_policy"
           cargo test --offline --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --ignored --test-threads=1 signed_encoder_authority_independent_reports_and_live_withdrawal signed_capture_metadata_tracks_only_live_play_source_and_revocation
+      - name: Exercise scoped audio and controller workers with synthetic inputs
+        run: python3 -B scripts/check_signed_samples.py
       - name: Compare reviewed portable C fixtures with signed session workers
         env:
           STREAMING_SDK_REQUIRE_BWRAP: "1"
@@ -245,6 +254,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path sdk/host-plugins/Cargo.toml -p streaming-host-plugins --lib -- interfaces:: module::backend::media:: permissions:: --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test assigned
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-windows-capture --test live_desktop --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Compile both account-specific tests without launching a full-trust image.
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-module-state --test mixed_authorities --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -321,6 +334,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VIBESHINE_TEST_ENCODER_POLICY = (Resolve-Path 'sdk/host/target/debug/examples/encoder_policy.exe').Path
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --ignored --test-threads=1 signed_encoder_authority_independent_reports_and_live_withdrawal signed_capture_metadata_tracks_only_live_play_source_and_revocation
+      - name: Exercise scoped audio and controller workers with synthetic inputs
+        run: python -B scripts/check_signed_samples.py
       - name: Verify Windows provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder

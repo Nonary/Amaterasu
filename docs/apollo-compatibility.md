@@ -121,7 +121,7 @@ out=$(mktemp -d)
 cmake -G Ninja -S "$client" -B "$out" -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build "$out"
-cc -DHAS_SOCKLEN_T -DSTREAMING_TEST_ARTEMIS -I "$client/src" \
+cc -DHAS_SOCKLEN_T -DVIBESHINE_TEST_ARTEMIS -I "$client/src" \
   -I "$client/enet/include" -I "$client/reedsolomon" \
   sdk/host-runtime/crates/core/tests/windows_moonlight_codec_oracle.c \
   "$out/libmoonlight-common-c.a" "$out/enet/libenet.a" \
