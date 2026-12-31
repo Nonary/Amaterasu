@@ -11,7 +11,9 @@ Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look
 - **Plugins → Core module updates** automatically installs signed Stable modules on a new profile. Select **Pre-Release** here to try earlier builds. Choose **Off** for manual checks only.
 - **Plugins → Package updates** installs updates for configured packages. On Windows, open **Start → Amaterasu plugins** to [install a new signed standalone worker](docs/module-state.md#install-a-standalone-worker-on-windows). Use **Plugins → Permissions** to review, deny or revoke access.
 - **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. This is separate from automatic installer upgrades.
-- **Start → Amaterasu updates**: opt into automatic Windows installer upgrades after a clean exit. Choose Stable, Pre-Release, or Off. Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
+- **Start → Amaterasu updates**: opt into automatic Windows installer upgrades after a clean exit. Choose **Pre-Release** to receive betas, **Stable** to skip them, or **Off** (default). Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
+
+**Upgrading from Windows Beta 1–3?** Close Amaterasu and run [AmaterasuSetup.exe from Beta 4 or later](https://github.com/Nonary/Amaterasu/releases) once. Earlier installer helpers cannot complete the automatic upgrade. You do not need to uninstall or reset your module choices.
 
 ## About Amaterasu
 
