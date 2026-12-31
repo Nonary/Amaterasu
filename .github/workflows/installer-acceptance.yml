@@ -17,8 +17,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975202053 > Candidate.exe
-          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne '09a99ec75e860e811f28763a5dd09cd9847b9a35375e5cae64e16b34af89c84d') {throw 'Wrong setup file'}
+          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975256227 > Candidate.exe
+          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne '76b1515fa703a7a3129be537280f3c04dedb76e0109d20f12a2f0da58bc71963') {throw 'Wrong setup file'}
       - name: Exercise the real installer on a disposable VM without changing device drivers
         shell: powershell
         run: |
@@ -40,6 +40,7 @@ jobs:
             $p=Start-Process "$pwd\Candidate.exe" -ArgumentList $flags -PassThru -Wait
             $report=Get-Content -Raw "$action.json" | ConvertFrom-Json
             Write-Host $action $report.State $report.Diagnostic $p.ExitCode
+            if ($report.State -eq "Attention") {Get-NetFirewallRule -DisplayName "$product LAN (*)" -ErrorAction SilentlyContinue | Format-Table DisplayName,Profile,Direction,Action,Enabled}
             if ($p.ExitCode -or $report.State -ne 'Success') {throw "Failed $action"}
             if ((Get-Content "$profileDir\sentinel") -ne 'preserved') {throw 'Lost settings'}
           }
@@ -51,6 +52,7 @@ jobs:
             $file="$menu\$name.lnk"
             if (!(Test-Path $file) -or $shell.CreateShortcut($file).TargetPath -ne "$app\$($links[$name])") {throw "Bad shortcut $name"}
           }
+          Write-Host "Checking app-owned LAN rules"
           $rules=@(Get-NetFirewallRule -DisplayName "$product LAN (*)" -ErrorAction SilentlyContinue)
           if ($rules.Count -ne 2 -or @($rules|Where-Object {$_.Profile -ne 'Private'}).Count) { throw 'Unexpected network rules' }
           & "$app\$core" modules list
