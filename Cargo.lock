@@ -1472,6 +1472,7 @@ dependencies = [
  "streaming-host-gamepad-reports",
  "streaming-host-sdk",
  "streaming-host-seat-helpers",
+ "streaming-host-services",
  "windows-sys 0.61.2",
  "zeroize",
 ]
