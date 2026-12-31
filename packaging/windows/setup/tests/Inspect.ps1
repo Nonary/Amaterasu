@@ -54,7 +54,11 @@ try {
     if ($wxs.SelectNodes('//*[local-name()="ServiceInstall" or local-name()="ServiceControl"]').Count) {
         throw 'Unexpected service actions'
     }
-    if ($wxs.SelectNodes('//*[local-name()="Shortcut"]').Count -ne 2) {throw 'Shortcut table mismatch'}
+    if ($wxs.SelectNodes('//*[local-name()="Shortcut"]').Count -ne 4) {throw 'Shortcut table mismatch'}
+    if (!$wxs.SelectSingleNode('//*[local-name()="Shortcut" and @Id="PluginLink"]') -or
+        !(Test-Path -LiteralPath "$Output\payload\WorkerLibrary.exe" -PathType Leaf)) {throw 'Missing Windows plugin picker'}
+    if (!$wxs.SelectSingleNode('//*[local-name()="Shortcut" and @Id="UpdateLink"]') -or
+        !(Test-Path -LiteralPath "$Output\payload\InstallerUpdates.exe" -PathType Leaf)) {throw 'Missing Windows update helper'}
     $rules = $wxs.SelectNodes('//*[local-name()="CustomTable" and @Id="Wix5FirewallException"]/*[local-name()="Row"]')
     if ($rules.Count -ne 2) { throw 'Firewall table mismatch' }
     $sha=[Security.Cryptography.SHA256]::Create()

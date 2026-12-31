@@ -9,8 +9,9 @@ Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/
 Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look under **Assets** for **AmaterasuSetup.exe**, not a source archive. If the installer is missing, there is no Windows setup for that release. Review the private-network and driver options, then start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
 
 - **Plugins → Core module updates** automatically installs signed Stable modules on a new profile. Select **Pre-Release** here to try earlier builds. Choose **Off** for manual checks only.
-- **Plugins → Package updates** installs updates for configured packages. For new workers an administrator must first [provision the signed worker](docs/module-state.md#approve-a-signed-worker). Use **Plugins → Permissions** to review, deny or revoke access.
-- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. [Update settings](docs/package-updates.md) do not silently run the Windows installer.
+- **Plugins → Package updates** installs updates for configured packages. On Windows, open **Start → Amaterasu plugins** to [install a new signed standalone worker](docs/module-state.md#install-a-standalone-worker-on-windows). Use **Plugins → Permissions** to review, deny or revoke access.
+- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. This is separate from automatic installer upgrades.
+- **Start → Amaterasu updates**: opt into automatic Windows installer upgrades after a clean exit. Choose Stable, Pre-Release, or Off. Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
 
 ## About Amaterasu
 

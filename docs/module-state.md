@@ -63,6 +63,15 @@ The broker accepts up to 64 signed settings registrations. Republishing a schema
 
 Each running worker reads current committed values through the schema it published. A worker that reads before publishing pins the persisted declaration on its first successful snapshot. Another version can update the console declaration while the earlier worker continues using its original field names and types. Read settings at the boundary where they take effect. A newly declared field uses its default. A previously saved choice that no longer satisfies the declaration requires an operator replacement. Handle that read error before starting an operation that depends on the field.
 
+## Install a standalone worker on Windows
+
+1. Open **Amaterasu plugins** from Start under the same account that runs the host. Enter the publisher's exact module ID and select **Choose files**.
+2. Choose the `.worker`, its `.sig` signature, and the publisher's public `.pem` key. Get the key independently of the download. Never select a private key. Compare the `publisher:` fingerprint and requested operations with what you expected. Cancel if they don't match.
+3. **Install** stores the verified standalone worker for this account and registers its permission request. It does not launch anything. Standard workers get their own settings and private state. Review extra requests under **Plugins → Permissions** before choosing **Run once** in the desktop picker.
+4. **Remove** deletes the installed files, not grants or saved data. Revoke access separately. Remove the old package before installing a replacement.
+
+This picker is for standalone workers. A worker that provides a session interface, capture, a media pipeline or privileged services requires the corresponding [operator configuration](plugin-interfaces.md). The picker cannot approve permissions or run workers outside the broker.
+
 ## Sign and run a native worker
 
 Build the host broker and the example from the host checkout. The example below uses the [standard sandbox](#approve-a-signed-worker) on Linux and Windows. In the commands below, `broker` and `worker` are paths to the resulting executables.

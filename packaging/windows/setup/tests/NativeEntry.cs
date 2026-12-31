@@ -19,6 +19,7 @@ class NativeEntry {
     static Window window;
     static bool success;
     static string name;
+    static bool upgrade;
     static T Get<T>(string key) where T : FrameworkElement => (T)root.FindName(key);
     static void Capture(string state) {
         window.UpdateLayout();
@@ -40,7 +41,7 @@ class NativeEntry {
             root = (Grid)window.Content;
             string text = Get<TextBlock>("Heading").Text;
             Console.WriteLine("Real first page: " + text + ", focus: " + (Keyboard.FocusedElement as FrameworkElement)?.Name);
-            if (text != "Ready to install") throw new Exception("Expected a clean machine, no setup action was taken.");
+            if (text != (upgrade ? "An update is ready" : "Ready to install")) throw new Exception("Unexpected installation state, no setup action was taken.");
             if (Keyboard.FocusedElement != Get<Button>("Primary")) throw new Exception("Primary action did not receive focus.");
             if (!Get<Button>("Primary").IsDefault) throw new Exception("Missing default button.");
             var options = new ButtonAutomationPeer(Get<Button>("Options"));
@@ -54,14 +55,19 @@ class NativeEntry {
                 Keyboard.FocusedElement != Get<CheckBox>("Network")) throw new Exception("Unexpected tab order.");
             if (!Get<CheckBox>("Network").MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)) ||
                 Keyboard.FocusedElement != Get<CheckBox>("Desktop")) throw new Exception("Reverse tab traversal failed.");
-            if (root.FindName("Address") != null || Get<CheckBox>("Network").IsChecked != true)
+            if (root.FindName("Address") != null || (!upgrade && Get<CheckBox>("Network").IsChecked != true))
                 throw new Exception("Network preferences must not require client input.");
             if (name == "Amaterasu") {
-                if (!Get<CheckBox>("Drivers").IsVisible || Get<CheckBox>("Drivers").IsChecked != true)
+                if (!Get<CheckBox>("Drivers").IsVisible || (!upgrade && Get<CheckBox>("Drivers").IsChecked != true))
                     throw new Exception("Streaming drivers must be included by default.");
                 if (!Get<CheckBox>("Network").MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) ||
                     Keyboard.FocusedElement != Get<CheckBox>("Drivers")) throw new Exception("Drivers not reachable by keyboard.");
             } else if (Get<CheckBox>("Drivers").IsVisible) throw new Exception("Unexpected Tsuki driver option.");
+            if (upgrade) {
+                object saved = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Amaterasu\Setup", "Drivers", "1");
+                if (Get<CheckBox>("Drivers").IsChecked != ((string)saved == "1"))
+                    throw new Exception("Upgrade lost the installed driver preference.");
+            }
             Capture("options");
             if (root.ActualHeight >= 448 && root.ActualWidth >= 652 && Get<ScrollViewer>("Scroller").ScrollableHeight > 0)
                 throw new Exception("Options overflow the default window.");
@@ -76,6 +82,7 @@ class NativeEntry {
     [STAThread]
     static int Main(string[] args) {
         try {
+            upgrade = args.Length == 2 && args[1] == "--upgrade";
             var assembly = Assembly.LoadFile(Path.GetFullPath(args[0]));
             name = assembly.GetName().Name.Replace("Setup","");
             Directory.CreateDirectory("renders");

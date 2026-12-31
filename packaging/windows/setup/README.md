@@ -1,6 +1,6 @@
 # Amaterasu Setup
 
-AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.0 release includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
+AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming host. The 1.0.1 candidate includes the host, its web console, an elevated desktop-session launcher, the signed virtual display and USB/IP packages, and a guide to pairing. The prequalified application archive remains byte-for-byte intact. Setup and the new launcher have their own release metadata.
 
 | Setting | Value |
 | --- | --- |
@@ -10,6 +10,10 @@ AmaterasuSetup.exe is the standalone Windows x64 installer for the v3 streaming 
 | Machine options | HKLM\SOFTWARE\Amaterasu\Setup |
 | User profile | %LOCALAPPDATA%\Amaterasu\state.sqlite |
 | Display service | AmaterasuDisplay in %ProgramFiles%\AmaterasuDisplay |
+
+## Windows beta qualification
+
+For UCRT64 distributions, after building the workspace, run `packaging/windows/Build-GnuHost.ps1 -TargetDir target` from the root. Supply the matching target directory when staging. Pass the built `vibeshine-module-state.exe` as `--module-state` to `package.py`. The installer requires the signed-worker broker. Select `tests/Smoke.ps1 -Upgrade` only for an existing older MSI; without it the native check requires a clean machine. Neither path accepts installation.
 
 ## The installed experience
 
