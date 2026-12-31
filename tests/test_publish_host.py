@@ -28,9 +28,17 @@ class HostPublication(unittest.TestCase):
         (seed / "release.json").write_text(json.dumps({"signed": json.dumps(selection)}))
         self.actions, self.assets = [], {}
         self.corrupt = False
+        self.latest = "modules-stable"
         self.enterContext(patch.dict(module, gh=self.gh, verified_files=lambda *_: None))
 
     def gh(self, *args):
+        if args[0] == "api":
+            return self.latest
+        if args[1:3] == ("edit", "modules-stable"):
+            self.assertIn("--latest", args)
+            self.latest = "modules-stable"
+            self.actions.append("restore stable")
+            return
         self.assertIn("host-v1-linux-x64", args)
         if args[1] == "view":
             return json.dumps({"isDraft": True, "assets": list(self.assets.values())})
@@ -46,6 +54,11 @@ class HostPublication(unittest.TestCase):
     def test_publish_selection_last(self):
         publish("linux", self.package, initialize=True)
         self.assertEqual(self.actions, ["create", self.name, "release.json", "edit"])
+
+    def test_initial_publication_does_not_displace_stable(self):
+        self.latest = "host-v1-linux-x64"
+        publish("linux", self.package, initialize=True)
+        self.assertEqual(self.actions[-2:], ["edit", "restore stable"])
 
     def test_failed_digest_keeps_draft_hidden(self):
         self.corrupt = True

@@ -60,6 +60,14 @@ def publish(platform, package, initialize=False):
     require(matches(inventory()[1][selection.name], selection), "metadata upload mismatch")
     if draft:
         gh("release", "edit", tag, *repo, "--draft=false", "--latest=false")
+        # GitHub can still pick a newly published tag as Latest. Keep legacy
+        # clients on the Stable catalog without promoting another host tag.
+        def latest():
+            return gh("api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name").strip()
+
+        if latest() == tag:
+            gh("release", "edit", "modules-stable", *repo, "--latest")
+            require(latest() == "modules-stable", "check the repository's Latest release")
     print(f"https://github.com/{REPO}/releases/tag/{tag}", document["sequence"], len(objects))
 
 
