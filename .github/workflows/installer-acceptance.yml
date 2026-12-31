@@ -17,8 +17,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975737662 > Candidate.exe
-          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne 'a9bd1f7bb3734f4d97089e783a8076c1f6127eb2c7642656cc89681f1e11ca37') {throw 'Wrong setup file'}
+          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975765131 > Candidate.exe
+          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne 'f4597918d7bf64a2f3daa88737d9cb8e94daf529f58830d8430b8f12648d4c95') {throw 'Wrong setup file'}
       - name: Exercise the real installer on a disposable VM without changing device drivers
         shell: powershell
         run: |
