@@ -91,14 +91,14 @@ namespace StreamSetup {
                         while ((line = reader.ReadLine()) != null) {
                             if (!Regex.IsMatch(line,@"\A[A-F0-9]{64}  [A-Za-z0-9_@./+() -]+\z"))
                                 throw new InvalidDataException("The recovery manifest is invalid.");
-                            string full = Path.GetFullPath(Path.Combine(Plan.Root,line.Substring(66)));
-                            if (!full.StartsWith(Plan.Root + "\\",StringComparison.OrdinalIgnoreCase))
+                            string full = Path.GetFullPath(Path.Combine(expected.Root,line.Substring(66)));
+                            if (!full.StartsWith(expected.Root + "\\",StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidDataException("Unexpected recovery file location.");
                             files.Add(full,line.Substring(0,64));
                         }
                     }
                 }
-                if (!files.ContainsKey(Path.Combine(Plan.Root,Product.Launcher))) throw new InvalidDataException("Missing previous launcher.");
+                if (!files.ContainsKey(Path.Combine(expected.Root,Product.Launcher))) throw new InvalidDataException("Missing previous launcher.");
                 return files;
             } finally { if (db != 0) MsiCloseHandle(db); }
         }

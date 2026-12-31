@@ -48,6 +48,7 @@ cli() {
     # Kernel/device setup belongs in a disposable Windows VM. Never call
     # the physical driver action during a Wine transaction.
     if [[ "$product" == Amaterasu && ( "$1" = /install || "$1" = /repair ) ]];then
+        if [[ "$1" = /install ]]; then set -- "$@" /bundled; fi
         set -- "$@" /nodrivers
     fi
     wine "$runtime" "$setup.exe" /quiet /report "C:\\$name.json" "$@" >"$run/$name.out" 2>&1 || rc=$?
@@ -67,12 +68,12 @@ verify() {
     (cd "$app" && sha256sum --quiet -c "$manifest")
     echo "All $(wc -l < "$manifest") installed file digests verified"
     test -f "$app/$exe"
-    python3 - "$drive/users" "$appdir" "$exe" <<'LINK'
+    python3 - "$drive/users" "$appdir" "$exe" "${app#"$drive"/}" <<'LINK'
 import pathlib,sys
-users, appdir, exe = sys.argv[1:]
+users, appdir, exe, folder = sys.argv[1:]
 links = list(pathlib.Path(users).rglob(appdir + '.lnk'))
 assert links, 'Missing Start menu shortcut'
-target = str(pathlib.PureWindowsPath('C:/Program Files', appdir, exe))
+target = str(pathlib.PureWindowsPath('C:/', folder, exe))
 for link in links:
     data = link.read_bytes()
     assert ((target + chr(0)).encode('ascii') in data or
@@ -162,3 +163,17 @@ test -z "$(find "$setupbase" -name '*.msi' -print -quit)"
 test -z "$(find "$drive/users" -name "$appdir.lnk" -print -quit)"
 test ! -d "$app" || test -z "$(find "$app" -type f -print -quit)"
 echo "Network warning, local repair and second removal passed"
+
+if [ "$product" = Amaterasu ]; then
+    app="$drive/Custom Apps/My Host"
+    cli custom "$package" Success /install /portable /dir 'C:\Custom Apps\My Host' /local
+    verify "$package"
+    test -n "$(find "$drive/users" -path "*/Desktop/$appdir.lnk" -print -quit)"
+    cli custom-repair "$package" Success /repair /nodesktop
+    verify "$package"
+    cli custom-upgrade "$next" Success /install
+    verify "$next"
+    test ! -f "$drive/Program Files/$appdir/$exe"
+    cli custom-remove "$next" Success /uninstall
+    test ! -f "$app/$exe"
+fi

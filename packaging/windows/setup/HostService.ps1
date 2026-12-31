@@ -2,15 +2,18 @@
 #Requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName='Install')]
 param(
+    [switch]$FromSetup,
     [Parameter(ParameterSetName='Install')][switch]$BootListener,
     [Parameter(ParameterSetName='Remove',Mandatory)][switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
 $name = 'AmaterasuHost'
 $task = 'Amaterasu Desktop'
-$root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) Amaterasu
-$exe = Join-Path $root 'AmaterasuHost.exe'
 $key = 'HKLM:\SOFTWARE\Amaterasu\Setup'
+$location = Get-ItemPropertyValue -LiteralPath $key -Name InstallFolder -ErrorAction SilentlyContinue
+$root = if ($location) { $location.TrimEnd('\') } else { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) Amaterasu }
+$exe = Join-Path $root 'AmaterasuHost.exe'
+$properties = 'SetupServiceOwner','BootListener'
 $state = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $name
 if ($PSScriptRoot -ne $root -or !(Test-Path -LiteralPath $exe -PathType Leaf) -or
     !(Test-Path -LiteralPath $key) -or ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -22,17 +25,32 @@ if ($service -and $service.PathName -ne ('"' + $exe + '"')) { throw 'Another ser
 if ($existing -and (@($existing.Actions).Count -ne 1 -or $existing.Actions[0].Execute -ne $exe -or
     $existing.Actions[0].Arguments -ne '--desktop')) { throw 'Another task owns that name.' }
 if ($Remove) {
+    if ($FromSetup -and (Get-ItemPropertyValue -LiteralPath $key -Name SetupServiceOwner) -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+        throw 'Only the enrolled administrator may change Always-on.'
+    }
     if ($service) { Stop-Service -Name $name }
+    if ($FromSetup) {
+        $until = [DateTime]::UtcNow.AddSeconds(25)
+        while (Get-Process -Name AmaterasuHost -ErrorAction SilentlyContinue) {
+            if ([DateTime]::UtcNow -gt $until) {
+                if ($service) { Start-Service -Name $name }
+                throw 'The desktop host did not stop. Close active streams and retry.'
+            }
+            Start-Sleep -Milliseconds 250
+        }
+    }
     if ($existing) { Unregister-ScheduledTask -TaskName $task -TaskPath '\' -Confirm:$false }
     if ($service) {
         & "$env:SystemRoot\System32\sc.exe" delete $name
         if ($LASTEXITCODE) { throw 'Service removal failed.' }
     }
-    Remove-ItemProperty -LiteralPath $key -Name BootListener -ErrorAction SilentlyContinue
+    Remove-ItemProperty -LiteralPath $key -Name $properties -ErrorAction SilentlyContinue
     return
 }
 if ($existing -or $service) { throw 'Remove the existing host service before changing modes.' }
 if (Get-Process -Name vibeshine-core -ErrorAction SilentlyContinue) { throw 'Close the running host before enrolling.' }
+& "$root\Amaterasu.exe" /provision
+if ($LASTEXITCODE) { throw 'Could not initialize the signed Amaterasu host.' }
 $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
 $folder = [IO.DirectoryInfo]::new($state)
@@ -53,6 +71,10 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 $created = $false
 $registered = $false
 try {
+    Remove-ItemProperty -LiteralPath $key -Name $properties -ErrorAction SilentlyContinue
+    if ($FromSetup) {
+        New-ItemProperty -LiteralPath $key -Name SetupServiceOwner -Value ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) -PropertyType String -Force | Out-Null
+    }
     New-ItemProperty -LiteralPath $key -Name BootListener -Value ([int]$BootListener.IsPresent) -PropertyType DWord -Force | Out-Null
     New-Service -Name $name -DisplayName 'Amaterasu Host' -BinaryPathName ('"' + $exe + '"') -StartupType Automatic -DependsOn 'NlaSvc' | Out-Null
     $created = $true
@@ -66,6 +88,6 @@ try {
         Stop-Service $name -ErrorAction SilentlyContinue
         & "$env:SystemRoot\System32\sc.exe" delete $name
     }
-    Remove-ItemProperty -LiteralPath $key -Name BootListener -ErrorAction SilentlyContinue
+    Remove-ItemProperty -LiteralPath $key -Name $properties -ErrorAction SilentlyContinue
     throw
 }

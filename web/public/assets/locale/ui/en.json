@@ -1336,6 +1336,8 @@
         "install": "The host checks for new versions and installs them without restarting."
       },
       "channel": "Module release channel",
+      "windows_channel": "Installer and module release channel",
+      "windows_scope": "Amaterasu Setup and core modules use this channel. Switching keeps your automatic update settings. The signed host feed and individual plugin channels are separate.",
       "channels": {
         "stable": "Stable",
         "pre-release": "Pre-Release"

@@ -24,7 +24,7 @@ namespace StreamSetup {
             if (!yes) throw new Exception(message);
             checks++;
         }
-        static void Render(string name, int width = 650, int height = 500, double scale = 1, bool save = true) {
+        static void Render(string name, int width = 944, int height = 590, double scale = 1, bool save = true) {
             VisualTreeHelper.SetRootDpi(view,new DpiScale(scale,scale));
             view.Measure(new Size(width,height));
             view.Arrange(new Rect(0,0,width,height));
@@ -41,7 +41,7 @@ namespace StreamSetup {
             }
             var scroll = Get<ScrollViewer>("Scroller");
             Require(scroll.ViewportHeight > 64, "No room for content");
-            if (name == "start-small" || name == "options-small")
+            if (name == "service-advanced" || name == "options" || name == "start-small" || name == "start" || name == "always-on")
                 Require(scroll.ScrollableHeight < 1, name + " requires an unnecessary scroll of " + scroll.ScrollableHeight);
             if (save) {
                 var target = new RenderTargetBitmap((int)(width * scale), (int)(height * scale),
@@ -203,7 +203,7 @@ namespace StreamSetup {
             Require(!retainedPlan.Lan && retainedPlan.Desktop && !retainedPlan.Drivers, "Repair keeps selections");
             if (Product.Host) {
                 var defaults = Program.Parse(new[]{"/quiet"},()=>null,out report);
-                Require(defaults.Properties().Contains("SETUPDRIVERS=1") && defaults.Block == null && defaults.Lan && !defaults.Desktop, "Automatic setup");
+                Require(defaults.Properties().Contains("SETUPDRIVERS=1") && defaults.Block == null && defaults.Lan && defaults.Desktop && !defaults.AlwaysOn, "Automatic setup");
                 var custom = Program.Parse(new[]{"/quiet","/nodrivers","/local"},()=>null,out report);
                 Require(!custom.Lan && custom.Properties().Contains("SETUPDRIVERS=0"), "Managed setup");
             }
@@ -257,21 +257,64 @@ namespace StreamSetup {
                 var app = new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
                 Arguments();
                 Open(Plan.For(null));
+                if (Product.Host) {
+                    window.ChooseChannel(new string[0],null,ReleaseChannel.Preview);
+                    Render("channels");
+                    Render("channels-small",420,316,2);
+                    Get<RadioButton>("Stable").IsChecked = true;
+                    Render("stable");
+                    if (Product.Version.Contains("-")) {
+                        window.Bundled();
+                        Require(Get<TextBlock>("ReleaseError").Visibility == Visibility.Visible,"Bundled beta accepted as Stable");
+                        Render("channel-error");
+                    }
+                    Get<RadioButton>("Preview").IsChecked = true;
+                    Require(Get<TextBlock>("ReleaseError").Visibility == Visibility.Collapsed,"Stale channel error");
+                    window.DownloadStep(new Step("Downloading Amaterasu",43));
+                    Require(Get<TextBlock>("Percent").Text == "43%" && Get<Button>("Secondary").IsEnabled,"Download progress");
+                    Render("download");
+                    window.DownloadStep(new Step("Verifying the installer…"));
+                    Require(Get<TextBlock>("Percent").Text == "" && Get<ProgressBar>("Bar").IsIndeterminate,"Stale download percentage");
+                    window.ChooseChannel(new string[0],null,ReleaseChannel.Preview);
+                    window.Bundled();
+                    var expanded = Get<System.Windows.Controls.Primitives.ToggleButton>("ShowAdvanced");
+                    var service = Get<RadioButton>("AlwaysOn");
+                    var manual = Get<RadioButton>("Portable");
+                    Require(Get<StackPanel>("Advanced").Visibility == Visibility.Collapsed,"Advanced must start closed");
+                    Require(manual.IsChecked == true && Get<CheckBox>("Desktop").IsChecked == true, "Portable shortcut default");
+                    service.IsChecked = true;
+                    Require(Get<CheckBox>("Desktop").IsChecked == false,"Service switched shortcut default");
+                    Render("always-on");
+                    expanded.IsChecked = true;
+                    Require(Get<CheckBox>("Discovery").IsChecked == false,"Discovery should be opt-in");
+                    Get<CheckBox>("Discovery").IsChecked = true;
+                    Get<CheckBox>("Network").IsChecked = false;
+                    Require(!Get<CheckBox>("Discovery").IsEnabled && Get<CheckBox>("Discovery").IsChecked == false,"No discovery without LAN");
+                    Get<CheckBox>("Network").IsChecked = true;
+                    Render("service-advanced");
+                    window.Secondary();
+                    Require(Get<StackPanel>("Channels").Visibility == Visibility.Visible,"Back lost release page");
+                    window.Bundled();
+                    Require(service.IsChecked == true && expanded.IsChecked == false,"Back lost mode");
+                    manual.IsChecked = true;
+                }
                 Render("start");
+                Render("start-medium",800,510);
                 Render("start-150",650,500,1.5);
                 Render("start-small",420,316,2);
-                window.Options();
+
                 Require(Get<CheckBox>("Network").IsChecked == true, "Private network default");
                 Require(Get<CheckBox>("Drivers").Visibility == (Product.Host ? Visibility.Visible : Visibility.Collapsed), "Driver option scope");
                 if (Product.Host) {
                     Require(Get<CheckBox>("Drivers").IsChecked == true, "Drivers included by default");
-                    Require(Plan.Root.EndsWith(@"\Amaterasu"), "Wrong application folder");
+                    Require(Plan.DefaultRoot.EndsWith(@"\Amaterasu"), "Wrong application folder");
                 }
                 Require(Get<Button>("Primary").IsEnabled,"Valid options");
+                if (Product.Host) Get<System.Windows.Controls.Primitives.ToggleButton>("ShowAdvanced").IsChecked = true;
                 Render("options");
                 Render("options-150",652,448,1.5);
                 Render("options-small",420,316,2);
-                window.Primary();
+
                 window.Update(new Step("Preparing Windows Installer"));
                 Render("working");
                 if (Product.Host) {

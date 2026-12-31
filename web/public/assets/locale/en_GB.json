@@ -635,7 +635,7 @@
     "mouse_desc": "Allows guests to control the host system with the mouse",
     "native_pen_touch": "Native Pen/Touch Support",
     "native_pen_touch_desc": "When enabled, Amaterasu will pass through native pen/touch events from Moonlight clients. This can be useful to disable for older applications without native pen/touch support.",
-    "notify_pre_releases": "Amaterasu update channel",
+    "notify_pre_releases": "Application notification channel",
     "notify_pre_releases_desc": "Pre-Release also includes preview builds. This affects application notifications only.",
     "nvenc_h264_cavlc": "Prefer CAVLC over CABAC in H.264",
     "nvenc_h264_cavlc_desc": "Simpler form of entropy coding. CAVLC needs around 10% more bitrate for same quality. Only relevant for really old decoding devices.",

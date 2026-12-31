@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -10,16 +11,26 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace StreamSetup {
     internal sealed class SetupWindow : Window {
-        enum Page { Start, Options, Remove, Working, ConfirmStop, Result, Block }
+        enum Page { Channel, Discovery, Start, Remove, Working, ConfirmStop, Result, Block }
         readonly Grid root;
+        readonly RadioButton stable, preview, portable, alwaysOn;
+        readonly ToggleButton expand;
+        readonly CheckBox automatic, discovery;
+        bool loading, desktopChosen, initialAutomatic;
+        readonly Action reserve;
+        string[] arguments;
+        string report;
+        internal Process Successor { get; private set; }
         Plan plan;
         readonly bool host = Product.Host;
         readonly Button primary, secondary, remove;
@@ -43,16 +54,18 @@ namespace StreamSetup {
         void ShowPart(string name, bool visible) => Ui<FrameworkElement>(name).Visibility =
             visible ? Visibility.Visible : Visibility.Collapsed;
 
-        internal SetupWindow(Plan plan) {
+        internal SetupWindow(Plan plan, Action reserve = null) {
+            this.reserve = reserve;
             this.plan = plan;
+            desktopChosen = plan.DesktopExplicit;
             var assembly = Assembly.GetExecutingAssembly();
             using (Stream input = assembly.GetManifestResourceStream("Window.xaml"))
                 root = (Grid)XamlReader.Load(input);
             Title = Product.DisplayName + " Setup";
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             var area = SystemParameters.WorkArea;
-            Width = Math.Min(668,area.Width);
-            Height = Math.Min(492,area.Height);
+            Width = Math.Min(960,area.Width);
+            Height = Math.Min(630,area.Height);
             MinWidth = Math.Min(398,area.Width);
             MinHeight = Math.Min(338,area.Height);
             UseLayoutRounding = true;
@@ -68,9 +81,10 @@ namespace StreamSetup {
                 mark.Freeze();
             }
             Icon = mark;
-            Ui<Image>("Mark").Source = mark;
+            Ui<Image>("Painting").RenderTransform = new TranslateTransform();
+            Ui<Image>("Mark").Source = Ui<Image>("Moon").Source = mark;
             Text("Name").Text = Product.Name;
-            Text("Tag").Text = (host ? "Streaming host" : "Streaming client") + "   ·   " + Product.Version;
+            Text("Tag").Text = host ? "S T R E A M I N G   H O S T" : "S T R E A M I N G   C L I E N T";
             ShowPart("Stars",!host && !contrast);
             ShowPart("Landscape",!host && !contrast);
             ShowPart("Painting",host && !contrast);
@@ -89,28 +103,54 @@ namespace StreamSetup {
             primary = Button("Primary");
             secondary = Button("Secondary");
             remove = Button("Remove");
+            stable = Ui<RadioButton>("Stable");
+            preview = Ui<RadioButton>("Preview");
+            stable.Checked += ChannelChanged;
+            preview.Checked += ChannelChanged;
+            Button("Bundled").Click += (s,e) => Bundled();
             desktop = Ui<CheckBox>("Desktop");
             network = Ui<CheckBox>("Network");
             drivers = Ui<CheckBox>("Drivers");
+            portable = Ui<RadioButton>("Portable");
+            alwaysOn = Ui<RadioButton>("AlwaysOn");
+            expand = Ui<ToggleButton>("ShowAdvanced");
+            automatic = Ui<CheckBox>("Automatic");
+            discovery = Ui<CheckBox>("Discovery");
+            ShowPart("Modes",host);
+            ShowPart("Location",host);
+            ShowPart("DriverLine",host);
+            ShowPart("AdvancedHeader",host);
+            Button("Browse").Click += (s,e) => Browse();
+            AutomationProperties.SetHelpText(desktop,"The Start menu shortcut is always included.");
+            expand.Checked += OptionsChanged;
+            expand.Unchecked += OptionsChanged;
+            desktop.Click += (s,e) => desktopChosen = true;
+            network.Checked += OptionsChanged;
+            network.Unchecked += OptionsChanged;
+            portable.Checked += OptionsChanged;
+            alwaysOn.Checked += OptionsChanged;
             ShowPart("Drivers",host);
             ShowPart("Extras",host);
-            network.Content = host ? "Allow streaming on my _private network" : "Find _PCs on my private network";
-            Text("NetworkHint").Text = host ? "Pair new devices in the console on this PC." :
-                "Discover nearby hosts on private networks. You can still add one manually.";
-            Text("Extras").Text = "Includes virtual display, its service and USB/IP. Existing drivers stay in place.";
+            Ui<AccessText>("NetworkTitle").Text = host ? "Private _network firewall rules" : "Private _network discovery";
+            AutomationProperties.SetName(network,host ? "Private network firewall rules" : "Private network discovery");
+            Text("NetworkHint").Text = host ? "Allow streaming from devices on your private subnet." : "Find nearby PCs on private networks.";
+            Text("ShortcutHint").Text = "The Start menu shortcut is always included.";
+            Text("Extras").Text = "Set up virtual display and USB/IP support.";
             AutomationProperties.SetHelpText(drivers,Text("Extras").Text);
             AutomationProperties.SetHelpText(network,Text("NetworkHint").Text);
-            Button("Options").Click += (s,e) => Options();
-            remove.Click += (s,e) => ConfirmRemoval();
+            drivers.ToolTip = Text("Extras").Text;
+            network.ToolTip = Text("NetworkHint").Text;
+            remove.Click += (s,e) => { RememberOptions(); ConfirmRemoval(); };
             primary.Click += (s,e) => Primary();
             secondary.Click += (s,e) => Secondary();
-            Button("OpenFolder").Click += (s,e) => Open(new ProcessStartInfo(Plan.Root) {UseShellExecute=true});
-            Button("Guide").Click += (s,e) => Read(Path.Combine(Plan.Root,"Getting started.txt"));
+            Button("OpenFolder").Click += (s,e) => Open(new ProcessStartInfo(plan.Root) {UseShellExecute=true});
+            Button("Guide").Click += (s,e) => Read(Path.Combine(plan.Root,"Getting started.txt"));
             Button("Review").Click += (s,e) => {
                 try {
                     var detected = Installed.Find();
                     if (!Installed.Unchanged(plan.Installed,detected)) plan = Plan.For(detected);
-                    if (plan.Block == null) Options(); else StartPage();
+                    StartPage();
+                    if (plan.Block == null) drivers.Focus();
                 } catch (Exception error) { notice.Text = error.Message; ShowPart("Notice",true); }
             };
             Button("Log").Click += (s,e) => Read(Outcome.Log);
@@ -126,12 +166,14 @@ namespace StreamSetup {
             PreviewKeyDown += Keys;
             Closing += ClosingWindow;
             SourceInitialized += (s,e) => {
-                int dark = contrast ? 0 : 1;
+                int dark = 0;
                 DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref dark,sizeof(int));
             };
+            Ui<Canvas>("Petals").SizeChanged += (s,e) => Petals();
             root.SizeChanged += (s,e) => Adapt(e.NewSize);
             Loaded += (s,e) => {
                 SystemParameters.StaticPropertyChanged += SystemChanged;
+                Petals();
                 FocusPage();
             };
             Closed += (s,e) => SystemParameters.StaticPropertyChanged -= SystemChanged;
@@ -147,6 +189,8 @@ namespace StreamSetup {
             ShowPart("Landscape",!host && !contrast);
             ShowPart("Painting",host && !contrast);
             bar.Tag = SystemParameters.ClientAreaAnimation && !contrast ? "Animate" : "Still";
+            Adapt(root.RenderSize);
+            Petals();
         }
 
         void ApplyPalette() {
@@ -156,56 +200,235 @@ namespace StreamSetup {
                 brush.Freeze();
                 resources[key] = brush;
             };
-            add("Surface","#101622"); add("Raised","#1B2535"); add("Line","#303E52");
-            add("Text","#F4F7FB"); add("Muted","#B7C3D4"); add("Footer","#0D131E");
-            add("Accent",host ? "#FFB883" : "#A5C6FF"); add("Ink","#101724");
-            add("Danger","#FFA7AC"); add("Warning","#FFD081"); add("Focus","#FFFFFF");
-            add("Far",host ? "#684042" : "#334975");
-            add("Near",host ? "#3A2D39" : "#233456");
-            var sky = new LinearGradientBrush {
-                StartPoint = new Point(0,0), EndPoint = new Point(1,0.2)
-            };
-            sky.GradientStops.Add(new GradientStop(Color.FromRgb(18,26,41),0));
-            sky.GradientStops.Add(new GradientStop((Color)ColorConverter.ConvertFromString(host ? "#382631" : "#1A2845"),0.9));
-            resources["Sky"] = sky;
-            resources["Halo"] = new RadialGradientBrush(
-                (Color)ColorConverter.ConvertFromString(host ? "#96F99A56" : "#705080ED"), Colors.Transparent);
-            if (contrast) {
-                foreach (string key in new[] {"Surface","Raised","Footer","Sky"}) resources[key] = SystemColors.WindowBrush;
-                foreach (string key in new[] {"Text","Muted","Line","Focus"}) resources[key] = SystemColors.WindowTextBrush;
-                resources["Accent"] = resources["Warning"] = resources["Danger"] = SystemColors.HighlightBrush;
-                resources["Ink"] = SystemColors.HighlightTextBrush;
-            }
+            add("Surface","#FFFCF7"); add("Paper",host ? "#F4EAD9" : "#E4EBF4");
+            add("OffThumb","#FFFFFF"); add("Raised","#FFFDF9"); add("Line","#DED7CD"); add("Outline","#918A81");
+            add("Text","#241F1D"); add("Muted","#685F58"); add("Ink","#FFFFFF");
+            add("Accent",host ? "#B03924" : "#385884"); add("Tint",host ? "#FCEDE4" : "#EAF1FD");
+            add("Danger","#9E2426"); add("Warning","#94600A"); add("Focus","#5A4336");
+            add("Far","#334975"); add("Near","#233456");
+            resources["Halo"] = new RadialGradientBrush(Color.FromArgb(112,80,128,237),Colors.Transparent);
+            if (!contrast) return;
+            foreach (string key in new[] {"Surface","Raised","Paper","Tint"}) resources[key] = SystemColors.WindowBrush;
+            foreach (string key in new[] {"Text","Muted","Line","Focus","Outline"}) resources[key] = SystemColors.WindowTextBrush;
+            resources["OffThumb"] = SystemColors.WindowBrush;
+            resources["Accent"] = resources["Warning"] = resources["Danger"] = SystemColors.HighlightBrush;
+            resources["Ink"] = SystemColors.HighlightTextBrush;
         }
 
         void Adapt(Size size) {
-            bool slim = size.Width < 525;
-            bool shortWindow = size.Height < 420;
-            int x = slim ? 20 : 36;
-            bool advanced = page == Page.Options;
-            bool compact = size.Height < 385;
-            int banner = compact ? 56 : shortWindow ? 68 : (advanced ? 84 : (size.Height < 440 || slim ? 103 : 132));
-            Ui<Grid>("Hero").Height = banner;
-            Ui<Image>("Painting").Width = Math.Min(size.Width * 0.67,banner*3.3);
-            Ui<Image>("Painting").Margin = new Thickness(0,-banner*0.12,0,0);
-            Ui<StackPanel>("Brand").Margin = new Thickness(x,0,0,0);
-            Text("Name").FontSize = shortWindow ? 23 : (slim || advanced ? 28 : 35);
-            Text("Tag").FontSize = slim ? 12 : 14;
-            Ui<StackPanel>("Body").Margin = new Thickness(x,compact ? 6 : shortWindow ? 9 : (advanced ? 12 : 22),x,compact ? 6 : shortWindow || advanced ? 8 : 16);
-            Ui<StackPanel>("Advanced").Margin = new Thickness(0,compact ? 5 : 10,0,0);
-            drivers.Margin = new Thickness(0,compact ? 4 : 8,0,0);
-            drivers.Content = compact ? "Set up virtual display and _USB/IP" : "Set up streaming d_rivers";
-            drivers.ToolTip = Text("Extras").Text;
-            network.ToolTip = Text("NetworkHint").Text;
-            ShowPart("NetworkHint",!compact || !host);
-            ShowPart("Extras",host && !compact);
-            Button("Options").Padding = compact ? new Thickness(14,8,14,8) : new Thickness(17,12,17,12);
-            Text("SmallNote").Margin = new Thickness(0,compact ? 4 : 8,0,0);
-            Ui<Grid>("Actions").Margin = new Thickness(x,shortWindow ? 11 : 18,x,shortWindow ? 11 : 18);
-            ShowPart("Footnote",!slim);
-            ShowPart("SmallNote",slim && (page == Page.Start || page == Page.Remove));
-            heading.FontSize = shortWindow ? 20 : 24;
-            Ui<StackPanel>("Overview").Margin = new Thickness(0,compact ? 7 : shortWindow ? 10 : 18,0,0);
+            if (size.Width <= 0 || size.Height <= 0) return;
+            bool wide = size.Width >= 780 && size.Height >= 470;
+            bool compact = size.Height < 402;
+            bool shortWindow = size.Height < 505;
+            bool slim = size.Width < 540;
+            var hero = Ui<Grid>("Hero");
+            int x = wide ? (size.Width >= 900 ? 46 : 32) : slim ? 20 : 32;
+            double art = wide ? Math.Min(size.Width * 0.405, size.Height * 0.85) : size.Width;
+            Grid.SetColumnSpan(hero,wide ? 1 : 2);
+            Grid.SetRowSpan(hero,wide ? 2 : 1);
+            hero.Width = wide ? art : Double.NaN;
+            hero.Height = wide ? Double.NaN : compact ? 44 : shortWindow ? 60 : 80;
+            var painting = Ui<Image>("Painting");
+            painting.Height = wide ? Math.Min(size.Height * .73,art * 1.35) : hero.Height * 1.45;
+            // Reveal the gate at the end without stretching the original print.
+            painting.Width = wide ? Math.Max(art,painting.Height * 4 / 3) : Math.Min(size.Width * .48, hero.Height * 4);
+            Canvas.SetRight(painting,wide ? Double.NaN : 0);
+            double position = page == Page.Result ? .99 : page == Page.Channel || page == Page.Discovery ? .27 : .62;
+            var pan = (TranslateTransform)painting.RenderTransform;
+            double offset = wide ? (art - painting.Width) * position : 0;
+            double previous = pan.X;
+            pan.X = offset;
+            if (previous != offset && wide && IsLoaded && !contrast && SystemParameters.ClientAreaAnimation)
+                pan.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(previous,offset,TimeSpan.FromMilliseconds(620)) {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+            else pan.BeginAnimation(TranslateTransform.XProperty,null);
+            Canvas.SetBottom(painting,wide ? 0 : Double.NaN);
+            var mask = (LinearGradientBrush)root.Resources[wide ? "FadeTop" : "FadeLeft"];
+            painting.OpacityMask = mask;
+            var brand = Ui<StackPanel>("Brand");
+            brand.Orientation = wide ? Orientation.Vertical : Orientation.Horizontal;
+            brand.HorizontalAlignment = wide ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+            brand.VerticalAlignment = wide ? VerticalAlignment.Top : VerticalAlignment.Center;
+            brand.Margin = wide ? new Thickness(0,Math.Max(20, size.Height*.066),0,0) : new Thickness(x,0,0,0);
+            bool smallBrand = size.Height < 555;
+            var logo = Ui<Image>("Mark");
+            logo.Width = logo.Height = wide ? (smallBrand ? 48 : 62) : compact ? 28 : 38;
+            logo.Margin = wide ? new Thickness(0,0,0,8) : new Thickness(0,0,10,0);
+            Text("Name").FontSize = wide ? (smallBrand ? 36 : 43) : compact ? 21 : 26;
+            ShowPart("Tag",wide);
+            ShowPart("Mark",!contrast);
+            ShowPart("Petals",wide && host && !contrast);
+            ShowPart("Stages",!shortWindow);
+            Ui<Grid>("Stages").Margin = new Thickness(x,wide ? 38 : 20,x,0);
+            Ui<StackPanel>("Body").Margin = new Thickness(x,compact ? 8 : shortWindow ? 14 : 24,x,compact ? 6 : 18);
+            bool expanded = host && expand.IsChecked == true;
+            bool tight = expanded || compact || shortWindow;
+            Ui<StackPanel>("SetupOptions").Margin = new Thickness(0,compact ? 4 : tight ? 9 : 18,0,0);
+            foreach (var mode in new[]{portable,alwaysOn}) {
+                mode.Padding = new Thickness(slim ? 10 : 16,tight ? 9 : 14,slim ? 8 : 15,tight ? 9 : 14);
+                mode.Tag = tight ? "Compact" : "";
+            }
+            Ui<AccessText>("PortableTitle").FontSize = Ui<AccessText>("ServiceTitle").FontSize = slim || tight ? 16 : 18;
+            ShowPart("PortableArt",!tight);
+            ShowPart("ServiceArt",!tight);
+            ShowPart("PortableHint",!expanded && !compact);
+            ShowPart("ServiceHint",!expanded && !compact);
+            Ui<DockPanel>("Location").Margin = new Thickness(0,tight ? 3 : 10,0,0);
+            foreach (var check in new[]{desktop,network,automatic,discovery})
+                check.Padding = new Thickness(0,compact ? 0 : host ? 5 : 9,0,compact ? 0 : host ? 5 : 9);
+            drivers.Padding = new Thickness(0,compact ? 0 : tight ? 5 : 12,0,compact ? 0 : tight ? 5 : 12);
+            foreach (var item in new[]{"DesktopIcon","NetworkIcon","DriverIcon","ShortcutHint","NetworkHint","Sun","Moonrise","UpdateIcon","DiscoveryIcon","UpdateHint","DiscoveryHint"})
+                ShowPart(item,!compact);
+            ShowPart("Extras",host && !compact && !expanded);
+            ShowPart("ShortcutHint",!compact && !expanded);
+            ShowPart("DriverIcon",!compact && !expanded);
+            Ui<StackPanel>("Channels").Margin = new Thickness(0,compact ? 7 : shortWindow ? 16 : 26,0,0);
+            foreach (var option in new[]{stable,preview}) {
+                option.Padding = new Thickness(slim ? 11 : 19,compact ? 9 : shortWindow ? 13 : 20,slim ? 10 : 19,compact ? 8 : shortWindow ? 13 : 20);
+                option.Tag = compact ? "Compact" : "";
+            }
+            Ui<AccessText>("PreviewTitle").FontSize = Ui<AccessText>("StableTitle").FontSize = slim ? 16 : 19;
+            Button("Bundled").Margin = new Thickness(-5,compact ? 2 : 12,0,0);
+            Ui<Border>("ActionLine").Margin = new Thickness(x,0,x,0);
+            Ui<Grid>("Actions").Margin = new Thickness(0,compact ? 7 : shortWindow ? 13 : 24,0,compact ? 7 : shortWindow ? 13 : 24);
+            bool note = !slim && !String.IsNullOrEmpty(Text("Footnote").Text);
+            ShowPart("Footnote",note);
+            ShowPart("SmallNote",slim && (page == Page.Start || page == Page.Remove || page == Page.Result));
+            Text("SmallNote").Margin = new Thickness(0,4,0,0);
+            heading.FontSize = compact ? 22 : shortWindow || slim ? 28 : 35;
+            if (page == Page.Start && host) {
+                Ui<StackPanel>("Body").Margin = new Thickness(x,compact ? 5 : 12,x,compact ? 4 : 10);
+            }
+            if (page == Page.Start && host && expanded) {
+                heading.FontSize = compact ? 21 : 28;
+                Ui<StackPanel>("Body").Margin = new Thickness(x,8,x,8);
+            }
+            description.Margin = new Thickness(0,compact ? 3 : 10,0,0);
+            description.FontSize = compact ? 13 : 15;
+            description.LineHeight = compact ? 17 : 22;
+            ShowPart("Description",page == Page.Start ? !compact && !expanded : page != Page.Channel || !compact);
+            ShowPart("ResultIcon",page == Page.Result && !compact);
+        }
+
+        // A few petals drift across the print. They are independent of real
+        // installer progress and stop entirely with reduced motion.
+        void Petals() {
+            var canvas = Ui<Canvas>("Petals");
+            canvas.Children.Clear();
+            if (!host || contrast || !SystemParameters.ClientAreaAnimation || !IsLoaded) return;
+            var random = new Random(18);
+            for (int i = 0; i < 7; i++) {
+                var turn = new RotateTransform();
+                var move = new TranslateTransform();
+                var transform = new TransformGroup();
+                transform.Children.Add(turn);
+                transform.Children.Add(move);
+                var petal = new System.Windows.Shapes.Path {
+                    Data = Geometry.Parse("M0 0 C-7 -2 -7 -9 -3 -13 L-1 -11 0 -14 C5 -10 6 -3 0 0Z"),
+                    Fill = new SolidColorBrush(Color.FromArgb(174,224,(byte)random.Next(89,151),107)),
+                    RenderTransform = transform
+                };
+                canvas.Children.Add(petal);
+                double start = (i*43 % 97)/100.0;
+                double duration = random.Next(11,19);
+                var delay = TimeSpan.FromSeconds(-i*2.4);
+                Action<Animatable,DependencyProperty,double,double> drift = (obj,key,from,to) =>
+                    obj.BeginAnimation(key,new DoubleAnimation(from,to,TimeSpan.FromSeconds(duration)) {
+                        BeginTime = delay, RepeatBehavior = RepeatBehavior.Forever });
+                drift(move,TranslateTransform.YProperty,-20,canvas.ActualHeight+20);
+                drift(move,TranslateTransform.XProperty,canvas.ActualWidth*start-90,canvas.ActualWidth*start+65);
+                drift(turn,RotateTransform.AngleProperty,random.Next(180),random.Next(540,840));
+            }
+        }
+
+        void Stage(int index) {
+            for (int i = 1; i <= 3; i++) {
+                var badge = Ui<Border>("Badge"+i);
+                badge.SetResourceReference(Border.BackgroundProperty,i == index ? "Accent" : i < index ? "Tint" : "Surface");
+                badge.SetResourceReference(Border.BorderBrushProperty,i <= index ? "Accent" : "Line");
+                Text("Number"+i).SetResourceReference(ForegroundProperty,i == index ? "Ink" : i < index ? "Accent" : "Muted");
+                ShowPart("Number"+i,i >= index);
+                ShowPart("Done"+i,i < index);
+                Text("Label"+i).SetResourceReference(ForegroundProperty,i == index ? "Accent" : "Muted");
+            }
+        }
+
+        internal void ChooseChannel(string[] args, string reportPath, string selected) {
+            arguments = args;
+            report = reportPath;
+            stable.IsChecked = selected == ReleaseChannel.Stable;
+            preview.IsChecked = !stable.IsChecked.Value;
+            Channels();
+        }
+
+        void ChannelChanged(object sender, RoutedEventArgs e) {
+            if (page != Page.Channel) return;
+            ShowPart("ReleaseError",false);
+            primary.Content = "_Continue";
+        }
+
+        void Channels(string error = null) {
+            Reset(Page.Channel, "Choose a release", "Pick a channel for Amaterasu and its core modules. You can change it later in the web console.",
+                error == null ? "_Continue" : "_Try again", "_Cancel", "Windows x64");
+            string bundled = plan.Action == Operation.Repair ? "_Manage installation" : "Use _bundled version  " + Product.Version;
+            Ui<AccessText>("BundledLabel").Text = bundled;
+            AutomationProperties.SetName(Button("Bundled"),bundled.Replace("_",""));
+            ShowPart("Channels",true);
+            Text("ReleaseError").Text = error;
+            ShowPart("ReleaseError",error != null);
+            if (error != null) Notify(Text("ReleaseError"));
+            FocusPage();
+        }
+
+        string Selected => stable.IsChecked == true ? ReleaseChannel.Stable : ReleaseChannel.Preview;
+
+        internal void Bundled() {
+            if (page != Page.Channel) return;
+            if (plan.Action != Operation.Repair && Selected == ReleaseChannel.Stable && Product.Version.Contains("-")) {
+                Channels("The included build is a beta. Select Pre-Release to use it, or check online for Stable.");
+                return;
+            }
+            plan.Channel = plan.Action == Operation.Repair ? null : Selected;
+            StartPage();
+        }
+
+        internal void DownloadStep(Step step) {
+            if (page != Page.Discovery) {
+                Reset(Page.Discovery,"Getting Amaterasu","Setup checks the release and verifies the download before installing.",null,"_Cancel",Selected);
+                ShowPart("Progress",true);
+                FocusPage();
+            }
+            DisplayStep(step);
+        }
+
+        async void CheckRelease() {
+            if (busy) return;
+            var channel = Selected;
+            cancellation = new CancellationTokenSource();
+            var token = cancellation.Token;
+            DownloadStep(new Step("Checking releases…"));
+            string error = null;
+            try {
+                string command = Evergreen.Arguments(arguments,channel,report);
+                Successor = await Task.Run(() => Evergreen.Discover(channel, command,
+                    step => Dispatcher.Invoke(() => DownloadStep(step)), token));
+            } catch (Exception ex) {
+                if (!token.IsCancellationRequested)
+                    error = ex is System.Net.WebException ? "Couldn’t reach the release server. Check your connection or use the bundled version." : ex.Message;
+            } finally {
+                cancellation.Dispose();
+                cancellation = null;
+            }
+            if (Successor != null) { Close(); return; }
+            if (token.IsCancellationRequested || error != null) { Channels(error); return; }
+            plan.Channel = channel;
+            StartPage();
+        }
+
+        void CancelCheck() {
+            cancellation?.Cancel();
+            secondary.IsEnabled = false;
+            Text("Step").Text = "Cancelling…";
         }
 
         void Keys(object sender, KeyEventArgs e) {
@@ -215,7 +438,8 @@ namespace StreamSetup {
                 if (e.Key == Key.PageDown) scroll.PageDown(); else scroll.PageUp();
                 e.Handled = true;
             } else if ((e.Key == Key.O || e.SystemKey == Key.O) && Keyboard.Modifiers == ModifierKeys.Alt && page == Page.Start) {
-                Options(); e.Handled = true;
+                if (host) expand.IsChecked = true;
+                network.Focus(); e.Handled = true;
             }
         }
 
@@ -223,17 +447,20 @@ namespace StreamSetup {
             if (!busy) return;
             e.Cancel = true;
             if (page == Page.Working) AskStop();
+            else if (page == Page.Discovery) CancelCheck();
         }
 
         void Reset(Page next, string title, string message, string ok, string alt, string footnote) {
             page = next;
-            if (root.ActualWidth > 0) Adapt(root.RenderSize);
+            Stage(next == Page.Channel || next == Page.Discovery ? 1 : next == Page.Result ? 3 : 2);
+            primary.Tag = next == Page.Channel || next == Page.Start ? "Forward" : null;
             heading.Text = title;
             description.Text = message;
-            foreach (string name in new[] {"Overview","Advanced","Progress","Notice","Details","Links","ResultIcon"})
+            foreach (string name in new[] {"Channels","SetupOptions","Progress","Notice","Details","Links","ResultIcon"})
                 ShowPart(name,false);
             ShowPart("Primary",ok != null);
             ShowPart("Secondary",alt != null);
+            primary.ToolTip = null;
             primary.Content = ok;
             secondary.Content = alt;
             primary.IsEnabled = true;
@@ -245,6 +472,7 @@ namespace StreamSetup {
             Text("Footnote").Text = footnote;
             Text("SmallNote").Text = footnote;
             AutomationProperties.SetHelpText(primary,footnote);
+            if (root.ActualWidth > 0) Adapt(root.RenderSize);
             scroll.ScrollToTop();
             Notify(heading);
         }
@@ -256,9 +484,65 @@ namespace StreamSetup {
 
         void FocusPage() {
             if (!IsLoaded) return;
-            if (page == Page.Options) desktop.Focus();
-            else if (page == Page.Remove || page == Page.ConfirmStop || page == Page.Working) secondary.Focus();
+            if (page == Page.Channel) (stable.IsChecked == true ? stable : preview).Focus();
+            else if (page == Page.Remove || page == Page.ConfirmStop || page == Page.Working || page == Page.Discovery) secondary.Focus();
             else primary.Focus();
+        }
+
+        void Browse() {
+            if (plan.Installed != null) return;
+            using (var picker = new System.Windows.Forms.FolderBrowserDialog {
+                Description = "Select an empty installation folder, or a parent folder for Amaterasu.",
+                SelectedPath = Directory.Exists(plan.Root) ? plan.Root : Path.GetDirectoryName(plan.Root),
+                ShowNewFolderButton = true
+            }) {
+                if (picker.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                try {
+                    string path = picker.SelectedPath;
+                    if (Directory.GetParent(path) == null || Directory.EnumerateFileSystemEntries(path).Any())
+                        path = Path.Combine(path,Product.Folder);
+                    path = InstallFolder.Normalize(path);
+                    if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
+                        throw new IOException("Choose an empty installation folder.");
+                    plan.Root = path;
+                    ShowPart("Notice",false);
+                    UpdateOptions();
+                } catch (Exception error) {
+                    notice.Text = error.Message;
+                    ShowPart("Notice",true);
+                    Notify(notice);
+                }
+            }
+        }
+
+        void OptionsChanged(object sender, RoutedEventArgs args) {
+            if (loading || page != Page.Start) return;
+            if ((sender == portable || sender == alwaysOn) && plan.Installed == null && !desktopChosen)
+                desktop.IsChecked = portable.IsChecked == true;
+            UpdateOptions();
+        }
+
+        void UpdateOptions() {
+            bool service = alwaysOn.IsChecked == true;
+            ShowPart("Advanced",!host || expand.IsChecked == true);
+            ShowPart("Automatic",host && !service);
+            ShowPart("Discovery",host && service);
+            discovery.IsEnabled = network.IsChecked == true;
+            if (!discovery.IsEnabled) discovery.IsChecked = false;
+            Text("DiscoveryHint").Text = discovery.IsEnabled ? "Advertise this PC without allowing remote sign-in." : "Requires private network firewall rules.";
+            Text("Folder").Text = plan.Root;
+            Text("Folder").ToolTip = plan.Root;
+            ShowPart("Browse",plan.Installed == null);
+            string note = service ? "Separate pairing profile. Only admins can change app files." : "";
+            if (!service && !InstallFolder.Same(plan.Root,Plan.DefaultRoot))
+                note = "Portable inherits folder permissions. Choose a location you trust.";
+            if (plan.Installed?.AlwaysOn == true)
+                note = service ? "Setup will pause the service and disconnect active streams." : "Setup will stop the service. Your service profile will be kept.";
+            Text("ModeNote").Text = note;
+            ShowPart("ModeNote",host && note != "");
+            primary.ToolTip = "Administrator approval required. Install to " + plan.Root;
+            AutomationProperties.SetHelpText(primary,(string)primary.ToolTip);
+            if (root.ActualWidth > 0) Adapt(root.RenderSize);
         }
 
         internal void StartPage() {
@@ -270,32 +554,38 @@ namespace StreamSetup {
             } else {
                 bool repair = plan.Action == Operation.Repair;
                 bool upgrade = plan.Action == Operation.Upgrade;
-                string title = repair ? "Manage your installation" : (upgrade ? "An update is ready" : "Ready to install");
-                string message = repair ? "Repair missing or damaged files, or change your installation options." :
-                    upgrade ? "Update from " + plan.Installed.Version + " to " + Product.PackageVersion + ". Your settings and paired devices stay in place." :
-                    host ? (plan.Drivers ? "Stream this PC to your devices. Virtual display and USB/IP drivers are included." :
-                        "Stream this PC to your devices using your existing drivers.") :
-                    "Pair with a gaming PC and stream your library to this device.";
-                string action = repair ? "_Repair" : (upgrade ? "_Update" : "_Install");
-                Reset(Page.Start,title,message,action,"_Cancel",Math.Ceiling(Product.Bytes / 1048576.0) + " MB   ·   All users   ·   Admin required");
-                ShowPart("Overview",true);
+                string title = repair ? "Manage your installation" : (upgrade ? "An update is ready" : host ? "How should it run?" : "Ready to install");
+                string message = repair ? "Repair your installation or change the options below." :
+                    upgrade ? "Update from " + plan.Installed.Version + " to " + Product.Version + ". Your settings and pairings stay in place." :
+                    Product.Name + " " + Product.Version + (plan.Channel == null ? "" : "  ·  " + plan.Channel);
+                string action = repair ? "_Repair" : upgrade ? "_Update" : "_Install";
+                Reset(Page.Start,title,message,action,arguments == null ? "_Cancel" : "_Back",
+                    Math.Ceiling(Product.Bytes / 1048576.0) + " MB   ·   Admin required");
+                loading = true;
+                ShowPart("SetupOptions",true);
                 ShowPart("Remove",repair);
-                Text("Summary").Text = (plan.Lan ? (host ? "Private network" : "Private network discovery") :
-                    (host ? "This PC only" : "Manual connections")) +
-                    (plan.Desktop ? "   ·   Desktop shortcut" : "   ·   Start menu");
-                AutomationProperties.SetHelpText(Button("Options"),Text("Summary").Text);
-                Button("Options").ToolTip = "Installation options (Alt+O)";
+                expand.IsChecked = false;
+                portable.IsChecked = !plan.AlwaysOn;
+                alwaysOn.IsChecked = plan.AlwaysOn;
+                desktop.IsChecked = plan.Desktop;
+                network.IsChecked = plan.Lan;
+                drivers.IsChecked = plan.Drivers;
+                discovery.IsChecked = plan.Discovery;
+                initialAutomatic = host && ReleaseChannel.Automatic;
+                automatic.IsChecked = plan.AutomaticUpdates ?? initialAutomatic;
+                loading = false;
+                UpdateOptions();
             }
             FocusPage();
         }
 
-        internal void Options() {
-            Reset(Page.Options,"Installation options",Plan.Root,"_Done","_Back","All users   ·   Windows x64");
-            ShowPart("Advanced",true);
-            desktop.IsChecked = plan.Desktop;
-            network.IsChecked = plan.Lan;
-            drivers.IsChecked = plan.Drivers;
-            FocusPage();
+        void RememberOptions() {
+            plan.AlwaysOn = host && alwaysOn.IsChecked == true;
+            plan.Discovery = plan.AlwaysOn && network.IsChecked == true && discovery.IsChecked == true;
+            plan.AutomaticUpdates = !host || plan.AlwaysOn || automatic.IsChecked == initialAutomatic ? null : automatic.IsChecked;
+            plan.Desktop = desktop.IsChecked == true;
+            plan.Lan = network.IsChecked == true;
+            plan.Drivers = host && drivers.IsChecked == true;
         }
 
         internal void ConfirmRemoval() {
@@ -304,7 +594,8 @@ namespace StreamSetup {
                 "_Uninstall","_Back","Admin required");
             if (host) {
                 ShowPart("Notice",true);
-                notice.Text = "Shared display and USB/IP drivers and the display service will stay in place.";
+                notice.Text = (plan.Installed?.AlwaysOn == true ? "Setup will stop Always-on and disconnect active streams. " : "") +
+                    "Shared display and USB/IP drivers and the display service will stay in place.";
             }
             FocusPage();
         }
@@ -320,6 +611,10 @@ namespace StreamSetup {
                 ShowPart("Progress",true);
                 FocusPage();
             }
+            DisplayStep(step);
+        }
+
+        void DisplayStep(Step step) {
             bool cancelling = cancellation?.IsCancellationRequested == true;
             string label = cancelling && step.CanCancel ? "Cancelling safely…" : step.Label;
             if (Text("Step").Text != label) { Text("Step").Text = label; Notify(Text("Step")); }
@@ -339,6 +634,8 @@ namespace StreamSetup {
 
         async void Run() {
             if (busy) return;
+            try { reserve?.Invoke(); }
+            catch (Exception error) { Complete(Result.Resolve(plan.Action,1603,error.Message)); return; }
             Outcome = null;
             cancellation = new CancellationTokenSource();
             Update(new Step("Checking setup requirements"));
@@ -357,13 +654,15 @@ namespace StreamSetup {
         internal void Complete(Result result) {
             Outcome = result;
             bool removed = result.Action == Operation.Uninstall;
-            bool launch = result.Succeeded && !removed && !result.RestartRequired;
+            bool service = host && plan.AlwaysOn && !removed;
+            bool launch = result.Succeeded && !removed && !result.RestartRequired && !service;
             string title, body;
             switch (result.Status) {
                 case Status.Success:
                     title = Product.Name + (removed ? " was removed" : " is ready");
                     body = removed ? "Your settings and paired devices are still on this PC." :
-                        host ? "Start Amaterasu, then open the console link in its window to pair a device." :
+                        service ? "Always-on starts automatically when you sign in. Open the web console to pair your devices with this host profile." :
+                        host ? "Start Amaterasu and open the console link in its window. From there, pair your first device to begin streaming." :
                         "Open Tsuki to select a PC and pair it with this device.";
                     break;
                 case Status.RestartRequired:
@@ -388,7 +687,7 @@ namespace StreamSetup {
                     body = "Resolve the issue below, then try again.";
                     break;
             }
-            string ok = launch ? (host ? "_Start" : "_Open Tsuki") :
+            string ok = launch ? (host ? "_Start Amaterasu" : "_Open Tsuki") :
                 (result.Succeeded ? "_Finish" : "_Try again");
             Reset(Page.Result,title,body,ok,launch || !result.Succeeded ? "_Close" : null,
                 result.Succeeded ? (result.RestartRequired ? "Restart pending" : Product.Version) : "Code " + result.ExitCode);
@@ -414,9 +713,9 @@ namespace StreamSetup {
             bool review = host && !result.Succeeded && !removed && !result.RestartRequired &&
                 (result.VirtualDisplay == "Failed" || result.UsbIp == "Failed");
             ShowPart("Review",review);
-            ShowPart("Links",launch || review || !string.IsNullOrEmpty(result.Log) || details);
-            ShowPart("OpenFolder",launch);
-            ShowPart("Guide",host && launch);
+            ShowPart("Links",launch || (service && result.Succeeded && !result.RestartRequired) || review || !string.IsNullOrEmpty(result.Log) || details);
+            ShowPart("OpenFolder",launch || (service && result.Succeeded && !result.RestartRequired));
+            ShowPart("Guide",host && (launch || (service && result.Succeeded && !result.RestartRequired)));
             ShowPart("Log",!string.IsNullOrEmpty(result.Log));
             ShowPart("Copy",details);
             Button("Copy").Content = "Copy _details";
@@ -427,13 +726,8 @@ namespace StreamSetup {
 
         internal void Primary() {
             switch (page) {
-                case Page.Start: Run(); break;
-                case Page.Options:
-                    if (!primary.IsEnabled) return;
-                    plan.Desktop = desktop.IsChecked == true;
-                    plan.Lan = network.IsChecked == true;
-                    plan.Drivers = host && drivers.IsChecked == true;
-                    StartPage(); break;
+                case Page.Channel: CheckRelease(); break;
+                case Page.Start: RememberOptions(); Run(); break;
                 case Page.Remove: plan.Action = Operation.Uninstall; Run(); break;
                 case Page.ConfirmStop: cancellation?.Cancel(); UpdateAfterContinue(); break;
                 case Page.Block: Close(); break;
@@ -449,9 +743,9 @@ namespace StreamSetup {
                             if (plan.Action == Operation.Uninstall) ConfirmRemoval();
                             else Run();
                         } catch (Exception ex) { notice.Text = ex.Message; ShowPart("Notice",true); }
-                    } else if (Outcome.Action == Operation.Uninstall || Outcome.RestartRequired) Close();
-                    else if (Open(new ProcessStartInfo(Plan.Target) {
-                        WorkingDirectory = Path.GetDirectoryName(Plan.Target), UseShellExecute = true
+                    } else if (Outcome.Action == Operation.Uninstall || Outcome.RestartRequired || plan.AlwaysOn) Close();
+                    else if (Open(new ProcessStartInfo(plan.Target) {
+                        WorkingDirectory = Path.GetDirectoryName(plan.Target), UseShellExecute = true
                     })) Close();
                     break;
             }
@@ -461,7 +755,15 @@ namespace StreamSetup {
             switch (page) {
                 case Page.Working: AskStop(); break;
                 case Page.ConfirmStop: UpdateAfterContinue(); break;
-                case Page.Options: StartPage(); break;
+                case Page.Discovery: CancelCheck(); break;
+                case Page.Start:
+                    if (arguments == null) Close();
+                    else {
+                        RememberOptions();
+                        arguments = Evergreen.WithOptions(arguments,plan);
+                        Channels();
+                    }
+                    break;
                 case Page.Remove: plan.Action = Operation.Repair; StartPage(); break;
                 default: Close(); break;
             }

@@ -8,10 +8,12 @@ Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/
 
 Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look under **Assets** for **AmaterasuSetup.exe**, not a source archive. If the installer is missing, there is no Windows setup for that release. Review the private-network and driver options, then start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
 
-- **Plugins → Core module updates** automatically installs signed Stable modules on a new profile. Select **Pre-Release** here to try earlier builds. Choose **Off** for manual checks only.
+With [evergreen setup](packaging/windows/setup/README.md#evergreen-setup), choose **Stable** or **Pre-Release** and select **Continue**. You can reuse the same download to find a newer eligible setup. Beta 4 and earlier downloads still install their original package.
+
+- **Plugins → Core module updates** changes the channel for the Windows installer and built-in SDK modules. New profiles automatically install eligible signed modules. Choose **Off** for manual checks only. The signed host has one feed per platform.
 - **Plugins → Package updates** installs updates for configured packages. On Windows, open **Start → Amaterasu plugins** to [install a new signed standalone worker](docs/module-state.md#install-a-standalone-worker-on-windows). Use **Plugins → Permissions** to review, deny or revoke access.
-- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. This is separate from automatic installer upgrades.
-- **Start → Amaterasu updates**: opt into automatic Windows installer upgrades after a clean exit. Choose **Pre-Release** to receive betas, **Stable** to skip them, or **Off** (default). Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
+- **Settings → Host & diagnostics → Application notification channel** controls release notices.
+- **Start → Amaterasu updates** lets you opt into automatic Windows installer upgrades after a clean exit. Choose **Pre-Release** to receive betas, **Stable** to skip them, or **Off** (default). Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
 
 **Upgrading from Windows Beta 1–3?** Close Amaterasu and run [AmaterasuSetup.exe from Beta 4 or later](https://github.com/Nonary/Amaterasu/releases) once. Earlier installer helpers cannot complete the automatic upgrade. You do not need to uninstall or reset your module choices.
 

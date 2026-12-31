@@ -46,7 +46,7 @@ if file.stem=='diagnostic':
 if file.stem in ('opt-out','remove'): assert r['VirtualDisplay']==r['UsbIp']=='NotRequested'
 PY
 }
-run_case ready 0 Success /install /local
+run_case ready 0 Success /install /bundled /local
 run_case retained 0 Success /repair
 run_case unavailable 0 Attention /repair
 run_case restart 3010 RestartRequired /repair

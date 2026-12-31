@@ -80,7 +80,8 @@ internal sealed class Package {
     // that staging did not substitute the bootstrap or lose any signed bytes.
     sealed class Envelope { public string signed; }
     sealed class Selection { public string project, platform; public Envelope[] modules; }
-    sealed class Artifact { public string sha256; public long size; }
+    sealed class Artifact { public string sha256, kind, file; public long size; }
+    int imageTail;
     void CheckSelection() {
         const string seed = "signed/vibeshine-core/";
         if (Sha(files["vibeshine-core.exe"]) != "D7D19582E9E44FD49D7702B9ACF3DD11F6C9A790694FCE84CB3DDE1A261235C7" ||
@@ -94,6 +95,8 @@ internal sealed class Package {
         var objects = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in release.modules) {
             var module = json.Deserialize<Artifact>(item.signed);
+            if (module.kind != "data")
+                imageTail = Math.Max(imageTail, @"\generations\\vibeshine-core\\".Length + 128 + module.file.Length);
             string name = seed+"objects/"+module.sha256;
             if (!Regex.IsMatch(module.sha256, "^[0-9a-f]{64}$") || !files.ContainsKey(name) ||
                 new FileInfo(files[name]).Length != module.size || Sha(files[name]) != module.sha256.ToUpperInvariant())
@@ -106,7 +109,7 @@ internal sealed class Package {
 
     void CheckStage() {
         string[] required = Host ?
-            new[] { "WorkerLibrary.exe", "InstallerUpdates.exe", "vibeshine-module-state.exe", "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
+            new[] { "AmaterasuHost.exe", "HostService.ps1", "WorkerLibrary.exe", "InstallerUpdates.exe", "vibeshine-module-state.exe", "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
                 "Getting started.txt", "drivers/Display/SunshineVirtualDisplayDriver.cat", "drivers/Display/SunshineVirtualDisplayDriver.inf",
                 "drivers/Display/SunshineVirtualDisplayDriver.dll", "drivers/USBIP/usbip2_ude.cat",
                 "drivers/USBIP/usbip2_ude.inf", "drivers/USBIP/usbip2_ude.sys", "drivers/USBIP/usbip2_filter.cat",
@@ -165,14 +168,14 @@ internal sealed class Package {
         comp.Add(Anchor(id, "1"));
         if (id == "StartMenuLink") {
             if (Host) comp.Add(E("Shortcut", A("Id","PluginLink"), A("Name",DisplayName + " plugins"),
-                A("Target","[#" + Id("F", "WorkerLibrary.exe") + "]"), A("WorkingDirectory","ApplicationFolder"),
+                A("Target","[#" + Id("F", "WorkerLibrary.exe") + "]"), A("WorkingDirectory","INSTALLFOLDER"),
                 A("Icon","Product.ico")));
             comp.Add(E("Shortcut", A("Id","UpdateLink"), A("Name",DisplayName + " updates"),
-                A("Target","[#" + Id("F", "InstallerUpdates.exe") + "]"), A("WorkingDirectory","ApplicationFolder"),
+                A("Target","[#" + Id("F", "InstallerUpdates.exe") + "]"), A("WorkingDirectory","INSTALLFOLDER"),
                 A("Icon","Product.ico")));
         }
         comp.Add(E("Shortcut", A("Id",id), A("Name",DisplayName), A("Target","[#" + Id("F", Launcher) + "]"),
-            A("WorkingDirectory", Host ? "ApplicationFolder" : Id("D","UI")), A("Icon","Product.ico")));
+            A("WorkingDirectory", Host ? "INSTALLFOLDER" : Id("D","UI")), A("Icon","Product.ico")));
     }
     void Author() {
         code = GuidFor("version:" + PackageVersion + ":" + hash);
@@ -203,11 +206,12 @@ internal sealed class Package {
             A("Key",@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"), A("Name","CurrentBuildNumber"), A("Type","raw"))));
         product.Add(E("Launch", A("Condition","Installed OR (VersionNT64 AND NATIVEBUILD >= 19041)"),
             A("Message","This package requires 64-bit Windows 10 (build 19041) or later.")));
-        product.Add(E("SetProperty", A("Id","ARPINSTALLLOCATION"), A("Value","[ApplicationFolder]"), A("After","CostFinalize")));
+        product.Add(E("SetProperty", A("Id","ARPINSTALLLOCATION"), A("Value","[INSTALLFOLDER]"), A("After","CostFinalize")));
         core = Feature("Core", 1);
         desktop = Feature("DesktopShortcut", 2);
         network = Feature("LocalNetwork", 1);
-        var root = dirs[""] = E("Directory", A("Id","ApplicationFolder"), A("Name",Folder));
+        product.Add(E("Property", A("Id","INSTALLFOLDER"), A("Secure","yes")));
+        var root = dirs[""] = E("Directory", A("Id","INSTALLFOLDER"), A("Name",Folder));
         product.Add(E("StandardDirectory", A("Id","ProgramFiles64Folder"), root));
         foreach (var pair in files) {
             var dir = DirectoryFor(Path.GetDirectoryName(pair.Key).Replace('\\','/'));
@@ -226,11 +230,21 @@ internal sealed class Package {
         var rules = Component(root, network, "network");
         rules.Add(Anchor("Network","1"));
         if (Host) {
+            // Prevent a direct MSI uninstall from leaving a privileged
+            // service or scheduled task pointing at a removed directory.
+            product.Add(E("Property", A("Id","HOSTENROLLED"), E("RegistrySearch",
+                A("Id","HostRegistration"), A("Root","HKLM"), A("Bitness","always64"),
+                A("Key",Key), A("Name","BootListener"), A("Type","raw"))));
+            product.Add(E("Launch", A("Condition","NOT HOSTENROLLED"),
+                A("Message","Use Amaterasu Setup to stop Always-on before changing this installation.")));
+            Component(root,core,"setupFolder").Add(Anchor("InstallFolder","[INSTALLFOLDER]"));
             // Driver packages are part of Core. Install with the machine MSI
             // transaction's elevation, never on removal or failed upgrades.
             product.Add(E("Property", A("Id","SETUPDRIVERS"), A("Secure","yes"), A("Value","1")));
             product.Add(E("Property", A("Id","SETUPRECOVERY"), A("Secure","yes")));
             Component(root,core,"setupDrivers").Add(Anchor("Drivers","[SETUPDRIVERS]"));
+            product.Add(E("SetProperty", A("Id","ConfigureStreamingDrivers"), A("Value","[INSTALLFOLDER]"),
+                A("Before","ConfigureStreamingDrivers"), A("Sequence","execute")));
             product.Add(E("Binary",A("Id","DriverActions"),A("SourceFile","DriverActions.dll")));
             product.Add(E("CustomAction", A("Id","ConfigureStreamingDrivers"), A("BinaryRef","DriverActions"),
                 A("DllEntry","ConfigureStreamingDrivers"), A("Execute","commit"), A("Impersonate","no"),
@@ -308,6 +322,7 @@ internal sealed class Package {
             result.AppendLine("internal const string " + kv.Key + " = " + Q(kv.Value) + ";");
         }
         result.AppendLine("internal static readonly bool Host = " + (Host ? "true" : "false") + ";");
+        result.AppendLine("internal const int ImageTail = " + imageTail + ";");
         result.AppendLine("internal const long Bytes = " + files.Values.Sum(p=>new FileInfo(p).Length) + "L;");
         result.AppendLine("} }");
         File.WriteAllText("Product.g.cs", result.ToString(), Utf8);

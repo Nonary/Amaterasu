@@ -94,6 +94,7 @@ try {
         [IO.File]::Copy("$root\HostService.ps1","$out\payload\HostService.ps1",$false)
         Compile @('/target:exe', '/out:payload\Amaterasu.exe', '/win32icon:brand.ico',
             "/win32manifest:$root\launcher.manifest", 'Version.cs', "$root\HostLauncher.cs",
+            "$root\FirstStart.cs","$root\ReleaseChannel.cs","$root\ReleaseDownload.cs","/r:$framework\System.Runtime.Serialization.dll",
             "/r:$framework\System.Management.dll","$root\PrivateNetwork.cs")
     } else {
         $app=[Diagnostics.FileVersionInfo]::GetVersionInfo("$out\payload\UI\Tsuki.exe")

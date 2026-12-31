@@ -9,7 +9,9 @@ a SemVer preview such as `1.2.0-rc.1` writes the preview index. Switching back
 stops preview offers without downgrading an installed version. Application
 notifications and the shared core module choice are separate.
 
-**Settings → Host & diagnostics → Amaterasu update channel** controls application notices
+On Windows, [evergreen setup](../packaging/windows/setup/README.md#evergreen-setup) uses the built-in SDK channel under **Plugins → Core module updates**. The desktop launcher applies the initial choice through the SDK on first launch. It synchronizes later console changes with an enabled installer helper on clean exit or the next launch. **Off** for automatic installer upgrades stays off. Custom module sources and the single signed host feed keep their own source selection.
+
+**Settings → Host & diagnostics → Application notification channel** controls application notices
 from [Amaterasu releases](https://github.com/Nonary/Amaterasu/releases). Set
 the update check interval to zero to disable automatic release checks.
 

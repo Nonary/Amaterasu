@@ -107,7 +107,7 @@ namespace StreamSetup {
                 throw new IOException("Use the previous setup file to restore " + previous.Version + ".");
             update(new Step("Restoring version " + previous.Version,-1,false));
             var restore = new Plan {
-                Installed = current, Quiet = plan.Quiet, Action = current == null ? Operation.Install : Operation.Repair,
+                Root = previous.Root, Installed = current, Quiet = plan.Quiet, Action = current == null ? Operation.Install : Operation.Repair,
                 Lan = previous.Lan, Desktop = previous.Desktop, SourceHash = previous.Hash,
                 Drivers = previous.Drivers, Recovering = true
             };

@@ -7,9 +7,7 @@ using System.Threading;
 using System.Runtime.Serialization.Json;
 using System.Windows;
 
-// csc.exe does not supply the project-level framework attribute. Explicitly
-// enable modern WPF accessibility, focus and per-monitor scaling defaults.
-[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+// The linked SDK installer helper supplies TargetFramework and release validation.
 
 namespace StreamSetup {
     public sealed class SetupReport {
@@ -21,7 +19,8 @@ namespace StreamSetup {
 
     internal static class Program {
         internal static string Help => Product.Name + "Setup.exe [/install | /repair | /uninstall] [/quiet | /qn]\n" +
-            "    [/desktop | /nodesktop] [/lan | /local]" + (Product.Host ? " [/drivers | /nodrivers]" : "") +
+            "    [/desktop | /nodesktop] [/lan | /local]" + (Product.Host ? " [/drivers | /nodrivers] [/portable | /alwayson] [/dir path] [/discovery | /nodiscovery] [/autoupdates | /noautoupdates]" : "") +
+            (Product.Host ? " [/channel Stable|Pre-Release] [/bundled]" : "") +
             " [/report new.json]\n\n/verify checks the embedded MSI. /extract new.msi writes it without installing.\n" +
             "Run silent changes as administrator. No automatic reboot. Use /report to keep the full result.";
 
@@ -35,7 +34,9 @@ namespace StreamSetup {
             report = null;
             bool quiet = false;
             bool? desktop = null, lan = null, drivers = null;
-            string destination = null;
+            string destination = null, channel = null, folder = null;
+            bool? alwaysOn = null, discovery = null, automaticUpdates = null;
+            bool bundled = false;
             Operation? requested = null;
             var used = new HashSet<string>();
             foreach (var arg in args) if (Silent(arg)) quiet = true;
@@ -59,6 +60,17 @@ namespace StreamSetup {
                     case "/lan": lan = true; group = "network"; break;
                     case "/drivers" when Product.Host: case "/nodrivers" when Product.Host:
                         drivers = arg == "/drivers"; group = "drivers"; break;
+                    case "/dir" when Product.Host:
+                        folder = InstallFolder.Normalize(Value(args,ref i)); group = "folder"; break;
+                    case "/portable" when Product.Host: case "/alwayson" when Product.Host:
+                        alwaysOn = arg == "/alwayson"; group = "startup"; break;
+                    case "/discovery" when Product.Host: case "/nodiscovery" when Product.Host:
+                        discovery = arg == "/discovery"; group = "discovery"; break;
+                    case "/autoupdates" when Product.Host: case "/noautoupdates" when Product.Host:
+                        automaticUpdates = arg == "/autoupdates"; group = "updates"; break;
+                    case "/bundled" when Product.Host: bundled = true; group = "source"; break;
+                    case "/channel" when Product.Host:
+                        channel = ReleaseChannel.Parse(Value(args, ref i)); group = "channel"; break;
                     case "/report":
                         report = Path.GetFullPath(Value(args,ref i));
                         if (!report.EndsWith(".json",StringComparison.OrdinalIgnoreCase))
@@ -68,13 +80,21 @@ namespace StreamSetup {
                 }
                 if (!used.Add(group)) throw new ArgumentException("Choose only one " + group + " option.");
             }
+            if ((bundled || channel != null) && requested.HasValue && requested != Operation.Install)
+                throw new ArgumentException("Channel and source apply only to installation.");
             if (requested == Operation.Verify || requested == Operation.Extract || requested == Operation.Uninstall) {
-                if (desktop.HasValue || lan.HasValue || drivers.HasValue) throw new ArgumentException("Installation options do not apply to this action.");
+                if (folder != null || desktop.HasValue || lan.HasValue || drivers.HasValue || alwaysOn.HasValue || discovery.HasValue || automaticUpdates.HasValue) throw new ArgumentException("Installation options do not apply to this action.");
             }
             if (requested == Operation.Verify || requested == Operation.Extract)
                 return new Plan { Action = requested.Value, Quiet = true, Destination = destination };
+            if (bundled && channel == ReleaseChannel.Stable && Product.Version.Contains("-"))
+                throw new ArgumentException("A bundled beta requires Pre-Release.");
             var plan = Plan.For(detect());
             plan.Quiet = quiet;
+            plan.DesktopExplicit = desktop.HasValue;
+            plan.ModeExplicit = alwaysOn.HasValue || requested == Operation.Uninstall;
+            plan.Channel = channel;
+            plan.Bundled = bundled || requested == Operation.Repair;
             if (requested == Operation.Uninstall && plan.Action == Operation.Repair) plan.Action = Operation.Uninstall;
             if ((requested == Operation.Repair || requested == Operation.Uninstall) && requested != plan.Action) {
                 plan.Action = requested.Value;
@@ -84,6 +104,17 @@ namespace StreamSetup {
             plan.Desktop = desktop ?? plan.Desktop;
             plan.Lan = lan ?? plan.Lan;
             plan.Drivers = drivers ?? plan.Drivers;
+            if (folder != null && plan.Installed != null && !InstallFolder.Same(folder,plan.Root))
+                throw new ArgumentException("Uninstall Amaterasu before moving it to a different folder.");
+            if (folder != null) plan.Root = folder;
+            plan.AlwaysOn = alwaysOn ?? plan.AlwaysOn;
+            if (plan.AlwaysOn && !desktop.HasValue && plan.Installed == null) plan.Desktop = false;
+            if (discovery == true && (!plan.AlwaysOn || !plan.Lan))
+                throw new ArgumentException("Discovery before sign-in requires Always-on and private network access.");
+            if (automaticUpdates == true && plan.AlwaysOn)
+                throw new ArgumentException("Installer updates after exit require Portable mode.");
+            plan.Discovery = plan.AlwaysOn && plan.Lan && (discovery ?? plan.Discovery);
+            plan.AutomaticUpdates = automaticUpdates;
             return plan;
         }
 
@@ -129,14 +160,34 @@ namespace StreamSetup {
                 }
                 string report;
                 var plan = Parse(args, Installed.Find, out report);
-                if (report != null) output = new FileStream(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                if (plan.Quiet && Evergreen.Eligible(plan)) {
+                    int? exit;
+                    try { exit = Evergreen.Start(plan, args, report); }
+                    catch (Exception error) {
+                        if (report != null) output = new FileStream(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        var failed = Result.Resolve(plan.Action, 1603, error.Message);
+                        if (!silent) MessageBox.Show(error.Message, Product.Name + " Setup");
+                        return WriteResult(failed, output);
+                    }
+                    if (exit.HasValue) return exit.Value;
+                }
+                // A newer setup must be able to create its own report. Reserve
+                // the path here only once we know this process will install.
+                Action reserve = () => {
+                    if (report != null && output == null)
+                        output = new FileStream(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                };
                 Result result;
                 if (plan.Quiet) {
+                    reserve();
                     result = Engine.Execute(plan, s => { }, CancellationToken.None);
                 } else {
                     var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-                    var window = new SetupWindow(plan);
+                    var window = new SetupWindow(plan, reserve);
+                    if (Evergreen.Eligible(plan)) window.ChooseChannel(args, report, Evergreen.InitialChannel(plan));
                     app.Run(window);
+                    if (window.Successor != null) return Evergreen.Finish(window.Successor);
+                    reserve();
                     result = window.Outcome ?? Result.Resolve(plan.Action,1602);
                 }
                 return WriteResult(result,output);

@@ -251,7 +251,19 @@ namespace drivers {
         wstring root;
         std::vector<File> locks;
         void verify() {
-            root=programs()+L"\\Amaterasu";
+            wchar_t path[MAX_PATH]{};
+            DWORD length = MAX_PATH;
+            if (MsiGetPropertyW(session,L"CustomActionData",path,&length) != ERROR_SUCCESS ||
+                length < 4 || !iswalpha(path[0]) || path[1] != L':' || path[2] != L'\\')
+                throw Failure{L"Missing local installation folder for driver setup."};
+            root = path;
+            if (root.back() == L'\\') root.pop_back();
+            if (root.size() < 4 || root.find(L':',2) != wstring::npos ||
+                root.find(L"..") != wstring::npos || root.find(L'/') != wstring::npos ||
+                GetDriveTypeW(root.substr(0,3).c_str()) != DRIVE_FIXED)
+                throw Failure{L"Invalid installation folder for driver setup."};
+            for (auto pos = root.find(L'\\',3); pos != wstring::npos; pos = root.find(L'\\',pos+1))
+                safePath(root.substr(0,pos),true);
             locks=verifyBundle(root);
         }
         void report(Device d,Status s,const wstring& detail) const {

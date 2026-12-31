@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { AppButton, ConfirmDialog, InlineAlert, LoadingSkeleton, UiIcon } from '@/components/ui';
+import { useSystemStore } from '@/stores/system';
 import { coreChannels, coreModes, useCoreUpdates } from '@/composables/useCoreUpdates';
 
 const { t } = useI18n();
@@ -9,6 +10,9 @@ const {
   status, report, channel, saving, busy, disabled, unavailable, warning, refresh, setMode, setChannel, send,
 } = useCoreUpdates();
 const modules = computed(() => report.value?.modules ?? []);
+const system = useSystemStore();
+const windowsSetup = computed(() => system.metadata?.platform === 'windows' &&
+  modules.value.some((m) => m.id === 'amaterasu.host'));
 const managed = computed(() => modules.value.filter((m) => m.configured || m.error));
 const unconfigured = computed(() => modules.value.filter((m) => !m.configured && !m.error));
 const hasSources = computed(() => modules.value.some((m) => m.configured));
@@ -65,9 +69,9 @@ const summary = computed(() => {
       </InlineAlert>
       <div v-if="channel" class="row policy">
         <div>
-          <label for="core-channel"><UiIcon name="package" />{{ t('ui.core_updates.channel') }}</label>
+          <label for="core-channel"><UiIcon name="package" />{{ t(windowsSetup ? 'ui.core_updates.windows_channel' : 'ui.core_updates.channel') }}</label>
           <p id="core-channel-info">{{ t('ui.core_updates.cadence') }}</p>
-          <p id="core-channel-scope">{{ t('ui.core_updates.scope') }}</p>
+          <p id="core-channel-scope">{{ t(windowsSetup ? 'ui.core_updates.windows_scope' : 'ui.core_updates.scope') }}</p>
         </div>
         <select id="core-channel" class="vs-select" :disabled="disabled" @change="setChannel"
           aria-describedby="core-channel-info core-channel-scope"

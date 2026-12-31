@@ -5,6 +5,8 @@
 param(
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Compiler,
+    [string]$PreviousSeed,
+    [string]$CurrentSeed,
     [switch]$Upgrade,
     [switch]$ScenariosOnly
 )
@@ -31,11 +33,24 @@ Push-Location $work.FullName
 try {
     $art = @()
     if ($spec.Name -eq 'Amaterasu') { $art += "/resource:$root\landscape.jpg,Landscape.jpg" }
-    Compile ($art + @('/target:exe','/out:Smoke.exe','/main:StreamSetup.Smoke',"/win32manifest:$root\setup.manifest",
-        "/r:$framework\System.Runtime.Serialization.dll","/resource:$out\files.sha256,files.sha256",
-        "/resource:$root\mark.png,Mark.png","/resource:$root\Window.xaml,Window.xaml",
-        "$out\Product.g.cs","$root\Program.cs","$root\Engine.cs","$root\Recovery.cs",
-        "$root\WindowsInstaller.cs","$root\Window.cs","$root\tests\Smoke.cs"))
+    $sources = @("$out\Product.g.cs","$root\Program.cs","$root\Evergreen.cs","$root\ReleaseDownload.cs","$root\ReleaseChannel.cs",
+        "/r:$framework\System.Windows.Forms.dll","/r:$framework\System.Drawing.dll","/r:$framework\System.Runtime.Serialization.dll",
+        "$root\..\..\..\sdk\modules\updates\windows\InstallerUpdates.cs","$root\Engine.cs","$root\InstallFolder.cs","$root\Hosting.cs","$root\Recovery.cs",
+        "$root\WindowsInstaller.cs","$root\Window.cs")
+    if ($spec.Name -eq 'Amaterasu') {
+        Compile ($sources + @('/target:exe','/out:EvergreenTests.exe','/main:StreamSetup.EvergreenTests',
+            "$root\FirstStart.cs","$root\tests\EvergreenTests.cs"))
+        $inputs = @($setup, "$out\payload\Amaterasu.exe")
+        if ($PreviousSeed -or $CurrentSeed) {
+            if (!$PreviousSeed -or !$CurrentSeed) { throw 'Supply both extracted signed release paths.' }
+            $inputs += @($PreviousSeed, $CurrentSeed)
+        }
+        & .\EvergreenTests.exe @inputs
+        if ($LASTEXITCODE) {throw 'Evergreen tests failed'}
+    }
+    Compile ($sources + $art + @('/target:exe','/out:Smoke.exe','/main:StreamSetup.Smoke',"/win32manifest:$root\setup.manifest",
+        "/resource:$out\files.sha256,files.sha256","/resource:$root\mark.png,Mark.png",
+        "/resource:$root\Window.xaml,Window.xaml","$root\tests\Smoke.cs"))
     & .\Smoke.exe
     if ($LASTEXITCODE) {throw 'WPF or regression test failed'}
     if ($ScenariosOnly) {

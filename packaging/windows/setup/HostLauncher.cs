@@ -5,6 +5,7 @@ using System.IO;
 using System.Windows;
 using System.Reflection;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyTitle("Amaterasu")]
 [assembly: AssemblyProduct("Amaterasu")]
 
@@ -33,17 +34,23 @@ namespace StreamSetup {
             return start;
         }
         [STAThread]
-        static int Main() {
+        static int Main(string[] args) {
             try {
+                string root = AppDomain.CurrentDomain.BaseDirectory;
+                if (args.Length == 1 && args[0] == "/provision") {
+                    FirstStart.Prepare(root);
+                    return 0;
+                }
+                if (args.Length != 0) return 87;
                 if (Registry.GetValue(Key, "BootListener", null) != null) {
                     MessageBox.Show("The Amaterasu Host service manages this installation. Use the web console in the enrolled desktop session.", "Amaterasu");
                     return 0;
                 }
-                string root = AppDomain.CurrentDomain.BaseDirectory;
                 string core = Path.Combine(root,"vibeshine-core.exe");
                 if (!File.Exists(core)) throw new FileNotFoundException("Run Amaterasu Setup and choose Repair.");
                 string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Amaterasu");
                 Directory.CreateDirectory(state);
+                FirstStart.Prepare(root);
                 using (var child = Process.Start(Prepare(root,state,Clients()))) {
                     // The helper has no access to web-supplied paths or options.
                     string updater = Path.Combine(root, "InstallerUpdates.exe");
@@ -56,13 +63,18 @@ namespace StreamSetup {
                         }
                     }
                     child.WaitForExit();
+                    if (child.ExitCode == 0 && Environment.GetEnvironmentVariable("STREAMING_MODULES") == null) {
+                        try { ReleaseChannel.Refresh(); }
+                        catch (Exception error) { Console.Error.WriteLine("Could not refresh the installer channel. " + error.Message); }
+                    }
                     if (child.ExitCode != 0)
                         MessageBox.Show("Amaterasu stopped. Check the console and start it in the desktop session you want to stream.",
                             "Amaterasu",MessageBoxButton.OK,MessageBoxImage.Warning);
                     return child.ExitCode;
                 }
             } catch (Exception error) {
-                MessageBox.Show(error.Message, "Amaterasu", MessageBoxButton.OK, MessageBoxImage.Error);
+                if (args.Length == 1 && args[0] == "/provision") Console.Error.WriteLine(error.Message);
+                else MessageBox.Show(error.Message, "Amaterasu", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
             }
         }

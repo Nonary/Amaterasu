@@ -290,7 +290,7 @@ const plugin = {
 };
 
 async function openPackages(page: Page, updates: (route: Route) => Promise<void>, active = false, plugins = [plugin],
-    coreUpdates?: (route: Route) => Promise<void>) {
+    coreUpdates?: (route: Route) => Promise<void>, platform = 'linux') {
   await page.route('**/api/**', (route) => {
     switch (new URL(route.request().url()).pathname) {
       case '/api/auth/status':
@@ -304,7 +304,7 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
       case '/api/plugins/updates':
         return updates(route);
       case '/api/metadata':
-        return route.fulfill({ json: { version: '3.0.0', platform: 'linux', release_updates: false } });
+        return route.fulfill({ json: { version: '3.0.0', platform, release_updates: false } });
       case '/api/session/status':
         return route.fulfill({ json: { activeSessions: active ? 1 : 0 } });
       case '/api/drivers':
@@ -445,6 +445,27 @@ test('core module channels preserve the automatic policy and show independent ve
     }
   }
   expect(changes).toEqual(['pre-release', 'stable'].map((channel) => ({ action: 'channel', channel })));
+});
+
+test('Windows setup shares its channel with the signed host console and keeps automatic updates off', async ({ page }) => {
+  const report = { channel: 'pre-release', mode: 'off', last_check: null, next_check: null,
+    modules: [{ id: 'amaterasu.host', configured: true, bundled: '25', selected: '25',
+      available: null, can_rollback: false, changed: false, error: null }] };
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }),
+    false, [plugin], async (route) => {
+      if (route.request().method() === 'POST') {
+        expect(route.request().postDataJSON()).toEqual({ action: 'channel', channel: 'stable' });
+        report.channel = 'stable';
+      }
+      return route.fulfill({ json: { report, busy: false, error: null } });
+    }, 'windows');
+  const channel = page.getByLabel('Installer and module release channel');
+  await expect(channel).toHaveValue('pre-release');
+  await channel.selectOption('stable');
+  await expect(channel).toBeEnabled();
+  await page.reload();
+  await expect(channel).toHaveValue('stable');
+  await expect(page.getByLabel('Automatic module updates')).toHaveValue('off');
 });
 
 test('uncertain core module requests refresh status without retrying a selection', async ({ page }) => {
