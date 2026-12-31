@@ -1,0 +1,67 @@
+name: Windows installer acceptance
+on:
+  push:
+    branches: [beta/installer-acceptance]
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'Nonary/Amaterasu'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Download only the fixed candidate and verify the independently inspected hash
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975202053 > Candidate.exe
+          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne '09a99ec75e860e811f28763a5dd09cd9847b9a35375e5cae64e16b34af89c84d') {throw 'Wrong setup file'}
+      - name: Exercise the real installer on a disposable VM without changing device drivers
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $product='Amaterasu'
+          $app="$env:ProgramFiles\$product"
+          $profileDir="$env:LOCALAPPDATA\$product"
+          if ((Test-Path $app) -or (Test-Path $profileDir)) { throw 'Expected a clean VM' }
+          $launcher=if($product -eq 'Tsuki') {'UI\Tsuki.exe'}else{'Amaterasu.exe'}
+          $core=if($product -eq 'Tsuki') {'tsuki.exe'}else{'vibeshine-core.exe'}
+          $links=@{ "$product updates"='InstallerUpdates.exe'; $product=$launcher }
+          if ($product -eq 'Amaterasu') {$links["$product plugins"]='WorkerLibrary.exe'}
+          $menu=[Environment]::GetFolderPath('CommonPrograms')
+          $shell=New-Object -ComObject WScript.Shell
+          function RunSetup([string]$action) {
+            $flags="/quiet /report $action.json /$action"
+            if ($action -eq 'install') { $flags+=' /lan /desktop' }
+            if ($product -eq 'Amaterasu' -and $action -in 'install','repair') {$flags+=' /nodrivers'}
+            $p=Start-Process "$pwd\Candidate.exe" -ArgumentList $flags -PassThru -Wait
+            $report=Get-Content -Raw "$action.json" | ConvertFrom-Json
+            Write-Host $action $report.State $report.Diagnostic $p.ExitCode
+            if ($p.ExitCode -or $report.State -ne 'Success') {throw "Failed $action"}
+            if ((Get-Content "$profileDir\sentinel") -ne 'preserved') {throw 'Lost settings'}
+          }
+          New-Item $profileDir -ItemType Directory | Out-Null
+          'preserved' | Set-Content "$profileDir\sentinel"
+          RunSetup verify
+          RunSetup install
+          foreach ($name in $links.Keys) {
+            $file="$menu\$name.lnk"
+            if (!(Test-Path $file) -or $shell.CreateShortcut($file).TargetPath -ne "$app\$($links[$name])") {throw "Bad shortcut $name"}
+          }
+          $rules=@(Get-NetFirewallRule -DisplayName "$product LAN (*)" -ErrorAction SilentlyContinue)
+          if ($rules.Count -ne 2 -or @($rules|Where-Object {$_.Profile -ne 'Private'}).Count) { throw 'Unexpected network rules' }
+          & "$app\$core" modules list
+          if ($LASTEXITCODE) {throw 'Failed module inventory'}
+          if ($product -eq 'Tsuki') {
+            $env:QT_QPA_PLATFORM='offscreen'
+            $p=Start-Process "$app\$launcher" -ArgumentList '--smoke-test' -PassThru -Wait -WorkingDirectory "$app\UI"
+            if ($p.ExitCode) {throw 'Launcher failed'}
+          }
+          $before=(Get-FileHash "$app\InstallerUpdates.exe").Hash
+          Remove-Item "$app\InstallerUpdates.exe"
+          RunSetup repair
+          if ((Get-FileHash "$app\InstallerUpdates.exe").Hash -ne $before) {throw 'Repair failed'}
+          RunSetup uninstall
+          if ((Test-Path "$app\$launcher") -or (Get-NetFirewallRule -DisplayName "$product LAN (*)" -ErrorAction SilentlyContinue)) {throw 'Removal incomplete'}
+          foreach ($name in $links.Keys) {if (Test-Path "$menu\$name.lnk") {throw "Left shortcut $name"}}
