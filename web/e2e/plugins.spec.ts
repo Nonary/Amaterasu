@@ -322,7 +322,7 @@ async function openPackages(page: Page, updates: (route: Route) => Promise<void>
 test('core modules check, update and roll back independently of worker updates', async ({ page }) => {
   const module = { id: 'host.management.console', configured: true, bundled: '1.0.0', selected: '1.0.0',
     available: null as string | null, can_rollback: false, error: null as string | null, changed: false };
-  const other = { ...module, id: 'host.input' };
+  const other = { ...module, id: 'host.input.devices' };
   const report = { mode: 'off', last_check: null as number | null, next_check: null as number | null,
     modules: [module, other, { ...module, id: 'host.input.pointer', configured: false }] };
   const changes: unknown[] = [];
@@ -411,7 +411,7 @@ test('core module channels preserve the automatic policy and show independent ve
     false, [plugin], async (route) => {
       const request = route.request();
       const report = { channel, mode: 'check', last_check: null, next_check: null,
-        modules: [{ id: 'host.management.console', configured: true, bundled: '1.0.0', selected: versions[channel],
+        modules: [{ id: 'host.management.console', configured: true, published: channel !== 'stable', bundled: '1.0.0', selected: versions[channel],
           available: null, can_rollback: channel !== 'stable', changed: false, error: null }] };
       if (request.method() === 'POST') {
         expect(request.headers()['x-csrf-token']).toBe('authorized-operator');
@@ -427,6 +427,7 @@ test('core module channels preserve the automatic policy and show independent ve
   await expect(select).toHaveValue('stable');
   await expect(select.locator('option')).toHaveText(['Stable', 'Pre-Release']);
   await expect(panel.getByText(/Pre-Release.*daily.*Stable/)).toBeVisible();
+  await expect(panel.getByText(/No compatible releases/)).toBeVisible();
   await panel.scrollIntoViewIfNeeded();
   await packageLayout(page, 'core-channels');
   for (const next of ['pre-release', 'stable'] as const) {
@@ -891,6 +892,44 @@ test('permission reviews pin identity, limit approvals and recover from stale de
   expect(errors).toEqual([]);
 });
 
+test('media warnings distinguish saving audio from sending it over the network', async ({ page }) => {
+  await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
+  const op = (operation: string) => ({ interface: 'streaming.worker', major: 1, operation });
+  const audio = op('media.opus');
+  const save = op('file.write.recording');
+  const send = op('network.tcp.relay');
+  const review = {
+    owner: `publisher:${'a'.repeat(64)}:example.audio`, artifact: 'c'.repeat(64), scope: 'Seat 1',
+    platform: 'linux-x86_64', revision: 2, status: 'pending', previous_grants: [audio],
+    request: { level: 'user', required: [audio], optional: [save, send] },
+    available: [audio, save, send], approved: [],
+    combinations: [
+      { id: 'write-audio', action: 'warn', left: [audio], right: [save] },
+      { id: 'network-audio', action: 'confirm', left: [audio], right: [send] },
+    ],
+  };
+  await page.route('**/api/plugins/permissions', (route) => route.fulfill({ json: { reviews: [review] } }));
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'Permissions' });
+  const approve = panel.getByRole('button', { name: 'Approve' });
+  const notice = panel.getByText(/could save stream audio/);
+  await expect(notice).toHaveCount(0);
+  const saveOption = panel.getByRole('checkbox', { name: 'Write recording' });
+  await saveOption.check();
+  await expect(notice).toBeVisible();
+  await expect(approve).toBeEnabled();
+  await panel.getByRole('checkbox', { name: /network.tcp.relay/ }).check();
+  await expect(panel.getByText(/could send stream audio/)).toBeVisible();
+  await expect(approve).toBeDisabled();
+  const consent = panel.getByRole('checkbox', { name: 'Allow combination network-audio' });
+  await consent.check();
+  await expect(approve).toBeEnabled();
+  await saveOption.uncheck();
+  await expect(notice).toHaveCount(0);
+  await expect(consent).not.toBeChecked();
+  await expect(approve).toBeDisabled();
+});
+
 test('permission combinations require fresh consent for the selected grants and preserve revocation', async ({ page }) => {
   await openPackages(page, (route) => route.fulfill({ json: { ...checked, packages: [] } }));
   const op = (operation: string) => ({ interface: 'streaming.worker', major: 1, operation });
@@ -1138,7 +1177,7 @@ test('an installation held for permissions surfaces the new review on the same p
   const permissions = page.getByRole('region', { name: 'Permissions' });
   const install = packages.getByRole('button', { name: 'Install example.capture' });
   await expect(install).toBeEnabled();
-  await expect(permissions).toHaveCount(0);
+  await expect(permissions.getByText(/No worker permissions to review/)).toBeVisible();
   await page.route('**/api/plugins/permissions', (route) => {
     expect(route.request().method()).toBe('GET');
     return route.fulfill({ json: { reviews: held ? [{
@@ -1149,6 +1188,8 @@ test('an installation held for permissions surfaces the new review on the same p
   });
   await install.click();
   await expect(packages.getByText(/Review the worker in Permissions/)).toBeVisible();
+  await packages.getByRole('button', { name: 'Permissions', exact: true }).click();
+  await expect(permissions.getByRole('heading', { name: 'Permissions' })).toBeFocused();
   await expect(permissions.getByText('example.capture')).toBeVisible();
   await permissions.locator('summary').click();
   await expect(permissions.getByText(/must declare the worker operation/)).toBeVisible();
@@ -1241,7 +1282,7 @@ test('each signed plugin saves its own channel with the current revision', async
 });
 
 test('application notices use the Amaterasu feed and respect the saved channel', async ({ page }) => {
-  let preview = false;
+  let preview: boolean | undefined;
   const feed = 'https://api.github.com/repos/Nonary/Amaterasu/releases';
   const release = (tag: string, prerelease: boolean, name = 'AmaterasuSetup.exe') => ({
     tag_name: 'v' + tag, prerelease, draft: false,

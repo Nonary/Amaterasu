@@ -4,6 +4,16 @@ Licensed under the [GNU General Public License, version 3 only](LICENSE.md).
 
 Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/Nonary/Tsuki). It’s the successor to Vibeshine and Vibepollo, built on a new Rust codebase. The SDK runtime implements GameStream, so you can keep using your Moonlight client without installing Sunshine on the host.
 
+## Install on Windows x64
+
+Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look under **Assets** for **AmaterasuSetup.exe**, not a source archive. If the installer is missing, there is no Windows setup for that release. Review the private-network and driver options, then start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
+
+- **Plugins → Core module updates** automatically installs signed Stable modules on a new profile. Select **Pre-Release** here to try earlier builds. Choose **Off** for manual checks only.
+- **Plugins → Package updates** installs updates for configured packages. For new workers an administrator must first [provision the signed worker](docs/module-state.md#approve-a-signed-worker). Use **Plugins → Permissions** to review, deny or revoke access.
+- **Settings → Host & diagnostics → Amaterasu update channel** controls application notices separately. [Update settings](docs/package-updates.md) do not silently run the Windows installer.
+
+## About Amaterasu
+
 The [Amaterasu entry point](crates/vibeshine-host/src/main.rs) supplies the product identity, state directory, web console path and update channels to [`streaming-host-runtime`](sdk/host-runtime/). Amaterasu selects the bundled features and ships the console, installers and existing commands. The SDK runs the network services, pairing, capture, streaming sessions and administration API.
 
 You can add a [video encoder](docs/encode.md) or other plugin through the [Streaming SDK](https://github.com/Nonary/Streaming-SDK/blob/main/host/README.md) without maintaining a host fork.

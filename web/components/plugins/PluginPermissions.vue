@@ -62,16 +62,17 @@ defineExpose({ refresh });
 </script>
 
 <template>
-  <section v-if="reviews.length || warning" class="panel" aria-labelledby="permissions-title" :aria-busy="busy">
+  <section class="panel" aria-labelledby="permissions-title" :aria-busy="busy">
     <header class="panel__heading">
       <div>
-        <h2 id="permissions-title">{{ t('ui.permissions.title') }}</h2>
+        <h2 id="permissions-title" tabindex="-1">{{ t('ui.permissions.title') }}</h2>
         <p>{{ t('ui.permissions.description') }}</p>
       </div>
       <AppButton icon="refresh" size="compact" variant="tertiary" :disabled="busy"
         :label="t('ui.permissions.refresh')" @click="refresh" />
     </header>
     <InlineAlert v-if="warning" tone="warning" announce="assertive">{{ t('ui.permissions.' + warning) }}</InlineAlert>
+    <p v-else-if="!busy && !reviews.length">{{ t('ui.permissions.no_workers') }}</p>
     <PermissionReview v-for="r in reviews" :key="reviewKey(r)" :review="r" :isolation="warning ? undefined : r.isolation"
       :disabled="busy || !!warning" @decide="save" />
   </section>

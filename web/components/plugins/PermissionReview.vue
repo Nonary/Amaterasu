@@ -68,7 +68,12 @@ function fileOperation(op: Operation) {
 }
 
 function combinationText(id: string) {
-  return ['network-file-read', 'network-encoder', 'network-process', 'network-protected'].includes(id)
+  return [
+    'network-file-read', 'network-encoder', 'network-process', 'network-protected',
+    'network-video', 'network-audio', 'network-peer-edit', 'write-protected', 'write-read',
+    'write-video', 'write-encoder', 'write-process', 'write-audio', 'publish-protected',
+    'publish-video', 'publish-encoder', 'publish-process', 'publish-audio',
+  ].includes(id)
     ? t('ui.permissions.combination.' + id) : t('ui.permissions.combination.custom');
 }
 function describe(op: Operation) {
@@ -143,14 +148,14 @@ function submit() {
     <InlineAlert v-if="!combinations" tone="warning">{{ t('ui.permissions.combination.invalid') }}</InlineAlert>
     <InlineAlert v-for="rule in combinations" :key="rule.id" class="combination" announce="polite"
       :tone="rule.action === 'deny' ? 'danger' : approved && !extending ? 'info' : 'warning'"
-      :title="t('ui.permissions.combination.' + (approved && !extending ? 'confirmed' : rule.action))">
+      :title="t('ui.permissions.combination.' + (rule.action === 'confirm' && approved && !extending ? 'confirmed' : rule.action))">
       {{ combinationText(rule.id) }}
       <code>{{ rule.left.map(describe).join(', ') }} + {{ rule.right.map(describe).join(', ') }}</code>
       <label v-if="editable && (!approved || extending) && rule.action === 'confirm'">
         <input v-model="confirmed" type="checkbox" :disabled="disabled || missing" :value="rule.id" />
         {{ t('ui.permissions.combination.allow', { id: rule.id }) }}
       </label>
-      <code v-else>{{ rule.id }}</code>
+      <code v-else-if="rule.action !== 'warn'">{{ rule.id }}</code>
     </InlineAlert>
     <template v-if="root">
       <p v-if="review.status === 'unsupported'">{{ t('ui.permissions.root_unsupported') }}</p>

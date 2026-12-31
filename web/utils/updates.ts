@@ -12,11 +12,8 @@ export interface UpdateRelease extends GitHubReleaseLike {
 }
 
 function prereleasesEnabled(value: unknown): boolean {
-  // A missing key is the migration path. Every explicit disabled form wins,
-  // including when the installed version itself is a prerelease.
+  // Preview notifications require opt-in, even on a prerelease build.
   return (
-    value === undefined ||
-    value === null ||
     value === true ||
     value === 'enabled' ||
     value === 'true' ||

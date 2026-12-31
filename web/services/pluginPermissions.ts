@@ -9,7 +9,7 @@ export interface Operation {
 
 interface Combination {
   id: string;
-  action: 'confirm' | 'deny';
+  action: 'confirm' | 'deny' | 'warn';
   left: Operation[];
   right: Operation[];
 }
@@ -56,7 +56,7 @@ export function matchingCombinations(review: Review, granted: Operation[]): Comb
   const ids = new Set<string>();
   for (const rule of combinations) {
     if (!rule || typeof rule.id !== 'string' || !name.test(rule.id) || ids.has(rule.id) ||
-        (rule.action !== 'confirm' && rule.action !== 'deny') ||
+        (rule.action !== 'confirm' && rule.action !== 'deny' && rule.action !== 'warn') ||
         !operations(rule.left) || !operations(rule.right) || !rule.left.length || !rule.right.length) return;
     const members = [...rule.left, ...rule.right];
     if (!members.every((op) => has(review.available, op)) ||
@@ -73,8 +73,9 @@ export function matchingCombinations(review: Review, granted: Operation[]): Comb
 }
 
 export function permitsCombinations(rules: Combination[] | undefined, confirmed: string[]): boolean {
-  return rules !== undefined && rules.length === confirmed.length &&
-    rules.every((rule) => rule.action === 'confirm' && confirmed.includes(rule.id));
+  const required = rules?.filter((rule) => rule.action !== 'warn');
+  return required !== undefined && required.length === confirmed.length &&
+    required.every((rule) => rule.action === 'confirm' && confirmed.includes(rule.id));
 }
 
 function validReview(r: Review): boolean {

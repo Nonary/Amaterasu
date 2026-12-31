@@ -1315,6 +1315,7 @@
     },
     "core_updates": {
       "title": "Core module updates",
+      "bundled_only": "No compatible releases on this channel yet. Using bundled modules.",
       "managed": "{count} module connected | {count} modules connected",
       "unavailable": "Module status unavailable",
       "busy": "The host is processing module updates…",
@@ -1331,7 +1332,7 @@
         "stable": "Stable",
         "pre-release": "Pre-Release"
       },
-      "cadence": "Pre-Release checks for changes daily. Maintainers choose which Pre-Release builds reach Stable.",
+      "cadence": "Pre-Release builds are published from daily checks. Stable contains tested releases. Automatic checks run every four hours while the host is running.",
       "scope": "Switching channels keeps your automatic update setting. Each channel remembers its selected versions.",
       "activation": "Selected versions load when the component starts again. Updates leave active streams running.",
       "selected": "Selected {version}",
@@ -1466,6 +1467,7 @@
       "title": "Permissions",
       "description": "Your approval carries over to future sessions and signed updates. New optional access stays off. You can revoke access here.",
       "refresh": "Refresh permissions",
+      "no_workers": "No worker permissions to review. After adding a signed worker, refresh here to review its access.",
       "automatic": "Automatic",
       "local_playback": "Local playback access is limited to the features listed here. You can revoke it at any time.",
       "level": {
@@ -1531,6 +1533,21 @@
         "network-encoder": "This encoder could send video data to its approved network destinations.",
         "network-process": "This processor could send frame data to its approved network destinations.",
         "network-protected": "This worker could send protected records to its approved network destinations.",
+        "warn": "These permissions increase access together",
+        "network-video": "This plugin could send a copy of your video stream to its approved network destinations.",
+        "network-audio": "This plugin could send stream audio to its approved network destinations.",
+        "write-protected": "This plugin could save protected records in the selected files.",
+        "write-video": "This plugin could save video from your stream in the selected files.",
+        "write-encoder": "This encoder could save video from your stream in the selected files.",
+        "write-process": "This processor could save frames from your stream in the selected files.",
+        "write-audio": "This plugin could save stream audio in the selected files.",
+        "write-read": "This plugin could copy data from the files it can read into the files it can write.",
+        "network-peer-edit": "This plugin can change the listed settings of another plugin and send data to approved network destinations.",
+        "publish-protected": "This plugin could share information from protected records with subscribers to the listed topics.",
+        "publish-video": "This plugin could share information from your video stream with subscribers to the listed topics.",
+        "publish-encoder": "This encoder could share information from your video stream with subscribers to the listed topics.",
+        "publish-process": "This processor could share information from video frames with subscribers to the listed topics.",
+        "publish-audio": "This plugin could share information from stream audio with subscribers to the listed topics.",
         "custom": "The host checks whether this worker can use the following operations together."
       },
       "action": {

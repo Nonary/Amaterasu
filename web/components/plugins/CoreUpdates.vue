@@ -27,6 +27,9 @@ const summary = computed(() => {
   if (status.value?.error || modules.value.some((m) => m.error)) return t('ui.packages.issue');
   if (offers.value) return t('ui.packages.available', offers.value);
   if (!hasSources.value) return t('ui.packages.no_source');
+  if (channel.value && managed.value.every((m) => m.published === false && m.selected === m.bundled)) {
+    return t('ui.core_updates.bundled_only');
+  }
   return t('ui.core_updates.managed', managed.value.length);
 });
 </script>

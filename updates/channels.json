@@ -1,4 +1,5 @@
 {
+  "default_mode": "install",
   "repository": "Nonary/Amaterasu-Modules",
   "keys": {
     "pre-release": "3315040c11642419a4b74d15b4309c4b9d57bf91dcae5b757189d0158faf49b6",

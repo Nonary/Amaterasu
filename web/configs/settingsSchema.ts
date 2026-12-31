@@ -1248,7 +1248,7 @@ export const settingsDefaults: Record<string, unknown> = {
   wan_encryption_mode: 1,
   csrf_allowed_origins: '',
   system_tray: true,
-  notify_pre_releases: true,
+  notify_pre_releases: false,
   lid_close_ends_streams: true,
   min_log_level: 2,
   global_prep_cmd: [],

@@ -17,6 +17,11 @@ const bundle = computed(() => props.pkg.id === 'vibeshine-core');
 const showId = computed(() => !bundle.value && props.name !== props.pkg.id);
 const label = computed(() => showId.value ? props.name + ' (' + props.pkg.id + ')' : props.name);
 const open = ref(false);
+function reviewPermissions() {
+  const heading = document.getElementById('permissions-title');
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView({ block: 'center' });
+}
 const errorMessage = computed(() => {
   const { error, downloaded } = props.pkg;
   if (!error) return '';
@@ -55,7 +60,10 @@ const installLabel = computed(() => props.pkg.downloaded ? 'install' : 'update')
     </div>
     <p v-if="pkg.error && !active" class="package-error">
       <UiIcon name="alert-triangle" />
-      {{ errorMessage }}
+      <span>{{ errorMessage }}
+        <AppButton v-if="pkg.error === 'permissions'" size="compact" variant="tertiary"
+          :label="t('ui.permissions.title')" @click="reviewPermissions" />
+      </span>
     </p>
     <span v-if="active" class="package-state package-working">
       <span class="vs-button__spinner" aria-hidden="true" />{{ active }}

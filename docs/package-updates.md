@@ -18,7 +18,9 @@ the update check interval to zero to disable automatic release checks.
 In the local management console, open **Plugins → Core module updates**.
 Check or update all configured modules or choose one to update or roll back.
 The host remembers the automatic mode independently from worker and bundle
-updates. It defaults to off. Choose Stable (default) or Pre-Release here or with
+updates. With the built-in channels, new profiles start with **Install updates**
+on Stable. The first check runs at startup. Saved settings, including **Off**,
+are preserved. Custom sources start off. Choose Stable or Pre-Release here or with
 `vibeshine-core modules updater channel pre-release`. [Amaterasu-Modules](https://github.com/Nonary/Amaterasu-Modules)
 checks main daily. Maintainers manually promote a tested Pre-Release to Stable.
 Each channel has separate selections and rollback history. A change applies

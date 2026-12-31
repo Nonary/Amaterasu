@@ -14,6 +14,7 @@ interface CoreModule {
   id: string;
   bundled: string;
   configured: boolean;
+  published?: boolean | null;
   selected: string;
   available: string | null;
   can_rollback: boolean;
