@@ -17,8 +17,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975256227 > Candidate.exe
-          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne '76b1515fa703a7a3129be537280f3c04dedb76e0109d20f12a2f0da58bc71963') {throw 'Wrong setup file'}
+          gh api -H 'Accept: application/octet-stream' repos/Nonary/Amaterasu/releases/assets/975737662 > Candidate.exe
+          if ($LASTEXITCODE -or (Get-FileHash Candidate.exe).Hash -ne 'a9bd1f7bb3734f4d97089e783a8076c1f6127eb2c7642656cc89681f1e11ca37') {throw 'Wrong setup file'}
       - name: Exercise the real installer on a disposable VM without changing device drivers
         shell: powershell
         run: |
@@ -59,8 +59,26 @@ jobs:
           if ($LASTEXITCODE) {throw 'Failed module inventory'}
           if ($product -eq 'Tsuki') {
             $env:QT_QPA_PLATFORM='offscreen'
+            $env:QT_QUICK_BACKEND='software'
+            $env:QT_FORCE_STDERR_LOGGING='1'
             $p=Start-Process "$app\$launcher" -ArgumentList '--smoke-test' -PassThru -Wait -WorkingDirectory "$app\UI"
             if ($p.ExitCode) {throw 'Launcher failed'}
+            Write-Host "Windows session: $((Get-Process -Id $PID).SessionId)"
+            $report=(& "$app\$core" modules updater tick |ConvertFrom-Json)
+            if ($LASTEXITCODE -or $report.channel -ne 'stable' -or @($report.modules|Where-Object {$_.configured -and $_.can_rollback -and !$_.error}).Count -ne 18) {throw 'Incomplete Stable activation'}
+            $p=Start-Process "$app\$launcher" -ArgumentList '--smoke-test' -PassThru -Wait -WorkingDirectory "$app\UI" -RedirectStandardError "$pwd\scene.log"
+            Get-Content scene.log
+            $sceneOK= (!$p.ExitCode -and (Select-String -Quiet -Path scene.log -SimpleMatch 'isolated external core.launcher-ui (launcher-ui/1)') -and (Select-String -Quiet -Path scene.log -SimpleMatch 'RGB32'))
+          }
+          $count = if ($product -eq 'Tsuki') {18} else {6}
+          foreach ($channel in 'stable','pre-release') {
+            if ($channel -ne 'stable') {
+              & "$app\$core" modules updater channel $channel | Out-Null
+              if ($LASTEXITCODE) {throw 'Channel switch failed'}
+            }
+            $report=(& "$app\$core" modules updater tick |ConvertFrom-Json)
+            if ($LASTEXITCODE -or $report.mode -ne 'install' -or $report.channel -ne $channel -or @($report.modules|Where-Object {$_.configured -and $_.can_rollback -and !$_.error}).Count -ne $count) {throw "Incomplete $channel activation"}
+            Write-Host "Verified $count modules on $channel"
           }
           $before=(Get-FileHash "$app\InstallerUpdates.exe").Hash
           Remove-Item "$app\InstallerUpdates.exe"
@@ -69,3 +87,4 @@ jobs:
           RunSetup uninstall
           if ((Test-Path "$app\$launcher") -or (Get-NetFirewallRule -DisplayName "$product LAN (*)" -ErrorAction SilentlyContinue)) {throw 'Removal incomplete'}
           foreach ($name in $links.Keys) {if (Test-Path "$menu\$name.lnk") {throw "Left shortcut $name"}}
+          if ($product -eq 'Tsuki' -and !$sceneOK) {throw 'Independent scene did not return its first frame'}
