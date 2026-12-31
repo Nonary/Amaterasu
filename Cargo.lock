@@ -1527,6 +1527,7 @@ name = "streaming-host-runtime"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "data-encoding",
  "rustix",
  "serde_json",
  "streaming-abi",

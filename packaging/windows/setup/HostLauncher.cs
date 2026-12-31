@@ -35,6 +35,10 @@ namespace StreamSetup {
         [STAThread]
         static int Main() {
             try {
+                if (Registry.GetValue(Key, "BootListener", null) != null) {
+                    MessageBox.Show("The Amaterasu Host service manages this installation. Use the web console in the enrolled desktop session.", "Amaterasu");
+                    return 0;
+                }
                 string root = AppDomain.CurrentDomain.BaseDirectory;
                 string core = Path.Combine(root,"vibeshine-core.exe");
                 if (!File.Exists(core)) throw new FileNotFoundException("Run Amaterasu Setup and choose Repair.");

@@ -1,0 +1,23 @@
+[Unit]
+Description=Amaterasu host with optional LightDM sign-in streaming
+Conflicts=vibeshine2-core.service
+Before=vibeshine2-core.service
+ConditionPathExists=/etc/amaterasu/greeter.conf
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=simple
+StateDirectory=vibeshine2
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+EnvironmentFile=/etc/amaterasu/greeter.conf
+Environment=STREAMING_DISPLAY_HANDOFF=1
+ExecCondition=/usr/bin/test %U = ${HOST_UID}
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/vibeshine2/greeter.py watch ${GREETER_UID} ${CLIENT_SHA256} /usr/local/libexec/vibeshine2/frozen/vibeshine-core serve %S/vibeshine2/core.sqlite
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

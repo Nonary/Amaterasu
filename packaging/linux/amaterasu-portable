@@ -1,0 +1,16 @@
+#!/bin/sh
+# Run in the caller's desktop. No unit registration, lingering or broker.
+set -eu
+umask 077
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+profile=${AMATERASU_PORTABLE_STATE:-"${XDG_STATE_HOME:-$HOME/.local/state}/amaterasu-portable"}
+mkdir -p -- "$(dirname -- "$profile")"
+if [ -n "${AMATERASU_DESKTOP_SOURCE:-}" ]; then
+    set -- --desktop-source "$AMATERASU_DESKTOP_SOURCE" "$@"
+elif [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    set -- --desktop-source x11 "$@"
+else
+    echo "Select a shared PipeWire video node with AMATERASU_DESKTOP_SOURCE=pipewire:SERIAL." >&2
+    exit 2
+fi
+exec "$here/frozen/vibeshine-core" serve --portable "$profile" "$@"

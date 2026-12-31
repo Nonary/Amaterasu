@@ -9,7 +9,8 @@ name = "vibeshine-core"
 path = "src/main.rs"
 
 [features]
-default = ["bundled", "desktop-text", "session-menu", "multiuser"]
+default = ["bundled", "desktop-text", "session-menu", "multiuser", "host-service"]
+host-service = ["streaming-host-runtime/host-service"]
 multiuser = ["streaming-host-runtime/multiuser"]
 session-menu = ["streaming-host-runtime/session-menu"]
 desktop-text = ["streaming-host-runtime/desktop-text"]

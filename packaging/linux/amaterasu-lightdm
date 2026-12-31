@@ -1,0 +1,16 @@
+#!/bin/sh
+# A missing or invalid enrollment must never prevent local login.
+set -eu
+adapter=/usr/local/libexec/vibeshine2/greeter.py
+config=/etc/amaterasu/greeter.conf
+if [ -r "$adapter" ] && [ -r "$config" ] && [ -x /usr/bin/python3 ]; then
+    owner=$(sed -n 's/^HOST_UID=\([1-9][0-9]*\)$/\1/p' "$config")
+    greeter=$(sed -n 's/^GREETER_UID=\([1-9][0-9]*\)$/\1/p' "$config")
+    case "$owner" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$greeter" = "$(id -u)" ]; then
+               exec /usr/bin/python3 -I "$adapter" wrap "$owner" "$@"
+           fi ;;
+    esac
+fi
+exec "$@"

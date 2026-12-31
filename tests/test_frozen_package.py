@@ -174,6 +174,13 @@ class FrozenPackage(unittest.TestCase):
         service = (self.output / "etc/systemd/user/vibeshine2-core.service").read_text()
         self.assertIn("/frozen/vibeshine-core serve", service)
         self.assertNotIn("STREAMING_WEB_DIR", service)
+        greeter = (self.output / "etc/systemd/user/vibeshine2-greeter.service").read_text()
+        self.assertIn("Conflicts=vibeshine2-core.service", greeter)
+        self.assertIn("greeter.py watch", greeter)
+        self.assertIn("CLIENT_SHA256", greeter)
+        self.assertTrue((package.parent / "greeter.py").is_file())
+        self.assertTrue((package.parent / "amaterasu-lightdm").stat().st_mode & 0o111)
+        self.assertTrue((package.parent / "amaterasu-portable").stat().st_mode & 0o111)
         display = self.output / "virtual-screen"
         installer = runpy.run_path(str(display / "install-virtual-screen.py"))
         for name in (installer["GRANT"], installer["MANAGED"], "vibeshine2-core-control.socket",

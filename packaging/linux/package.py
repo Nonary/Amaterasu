@@ -52,6 +52,12 @@ def stage(package, helpers, output, pyrowave=None):
         license_file.chmod(0o644)
         shutil.copyfile(HERE / "publish-display-session", libexec / "publish-display-session")
         (libexec / "publish-display-session").chmod(0o755)
+        shutil.copyfile(HERE / "amaterasu-portable", libexec / "amaterasu-portable")
+        (libexec / "amaterasu-portable").chmod(0o755)
+        shutil.copyfile(HERE / "amaterasu-lightdm", libexec / "amaterasu-lightdm")
+        (libexec / "amaterasu-lightdm").chmod(0o755)
+        shutil.copyfile(HERE.parents[1] / "sdk/host-runtime/service/linux/greeter.py", libexec / "greeter.py")
+        (libexec / "greeter.py").chmod(0o644)
         proton = libexec / "frozen/proton"
         proton.mkdir()
         sdk = HERE.parents[1] / "sdk/host-runtime/proton"
@@ -70,7 +76,7 @@ def stage(package, helpers, output, pyrowave=None):
                 shutil.copyfile(pyrowave / "licenses" / name, notices / name)
                 (notices / name).chmod(0o644)
         for scope, names in (
-            ("user", ["vibeshine2-core.service", "vibeshine2-display-session.service"]),
+            ("user", ["vibeshine2-core.service", "vibeshine2-display-session.service", "vibeshine2-greeter.service"]),
             ("system", ["vibeshine2-state@.service"]),
         ):
             dest = tree / "etc/systemd" / scope

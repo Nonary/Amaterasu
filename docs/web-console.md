@@ -53,6 +53,9 @@ Enable pairing and LAN WebUI access. The phone uses TCP base + 2 (normally 47991
 
 Linked development builds look for `web/dist` in the checkout and accept `STREAMING_WEB_DIR`. Signed hosts use the authenticated console bytes. The original positional pairing command remains available for terminal PIN approval.
 
+For service-free operation and optional supervised startup, see
+[Host startup and sign-in support](host-service.md).
+
 ## Persistent Linux service
 
 Virtual Screen capture requires the Vibeshine DRM driver on Linux. Follow the driver and capture broker setup for a fresh installation, or use the existing compatible display pool. `vibeshine-core drivers check` reports the required driver's status independently of the console. [Virtual Screen setup](linux-vkms.md)
