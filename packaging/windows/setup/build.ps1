@@ -80,6 +80,19 @@ try {
     if ($spec.Name -eq 'Amaterasu') {
         & python -I -B "$root\..\..\frozen.py" windows "$out\payload" verify
         if ($LASTEXITCODE) { throw 'Signed Amaterasu host verification failed' }
+        # Run the verified entry in a disposable copy. The frozen launcher
+        # materializes generations beside itself even for --version.
+        $probe = "$out\version-probe"
+        try {
+            Copy-Stage "$out\payload\signed" "$probe\signed"
+            Copy-Item -LiteralPath "$out\payload\vibeshine-core.exe" -Destination $probe
+            $actual = & "$probe\vibeshine-core.exe" --version
+            if ($LASTEXITCODE -or "$actual" -cne "Amaterasu $($spec.Version)") {
+                throw "Expected Amaterasu $($spec.Version) from the signed host, got '$actual'."
+            }
+        } finally {
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
+        }
         "[assembly:System.Reflection.AssemblyVersion(""$($spec.PackageVersion).0"")]" | Set-Content -Encoding ASCII Version.cs
         [IO.File]::Copy("$root\GettingStarted.txt","$out\payload\Getting started.txt",$false)
         Copy-Stage $Drivers "$out\payload\drivers"

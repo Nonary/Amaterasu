@@ -2764,7 +2764,7 @@
         "create_snapshot": "Create snapshot",
         "golden_title": "Golden recovery snapshot",
         "hotkey_configured": "Configured",
-        "hotkey_detail": "When Amaterasu runs in your Windows desktop session, use this shortcut to restore the session baseline, fall back to the golden layout when needed, remove virtual displays, and stop recovery. Service-mode installs may not receive desktop shortcuts.",
+        "hotkey_detail": "On the Windows host, press this shortcut to end the active or paused desktop session and release its temporary virtual display. In Virtual display only mode, Amaterasu restores the previous monitor layout. This shortcut is unavailable at sign-in.",
         "hotkey_invalid": "Use F1–F24, a letter, or a number as the main key.",
         "hotkey_modifier_required": "Include Ctrl, Alt, Shift, or Win so ordinary typing cannot trigger display recovery.",
         "hotkey_listening": "Listening — press the shortcut you want to use.",

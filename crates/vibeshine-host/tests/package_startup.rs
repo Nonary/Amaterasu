@@ -165,8 +165,12 @@ fn application_reports_its_own_identity() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    let product: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packaging/windows/setup/Product.json"
+    ))
+    .unwrap();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
-        concat!("Amaterasu ", env!("CARGO_PKG_VERSION"))
+        format!("Amaterasu {}", product["Version"].as_str().unwrap())
     );
 }
