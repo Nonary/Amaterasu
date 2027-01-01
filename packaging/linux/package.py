@@ -52,6 +52,8 @@ def stage(package, helpers, output, pyrowave=None):
         license_file.chmod(0o644)
         shutil.copyfile(HERE / "publish-display-session", libexec / "publish-display-session")
         (libexec / "publish-display-session").chmod(0o755)
+        shutil.copyfile(HERE / "approve-stream-priority", libexec / "approve-stream-priority")
+        (libexec / "approve-stream-priority").chmod(0o755)
         shutil.copyfile(HERE / "amaterasu-portable", libexec / "amaterasu-portable")
         (libexec / "amaterasu-portable").chmod(0o755)
         shutil.copyfile(HERE / "amaterasu-lightdm", libexec / "amaterasu-lightdm")

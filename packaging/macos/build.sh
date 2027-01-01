@@ -70,6 +70,24 @@ with open(sys.argv[1]) as lines:
 PY
 )
 cp "$core" "$bin/vibeshine-core"
+# The core embeds the already signed transport. Preserve its exact bytes.
+python3 - "$stage/build.jsonl" "$bin/console-transport" <<'PYTHON'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+with open(sys.argv[1]) as lines:
+    images = {Path(msg["out_dir"]) / "console-transport"
+              for msg in map(json.loads, lines)
+              if msg.get("reason") == "build-script-executed" and
+              "streaming-host-core" in msg["package_id"]}
+if len(images) != 1:
+    sys.exit("Expected exactly one matching console transport")
+shutil.copyfile(images.pop(), sys.argv[2])
+PYTHON
+chmod 755 "$bin/console-transport"
+codesign --verify --strict "$bin/console-transport"
 xcrun clang -fobjc-arc -fblocks -O2 -Wall -Wextra -Wno-unused-parameter \
     -mmacosx-version-min=14.0 -framework AppKit -framework CoreGraphics \
     "$package/Launcher.m" -o "$bin/Amaterasu"

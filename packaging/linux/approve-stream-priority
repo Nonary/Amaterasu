@@ -1,0 +1,104 @@
+#!/usr/bin/python3 -I
+"""Approve only the installed user service scheduling handoff, never a command."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import stat
+import tempfile
+
+BASE = Path("/usr/local/libexec/vibeshine2")
+IMAGE = BASE / "frozen/vibeshine-core"
+POLICY = Path("/etc/streaming-host/priority-v1.json")
+
+
+def protected(path, directory=False):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("use the original installed path")
+    for part in reversed(path.parents):
+        m = part.lstat()
+        if not stat.S_ISDIR(m.st_mode) or m.st_uid or m.st_mode & 0o022:
+            raise ValueError("unsafe installation directory")
+    m = path.lstat()
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected(m.st_mode) or m.st_uid or m.st_mode & (0o022 if directory else 0o6022):
+        raise ValueError("unsafe installed file or directory")
+
+
+def digest(path):
+    protected(path)
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def plan(account, expected):
+    uid, name, home = account.pw_uid, account.pw_name, account.pw_dir
+    if uid <= 0 or account.pw_gid <= 0 or not home.startswith("/") or home == "/":
+        raise ValueError("select a non-root desktop account with a home directory")
+    if digest(IMAGE) != expected:
+        raise ValueError("launcher does not match the independently verified digest")
+    runtime = f"/run/user/{uid}"
+    return dict(version=1, operation="streaming_priority", uid=uid, executable=str(IMAGE),
+                sha256=expected, arguments=["serve", str(Path(home) / ".local/state/vibeshine2/core.sqlite"),
+                                           "--init-port", "48989", "--lan"],
+                environment=dict(HOME=home, USER=name, LOGNAME=name, XDG_RUNTIME_DIR=runtime,
+                                 DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
+                                 VIBESHINE_USER_SERVICE="vibeshine2-core.service",
+                                 STREAMING_DISPLAY_HANDOFF="1"))
+
+
+def install(payload):
+    if os.getuid() or os.geteuid():
+        raise PermissionError("only the local OS operator can install an approval")
+    protected(POLICY.parent.parent, True)
+    POLICY.parent.mkdir(mode=0o755, exist_ok=True)
+    protected(POLICY.parent, True)
+    if POLICY.exists() or POLICY.is_symlink():
+        protected(POLICY)
+    # The capability-bearing launcher runs as the selected UID and needs
+    # read access. This manifest contains public bindings only, never secrets.
+    with tempfile.NamedTemporaryFile(dir=POLICY.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(payload)
+            out.flush()
+            os.fchmod(out.fileno(), 0o644)
+            os.fsync(out.fileno())
+            os.replace(tmp, POLICY)
+            fd = os.open(POLICY.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--uid", type=int, required=True)
+    parser.add_argument("--image-sha256", required=True, help="verified installed frozen launcher digest")
+    parser.add_argument("--approve", metavar="PLAN_SHA256", help="install the exact reviewed plan as root")
+    args = parser.parse_args()
+    try:
+        grant = plan(pwd.getpwuid(args.uid), args.image_sha256)
+        payload = (json.dumps(grant, sort_keys=True, indent=2) + "\n").encode()
+        if len(payload) > 16384:
+            raise ValueError("oversized approval")
+        reviewed = hashlib.sha256(payload).hexdigest()
+        if args.approve is None:
+            print(payload.decode(), end="")
+            print("Plan SHA-256", reviewed)
+        elif args.approve == reviewed:
+            install(payload)
+            print("Installed scheduling approval for the next service start.")
+        else:
+            raise ValueError("plan changed or has not been reviewed")
+    except (OSError, KeyError, ValueError, OverflowError) as err:
+        parser.error(str(err))
+
+
+if __name__ == "__main__":
+    main()

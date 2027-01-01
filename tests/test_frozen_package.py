@@ -173,6 +173,17 @@ class FrozenPackage(unittest.TestCase):
         self.assertFalse((package / "key.pem").exists())
         service = (self.output / "etc/systemd/user/vibeshine2-core.service").read_text()
         self.assertIn("/frozen/vibeshine-core serve", service)
+        self.assertIn("StateDirectoryMode=0700", service)
+        self.assertIn("UMask=0077", service)
+        tool = package.parent / "approve-stream-priority"
+        self.assertEqual(tool.stat().st_mode & 0o777, 0o755)
+        self.assertTrue(tool.read_bytes().startswith(b"#!/usr/bin/python3 -I\n"))
+        self.assertFalse((self.output / "etc/streaming-host/priority-v1.json").exists())
+        for suffix in ["vibeshine2-virtual-capture.socket", "shared-pool/vibeshine2-core-control.socket"]:
+            listener = (self.output / "virtual-screen" / suffix).read_text().splitlines()
+            for setting in ["SocketUser=root", "SocketMode=0600", "DirectoryMode=0755",
+                            "RemoveOnStop=yes", "Accept=yes"]:
+                self.assertIn(setting, listener)
         self.assertNotIn("STREAMING_WEB_DIR", service)
         greeter = (self.output / "etc/systemd/user/vibeshine2-greeter.service").read_text()
         self.assertIn("Conflicts=vibeshine2-core.service", greeter)
