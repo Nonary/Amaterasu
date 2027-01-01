@@ -109,6 +109,7 @@ try {
             $serviceArgs += '/define:LEGACY_HOST_SERVICE'
         }
         Compile $serviceArgs
+        & "$root\build\StageOwnerRecovery.ps1" -Payload "$out\payload"
         [IO.File]::Copy("$root\HostService.ps1","$out\payload\HostService.ps1",$false)
         Compile @('/target:exe', '/out:payload\Amaterasu.exe', '/win32icon:brand.ico',
             "/win32manifest:$root\launcher.manifest", 'Version.cs', "$root\HostLauncher.cs",

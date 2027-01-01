@@ -109,7 +109,7 @@ internal sealed class Package {
 
     void CheckStage() {
         string[] required = Host ?
-            new[] { "AmaterasuHost.exe", "HostService.ps1", "WorkerLibrary.exe", "InstallerUpdates.exe", "vibeshine-module-state.exe", "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
+            new[] { "AmaterasuHost.exe", "HostService.ps1", "OwnerRecovery.ps1", "WorkerLibrary.exe", "InstallerUpdates.exe", "vibeshine-module-state.exe", "Amaterasu.cmd", "vibeshine-core.exe", "streaming-host-display.exe", "streaming-host-remote-hdr.exe",
                 "Getting started.txt", "drivers/Display/SunshineVirtualDisplayDriver.cat", "drivers/Display/SunshineVirtualDisplayDriver.inf",
                 "drivers/Display/SunshineVirtualDisplayDriver.dll", "drivers/USBIP/usbip2_ude.cat",
                 "drivers/USBIP/usbip2_ude.inf", "drivers/USBIP/usbip2_ude.sys", "drivers/USBIP/usbip2_filter.cat",

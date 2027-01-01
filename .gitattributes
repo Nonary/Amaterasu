@@ -1,3 +1,4 @@
 *.sdp text eol=crlf
 qualification/production-v1/*.json text eol=lf
 qualification/frozen-v1/packaging/modules/shell-v1.json text eol=lf
+packaging/windows/OwnerRecovery.ps1 text eol=lf

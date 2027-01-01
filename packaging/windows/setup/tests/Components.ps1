@@ -9,6 +9,7 @@ $out=(Resolve-Path $Output).ProviderPath
 $work=New-Item -ItemType Directory "$out\components-$([Guid]::NewGuid().ToString('N'))"
 Push-Location $work.FullName
 try {
+    & "$PSScriptRoot\RecoveryStage.ps1" -Work $work.FullName
     & "$root\Build-Drivers.ps1" -Payload "$out\payload" -VcVars $VcVars -TestOnly
     $framework="$env:windir\Microsoft.NET\Framework64\v4.0.30319"
     & $compilerPath /nologo /langversion:7.3 /platform:x64 /target:exe /codepage:65001 /main:StreamSetup.NetworkTests /out:NetworkTests.exe "/r:$framework\WPF\PresentationFramework.dll" "/r:$framework\WPF\WindowsBase.dll" "/r:$framework\WPF\PresentationCore.dll" "$root\HostLauncher.cs" "$root\FirstStart.cs" "$root\ReleaseChannel.cs" "$root\ReleaseDownload.cs" "/r:$framework\System.Runtime.Serialization.dll" "/r:$framework\System.Management.dll" "$root\PrivateNetwork.cs" "$PSScriptRoot\NetworkTests.cs"
