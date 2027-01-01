@@ -69,9 +69,10 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     await page.getByRole('link', { name: 'Diagnostics' }).click();
     await expect(page.getByRole('heading', { name: 'Active actions' })).toBeVisible();
     await expect(page.getByText('Invalid CSRF token', { exact: true })).toBeVisible();
-    await page.getByRole('combobox', { name: 'Plugin' }).selectOption('vibeshine-core', { timeout: 5000 });
+    await page.getByRole('combobox', { name: 'Plugin' }).selectOption('host.runtime.core', { timeout: 5000 });
     const warning = page.getByRole('listitem').filter({ hasText: 'Invalid CSRF token' });
-    await expect(warning.getByRole('link', { name: 'Open plugin logs' })).toHaveAttribute('href', /\/logs\?plugin=vibeshine-core/);
+    const logs = warning.getByRole('link', { name: 'Open plugin logs' });
+    await expect(logs).toHaveAttribute('href', /\/logs\?plugin=host\.runtime\.core(?:&|$)/);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'Download report' }).click(),
@@ -82,8 +83,13 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     expect(report.incidents).toContainEqual(expect.objectContaining({
       kind: 'warning',
       action_id: expect.any(Number),
-      warning: expect.objectContaining({ operation: 'web.admin', reason: 'Invalid CSRF token' }),
+      warning: expect.objectContaining({ plugin: 'host.runtime.core', operation: 'web.admin', reason: 'Invalid CSRF token' }),
     }));
+
+    await logs.click();
+    await expect(page.locator('#log-plugin')).toHaveValue('host.runtime.core');
+    const record = page.locator('.log-record').filter({ hasText: 'Invalid CSRF token' }).first();
+    await expect(record.locator('.log-plugin')).toHaveText('host.runtime.core');
 
     const dataPath = join(directory, 'state.sqlite.logs', 'diagnostics');
     await expect.poll(async () => {
