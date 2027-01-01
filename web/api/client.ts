@@ -1,3 +1,4 @@
+import { approve, showOwnerCodes, type OwnerChallenge } from './owner';
 export type ApiPayload = Record<string, unknown> | unknown[] | string | number | boolean | null;
 
 export type ApiErrorCode =
@@ -107,18 +108,31 @@ export async function apiRequest<T>(
     headers.set('X-CSRF-Token', await requestCsrfToken());
   }
 
-  const response = await fetch(path, {
+  const send = () => fetch(path, {
     ...options,
     body,
     credentials: options.credentials ?? 'same-origin',
     headers,
     method,
   });
-  const payload = await parseResponse(response);
+  let response = await send();
+  let payload = await parseResponse(response);
+  if (response.status === 428 && isMutation(method) && (payload as OwnerChallenge)?.challenge) {
+    const challenge = payload as OwnerChallenge;
+    if (path === '/api/config' && (options.json as {web_ui_access?:string})?.web_ui_access === 'internet') {
+      challenge.action = 'Internet administration. This exposes the console to public networks. With UPnP enabled, the host also requests a router mapping for administration';
+    }
+    await approve(challenge, headers);
+    response = await send();
+    payload = await parseResponse(response);
+  }
+  if (response.ok && ['/api/password', '/api/security/recover'].includes(path) && Array.isArray((payload as {ownerCodes?: string[]})?.ownerCodes)) {
+    await showOwnerCodes((payload as {ownerCodes:string[]}).ownerCodes);
+  }
 
   if (!response.ok) {
     if (
-      retryCsrf &&
+      retryCsrf && !headers.has('X-Owner-Challenge') &&
       isMutation(method) &&
       response.status === 400 &&
       isCsrfFailure(payload)

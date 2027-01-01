@@ -28,6 +28,7 @@ interface TokenRecord {
   hash: string;
   username?: string;
   created_at?: number | string | null;
+  expires_at?: number;
   scopes: TokenScope[];
 }
 
@@ -58,6 +59,7 @@ const draft = reactive<{ path: string; methods: string[] }>({ path: '', methods:
 const scopes = ref<TokenScope[]>([]);
 
 const tokens = ref<TokenRecord[]>([]);
+const lifetime = ref(86400);
 const tokensLoading = ref(false);
 const tokensError = ref('');
 const tokenSearch = ref('');
@@ -150,6 +152,7 @@ function normalizeToken(value: unknown): TokenRecord | null {
     token_hash?: unknown;
     username?: unknown;
     created_at?: unknown;
+    expires_at?: unknown;
     scopes?: unknown;
   };
   const hash = String(token.hash ?? token.id ?? token.token_hash ?? '').trim();
@@ -160,6 +163,7 @@ function normalizeToken(value: unknown): TokenRecord | null {
   return {
     hash,
     username: typeof token.username === 'string' ? token.username : undefined,
+    expires_at: typeof token.expires_at === 'number' ? token.expires_at : undefined,
     created_at:
       typeof token.created_at === 'number' || typeof token.created_at === 'string'
         ? token.created_at
@@ -291,6 +295,7 @@ async function createToken(): Promise<void> {
   creating.value = true;
   try {
     const payload = await apiPost<TokenResponse>('/api/token', {
+      ttl_seconds: lifetime.value,
       scopes: scopes.value.map((scope) => ({ path: scope.path, methods: scope.methods })),
     });
     const token = typeof payload?.token === 'string' ? payload.token : '';
@@ -418,6 +423,7 @@ onBeforeUnmount(() => {
         />
       </template>
     </PageHeader>
+    <p class="muted">Only grant the access your integration needs. Tokens require owner approval and cannot authorize sensitive changes.</p>
 
     <div class="api-tokens-stack">
       <InlineAlert
@@ -608,6 +614,14 @@ onBeforeUnmount(() => {
             />
 
             <div class="api-token-summary__action">
+              <label class="vs-field">
+                <span class="vs-field__label">Token lifetime</span>
+                <select v-model="lifetime" class="vs-input" :disabled="creating">
+                  <option :value="3600">1 hour</option>
+                  <option :value="86400">24 hours</option>
+                  <option :value="604800">7 days</option>
+                </select>
+              </label>
               <AppButton
                 :label="t('ui.api_tokens.actions.generate')"
                 icon="key"
@@ -722,6 +736,7 @@ onBeforeUnmount(() => {
                     t('ui.api_tokens.active.created', { date: formatCreatedAt(token.created_at) })
                   }}
                   <span v-if="token.username"> · {{ token.username }}</span>
+                  <span v-if="token.expires_at"> · Expires {{ formatCreatedAt(token.expires_at) }}</span>
                 </p>
               </div>
               <AppButton

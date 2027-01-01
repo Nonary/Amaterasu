@@ -41,6 +41,8 @@ async function run(action: () => Promise<void>) {
     if (cause instanceof ApiError && cause.status === 401) {
       error.value = step.value === 'login' ? 'Check your username and password.' : 'Sign in to continue.';
       step.value = 'login';
+    } else if (cause instanceof ApiError && cause.status === 403) {
+      error.value = 'In Pair a device on the host, allow phone confirmation for this request. Then try again within 90 seconds.';
     } else if (cause instanceof ApiError && cause.status === 429) {
       error.value = 'Too many attempts. Wait a minute and try again.';
     } else if (cause instanceof ApiError && cause.status === 409) {

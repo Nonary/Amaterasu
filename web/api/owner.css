@@ -1,0 +1,5 @@
+.owner-dialog, .owner-dialog form { display:grid; gap:1rem; padding:1.25rem; }
+.owner-dialog:not([open]), .owner-dialog [hidden] { display:none; }
+.owner-dialog { width:min(28rem,90vw); border:1px solid var(--vs-color-border); border-radius:1rem; color:CanvasText; background:Canvas; color-scheme:light dark; }
+.owner-dialog::backdrop { background:rgba(0,0,0,.65); }
+.owner-dialog textarea { font: .9rem monospace; width:100%; }

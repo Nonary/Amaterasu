@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OwnerSecurity from '@/components/settings/OwnerSecurity.vue';
 import { restartHost } from "@/services/restart";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -736,6 +737,7 @@ onBeforeUnmount(() => {
         />
       </template>
     </PageHeader>
+    <OwnerSecurity />
 
     <InlineAlert
       v-if="notice"

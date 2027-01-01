@@ -20,6 +20,19 @@ interface PairResponse {
 
 const requests = ref<{ ticket: number; peer: string }[]>([]);
 const ticket = ref<number>();
+const phoneTicket = ref<number>();
+async function authorizePhone() {
+  const current = ticket.value;
+  if (!current) return;
+  error.value = '';
+  try {
+    await apiPost('/api/security/phone', { ticket: current });
+    phoneTicket.value = current;
+    window.setTimeout(() => { if (phoneTicket.value === current) phoneTicket.value = undefined; }, 90000);
+  } catch {
+    error.value = 'Use the host console to verify the selected phone request.';
+  }
+}
 const certificate = ref('');
 let draft = takePairingDraft();
 let suggestedName: string | undefined;
@@ -265,6 +278,8 @@ function resetForm(): void {
               <option v-for="r in requests" :key="r.ticket" :value="r.ticket">{{ r.peer }} · {{ r.ticket }}</option>
             </select>
           </label>
+          <button v-if="ticket" type="button" class="vs-button" @click="authorizePhone">Allow phone confirmation for this request</button>
+          <p v-if="ticket && phoneTicket === ticket" role="status">Confirm on the phone within 90 seconds.</p>
           <label class="vs-field" for="pair-name">
             <span class="vs-field__label">{{ t('pin.device_name') }}</span>
             <input
