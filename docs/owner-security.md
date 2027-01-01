@@ -31,3 +31,39 @@ Review recent events under **Owner security** on the host. The protected log ret
 Before reverting to an older host, select **This host only**, turn off UPnP, revoke credentials and verify mapping removal. Roll back the host and console together using a trusted build. Older versions have different authentication rules and may discard enrollment state when saving account changes. Do not expose an older console. Keep an independent recovery method.
 
 A password or ordinary browser session cannot by itself authorize owner changes. A passkey does not protect a machine controlled by its OS administrator, a trusted native host extension, or someone controlling the user's own desktop and credentials. Keep secrets off the streamed desktop.
+
+## Service and launch boundaries
+
+On Linux, application, detached, setup, cleanup, and client commands require matching non-root real, effective and saved identities. The desktop account must own its private runtime directory and have an active graphical logind session. A service running before login can serve the console but cannot start those commands. Each child drops all capabilities, sets no-new-privileges, and closes inherited descriptors on exec. Games keep the desktop user's ordinary file and device access. Systems without the required logind records or kernel support will refuse these launches.
+
+Windows requires a verified non-elevated desktop token for ordinary command launch. Explicitly trusted alternate desktop providers retain their account selection and must supply a standard worker. macOS checks the console owner and real and effective user and group IDs. Native Windows and macOS verification remains pending.
+
+In a verified Linux deployment each signed console generation has a separate process with an empty environment, no permitted or effective capabilities and a seccomp filter. Its private, unnamed channel accepts only bounded asset slots. The trusted host checks returned bytes against the selected generation. No credential, filesystem path, privileged request or plugin handle crosses that channel. This applies to the verified bundle path. Loose development assets, the TLS listener, HTTP parser and management handlers still run in the host. Treat the trusted host, native providers and OS administrator as privileged. The Linux build needs a target C compiler with static PIE support. The worker needs executable sealed memory files, seccomp and close-range support.
+
+### Linux scheduling approval
+
+Catalog entries cannot request elevated shell commands. Only the installed scheduling launcher can hand its scheduling capability to an approved host. The OS operator must independently verify the installed executable and approve a root-owned regular file at `/etc/streaming-host/priority-v1.json`. The account needs read access. Keep this file, the executable and their parent directories under root ownership, without group or other write permission or symlinks. The web console cannot edit this approval. The launcher runs with ordinary scheduling if approval is missing, changed or invalid. The signed native host still isolates its one scheduling capability on a dedicated thread.
+
+An illustrative approval for the packaged service follows. Substitute the exact local UID, verified executable SHA-256, account paths and exact expanded service arguments. This example deliberately has no valid digest. The launcher clears inherited environment variables for an approved handoff. Include any required trusted DNS and certificate file settings in the approved environment. Only a small set of service settings is accepted. A one-time recovery start uses ordinary priority.
+
+```json
+{
+  "version": 1,
+  "operation": "streaming_priority",
+  "uid": 1000,
+  "executable": "/usr/local/libexec/vibeshine2/frozen/vibeshine-core",
+  "sha256": "replace-with-verified-image-digest",
+  "arguments": ["serve", "/home/example/.local/state/vibeshine2/core.sqlite", "--init-port", "48989", "--lan"],
+  "environment": {
+    "HOME": "/home/example",
+    "USER": "example",
+    "LOGNAME": "example",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "VIBESHINE_USER_SERVICE": "vibeshine2-core.service",
+    "STREAMING_DISPLAY_HANDOFF": "1"
+  }
+}
+```
+
+Recheck the approval whenever the launcher, host image, account or arguments change. Removing it withdraws scheduling approval on the next launch. Wait until the host is idle. Installing the updated launcher is a separate packaging step from updating console data. Existing capture and device brokers retain their own OS controls.
