@@ -5,7 +5,8 @@ edition = "2024"
 publish = false
 
 [features]
-default = ["bundled", "desktop-text", "session-menu", "multiuser", "host-service"]
+default = ["bundled", "desktop-text", "session-menu", "multiuser", "host-service", "desktop-shell"]
+desktop-shell = ["streaming-host-runtime/desktop-shell"]
 host-service = ["streaming-host-runtime/host-service"]
 multiuser = ["streaming-host-runtime/multiuser"]
 session-menu = ["streaming-host-runtime/session-menu"]

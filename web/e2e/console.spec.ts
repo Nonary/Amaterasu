@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -17,12 +17,16 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
   if (!binary) throw new Error('Set VIBESHINE_TEST_CORE to the built core executable.');
   const port = Number(process.env.VIBESHINE_TEST_PORT ?? 48989);
   const directory = await mkdtemp(join(tmpdir(), 'vibe-console-'));
+  // Exercise this checkout's console on both launches, not a downloaded
+  // signed console selected by the updater between restarts.
+  const modules = join(directory, 'modules.json');
+  await writeFile(modules, '{}');
   const password = randomBytes(18).toString('base64url');
   const username = 'operator';
   let host: ChildProcess | undefined;
   async function start(base: number) {
     host = spawn(binary!, ['serve', join(directory, 'state.sqlite'), '--init-port', String(port)], {
-      env: { ...process.env, STREAMING_WEB_DIR: resolve('dist') },
+      env: { ...process.env, STREAMING_WEB_DIR: resolve('dist'), STREAMING_MODULES: modules },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     const url = 'https://127.0.0.1:' + (base + 1);
@@ -281,6 +285,16 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
       },
     });
     await expect(page.getByLabel('Pairing request')).toHaveValue(/^[0-9]+$/);
+    const ticket = await page.getByLabel('Pairing request').inputValue();
+    await page.goto(url + '/');
+    await page.goto(`${url}/pair#ticket=${Number(ticket) + 1}&name=Stale`);
+    await expect(page.getByLabel('Pairing request')).toHaveValue(ticket);
+    await expect(page.locator('#pair-name')).toHaveValue('');
+    await page.goto(url + '/');
+    await page.goto(`${url}/pair#ticket=${ticket}&name=Test%20%26%20TV&pin=9999`);
+    await expect(page).toHaveURL(url + '/pair');
+    await expect(page.locator('#pair-name')).toHaveValue('Test & TV');
+    await expect(page.locator('#pair-pin')).toHaveValue('');
     await page.locator('#pair-name').fill('Test Moonlight');
     await page.locator('#pair-pin').fill('0123');
     await page.getByRole('button', { name: /approve/i }).click();

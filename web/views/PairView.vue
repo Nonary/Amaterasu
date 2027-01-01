@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSystemStore } from '@/stores/system';
 import { QrcodeSvg } from 'qrcode.vue';
+import { takePairingDraft } from '@/services/pairingDraft';
 import { pairingLink, qrPassphrase } from '@/utils/clientLinks';
 
 import { ApiError, apiGet, apiPost } from '@/api/client';
@@ -20,12 +21,23 @@ interface PairResponse {
 const requests = ref<{ ticket: number; peer: string }[]>([]);
 const ticket = ref<number>();
 const certificate = ref('');
+let draft = takePairingDraft();
+let suggestedName: string | undefined;
 let interval: number;
 async function refreshTickets() {
   try {
     const data = await apiGet<{ requests: typeof requests.value; certificate_sha256?: string }>('/api/pairing/pending');
     certificate.value = data.certificate_sha256 ?? '';
     requests.value = data.requests;
+    if (draft) {
+      const suggestion = draft;
+      draft = undefined;
+      if (ticket.value === undefined && !name.value && !pin.value &&
+          requests.value.some(r => r.ticket === suggestion.ticket)) {
+        ticket.value = suggestion.ticket;
+        name.value = suggestedName = suggestion.name;
+      }
+    }
     if (!requests.value.some(r => r.ticket === ticket.value))
       ticket.value = requests.value.length === 1 ? requests.value[0].ticket : undefined;
   } catch { error.value = 'Could not load pairing requests.'; }
@@ -91,6 +103,13 @@ async function invite(scan = false): Promise<void> {
 
 const name = ref('');
 const pin = ref('');
+// A replacement request must not inherit another ticket's draft or PIN.
+watch(ticket, (_, previous) => {
+  if (previous === undefined) return;
+  if (name.value === suggestedName) name.value = '';
+  suggestedName = undefined;
+  pin.value = '';
+});
 const submitting = ref(false);
 const error = ref('');
 const pairedName = ref('');

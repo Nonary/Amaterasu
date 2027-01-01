@@ -35,6 +35,30 @@ That example prefers **https://127.0.0.1:48990/** for the console. When a requir
 
 To pair a LAN device, append its IPv4 address to the command. On Linux and Windows x64, LAN-enabled Core publishes **Amaterasu** over mDNS so Moonlight can find the selected HTTP port. You can also add the host manually with its IPv4 address and HTTP port. Core grants Moonlight access to the specified device IPs and loopback. The management listener stays on loopback. Choose **Devices → Pair a device**, match the request to its address and submit the four digits displayed by Moonlight. The Devices page lists trusted certificates and can revoke an individual pairing.
 
+### Desktop tray and notifications
+
+**Settings → Host & diagnostics → Enable system tray** applies when the host
+starts or restarts. The default desktop builds include the SDK's `desktop-shell`
+provider. Click the icon to open the actual local console port. Right-click for
+pairing, application management, a signed module update check, notification
+mute, restart and quit. Restart and quit require reopening the menu and
+confirming within ten seconds. A supervised host omits Quit. **Exit tray only**
+removes the icon and notifications without stopping streams until the next
+host start or restart.
+
+The icon shows Ready, Streaming or Paused (an application is retained).
+Pending pairing, session changes and available module updates can generate
+notices. Where inline replies are supported, you can suggest a **device name**
+in a pairing notification. Never enter a PIN there. Review the requesting
+address, name and PIN in the signed-in console before approving. A desktop
+without reply fields can use **Open pairing** or the tray menu instead.
+
+Use the signed-in Windows desktop, a Linux session with a user D-Bus and
+StatusNotifierItem support (for example Plasma), or the macOS app bundle with
+notification permission. Display and available actions depend on OS settings.
+No tray is needed for streaming. The sign-in screen, discovery-only service
+and headless Linux launches do not show an icon.
+
 ### Approve Tsuki from a phone
 
 Set up the administrator account locally first. Windows Setup enables private network access by default. The installed Linux user service uses `--lan`. For a manual launch with automatic LAN access, run the following command.

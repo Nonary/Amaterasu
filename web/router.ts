@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router';
+import { capturePairingDraft } from '@/services/pairingDraft';
 import OverviewView from '@/views/OverviewView.vue';
 
 const ApplicationView = () => import('@/views/ApplicationView.vue');
@@ -16,6 +17,7 @@ const PluginsView = () => import('@/views/PluginsView.vue');
 const SettingsView = () => import('@/views/SettingsView.vue');
 const StatsView = () => import('@/views/StatsView.vue');
 
+capturePairingDraft();
 const router = createRouter({
   history: createWebHistory('/'),
   routes: [
