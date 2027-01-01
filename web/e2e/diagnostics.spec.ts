@@ -69,10 +69,10 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     await page.getByRole('link', { name: 'Diagnostics' }).click();
     await expect(page.getByRole('heading', { name: 'Active actions' })).toBeVisible();
     await expect(page.getByText('Invalid CSRF token', { exact: true })).toBeVisible();
-    await page.getByRole('combobox', { name: 'Plugin' }).selectOption('host.runtime.core', { timeout: 5000 });
+    await page.getByRole('combobox', { name: 'Plugin' }).selectOption('amaterasu-core', { timeout: 5000 });
     const warning = page.getByRole('listitem').filter({ hasText: 'Invalid CSRF token' });
     const logs = warning.getByRole('link', { name: 'Open plugin logs' });
-    await expect(logs).toHaveAttribute('href', /\/logs\?plugin=host\.runtime\.core(?:&|$)/);
+    await expect(logs).toHaveAttribute('href', /\/logs\?plugin=amaterasu-core(?:&|$)/);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'Download report' }).click(),
@@ -83,13 +83,13 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     expect(report.incidents).toContainEqual(expect.objectContaining({
       kind: 'warning',
       action_id: expect.any(Number),
-      warning: expect.objectContaining({ plugin: 'host.runtime.core', operation: 'web.admin', reason: 'Invalid CSRF token' }),
+      warning: expect.objectContaining({ plugin: 'amaterasu-core', operation: 'web.admin', reason: 'Invalid CSRF token' }),
     }));
 
     await logs.click();
-    await expect(page.locator('#log-plugin')).toHaveValue('host.runtime.core');
+    await expect(page.locator('#log-plugin')).toHaveValue('amaterasu-core');
     const record = page.locator('.log-record').filter({ hasText: 'Invalid CSRF token' }).first();
-    await expect(record.locator('.log-plugin')).toHaveText('host.runtime.core');
+    await expect(record.locator('.log-plugin')).toHaveText('amaterasu-core');
 
     const dataPath = join(directory, 'state.sqlite.logs', 'diagnostics');
     await expect.poll(async () => {
@@ -103,8 +103,9 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
       const after = await request.get(url + '/api/diagnostics', { headers: grant });
       const recovered = await after.json();
       return recovered.run !== report.run
-        && recovered.incidents.some((entry: { run: string; kind: string }) =>
-          entry.run === report.run && entry.kind === 'warning');
+        && recovered.incidents.some((entry: { run: string; kind: string; warning?: { plugin: string; reason: string } }) =>
+          entry.run === report.run && entry.kind === 'warning'
+          && entry.warning?.plugin === 'amaterasu-core' && entry.warning.reason === 'Invalid CSRF token');
     }).toBe(true);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(url + '/diagnostics');
