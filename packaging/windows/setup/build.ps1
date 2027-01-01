@@ -88,9 +88,14 @@ try {
         Compile @('/target:winexe', '/out:payload\WorkerLibrary.exe', '/win32icon:brand.ico', 'Version.cs',
             "/r:$framework\System.Windows.Forms.dll", "/r:$framework\System.Drawing.dll", "$root\WorkerLibrary.cs")
         $serviceSource = Join-Path $root '..\..\..\sdk\host-runtime\service\windows\HostService.cs'
-        Compile @('/target:winexe', '/out:payload\AmaterasuHost.exe', 'Version.cs', $serviceSource,
+        $serviceArgs = @('/target:winexe', '/out:payload\AmaterasuHost.exe', 'Version.cs', $serviceSource,
             "$root\Service.cs", "$root\PrivateNetwork.cs", "/r:$framework\System.ServiceProcess.dll",
             "/r:$framework\System.Management.dll")
+        # The pinned SDK predates the optional owner SID parameter.
+        if (!(Select-String -LiteralPath $serviceSource -Pattern '\bstring\s+enrolledOwner\b' -Quiet)) {
+            $serviceArgs += '/define:LEGACY_HOST_SERVICE'
+        }
+        Compile $serviceArgs
         [IO.File]::Copy("$root\HostService.ps1","$out\payload\HostService.ps1",$false)
         Compile @('/target:exe', '/out:payload\Amaterasu.exe', '/win32icon:brand.ico',
             "/win32manifest:$root\launcher.manifest", 'Version.cs', "$root\HostLauncher.cs",

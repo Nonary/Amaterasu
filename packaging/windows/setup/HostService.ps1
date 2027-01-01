@@ -4,6 +4,11 @@
 param(
     [switch]$FromSetup,
     [Parameter(ParameterSetName='Install')][switch]$BootListener,
+    [Parameter(ParameterSetName='Install')][switch]$Prelogin,
+    [Parameter(ParameterSetName='Install')][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$PreloginClient,
+    [Parameter(ParameterSetName='Install')][ipaddress[]]$Peer,
+    [Parameter(ParameterSetName='Install')][switch]$ManagedXInput,
+    [Parameter(ParameterSetName='Install')][string]$ConsoleGamepad,
     [Parameter(ParameterSetName='Remove',Mandatory)][switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
@@ -13,7 +18,7 @@ $key = 'HKLM:\SOFTWARE\Amaterasu\Setup'
 $location = Get-ItemPropertyValue -LiteralPath $key -Name InstallFolder -ErrorAction SilentlyContinue
 $root = if ($location) { $location.TrimEnd('\') } else { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) Amaterasu }
 $exe = Join-Path $root 'AmaterasuHost.exe'
-$properties = 'SetupServiceOwner','BootListener'
+$properties = 'SetupServiceOwner','BootListener','PreloginClient','PreloginOwnerSid','HostPeers','HostManagedXInput','HostConsoleGamepad'
 $state = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $name
 if ($PSScriptRoot -ne $root -or !(Test-Path -LiteralPath $exe -PathType Leaf) -or
     !(Test-Path -LiteralPath $key) -or ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -48,6 +53,14 @@ if ($Remove) {
     return
 }
 if ($existing -or $service) { throw 'Remove the existing host service before changing modes.' }
+if ($Prelogin -and $PreloginClient) { throw 'Choose paired clients or one certificate.' }
+$client = if ($Prelogin) { 'paired' } else { $PreloginClient }
+if ($ConsoleGamepad -and !$ManagedXInput) { throw 'ConsoleGamepad requires ManagedXInput.' }
+foreach ($ip in $Peer) {
+    if ($ip.AddressFamily -ne 'InterNetwork' -or $ip.Equals([ipaddress]::Any)) {
+        throw 'Supply individual IPv4 peer addresses.'
+    }
+}
 if (Get-Process -Name vibeshine-core -ErrorAction SilentlyContinue) { throw 'Close the running host before enrolling.' }
 & "$root\Amaterasu.exe" /provision
 if ($LASTEXITCODE) { throw 'Could not initialize the signed Amaterasu host.' }
@@ -75,7 +88,21 @@ try {
     if ($FromSetup) {
         New-ItemProperty -LiteralPath $key -Name SetupServiceOwner -Value ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) -PropertyType String -Force | Out-Null
     }
-    New-ItemProperty -LiteralPath $key -Name BootListener -Value ([int]$BootListener.IsPresent) -PropertyType DWord -Force | Out-Null
+    if ($Peer) {
+        New-ItemProperty -LiteralPath $key -Name HostPeers -Value ([string[]]$Peer) -PropertyType MultiString -Force | Out-Null
+    }
+    if ($ManagedXInput) {
+        New-ItemProperty -LiteralPath $key -Name HostManagedXInput -Value 1 -PropertyType DWord -Force | Out-Null
+        if ($ConsoleGamepad) {
+            New-ItemProperty -LiteralPath $key -Name HostConsoleGamepad -Value $ConsoleGamepad -PropertyType String -Force | Out-Null
+        }
+    }
+    if ($client) {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        New-ItemProperty -LiteralPath $key -Name PreloginOwnerSid -Value $sid -PropertyType String -Force | Out-Null
+        New-ItemProperty -LiteralPath $key -Name PreloginClient -Value $client -PropertyType String -Force | Out-Null
+    }
+    New-ItemProperty -LiteralPath $key -Name BootListener -Value ([int]($BootListener.IsPresent -or $client)) -PropertyType DWord -Force | Out-Null
     New-Service -Name $name -DisplayName 'Amaterasu Host' -BinaryPathName ('"' + $exe + '"') -StartupType Automatic -DependsOn 'NlaSvc' | Out-Null
     $created = $true
     Register-ScheduledTask -TaskName $task -TaskPath '\' -Action $action -Principal $principal -Trigger $trigger -Settings $settings | Out-Null

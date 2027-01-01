@@ -4,20 +4,38 @@ Licensed under the [GNU General Public License, version 3 only](LICENSE.md).
 
 Amaterasu is a game streaming host for Moonlight and [Tsuki](https://github.com/Nonary/Tsuki). It’s the successor to Vibeshine and Vibepollo, built on a new Rust codebase. The SDK runtime implements GameStream, so you can keep using your Moonlight client without installing Sunshine on the host.
 
+## Universal setup for Windows and Linux x64
+
+| Platform | Evergreen installer |
+| --- | --- |
+| Windows | [AmaterasuSetup.exe](https://github.com/Nonary/Amaterasu/releases/latest/download/AmaterasuSetup.exe) |
+| Linux | [AmaterasuSetup.run](https://github.com/Nonary/Amaterasu/releases/latest/download/AmaterasuSetup.run) |
+
+Reuse the same installer to check for newer versions. **Stable** includes final releases. **Pre-Release** also includes betas. Choose **Use bundled version** for offline setup.
+
 ## Install on Windows x64
 
-Open [Amaterasu Releases](https://github.com/Nonary/Amaterasu/releases) and look under **Assets** for **AmaterasuSetup.exe**, not a source archive. If the installer is missing, there is no Windows setup for that release. Review the private-network and driver options, then start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
-
-With [evergreen setup](packaging/windows/setup/README.md#evergreen-setup), choose **Stable** or **Pre-Release** and select **Continue**. You can reuse the same download to find a newer eligible setup. Beta 4 and earlier downloads still install their original package.
+Open **AmaterasuSetup.exe** and review the private-network and driver options. Start **Amaterasu** from the Start menu on the desktop you want to stream. Open the local console to pair [Tsuki](https://github.com/Nonary/Tsuki/releases).
 
 - **Plugins → Core module updates** changes the channel for the Windows installer and built-in SDK modules. New profiles automatically install eligible signed modules. Choose **Off** for manual checks only. The signed host has one feed per platform.
 - **Plugins → Package updates** installs updates for configured packages. On Windows, open **Start → Amaterasu plugins** to [install a new signed standalone worker](docs/module-state.md#install-a-standalone-worker-on-windows). Use **Plugins → Permissions** to review, deny or revoke access.
 - **Settings → Host & diagnostics → Application notification channel** controls release notices.
-- **Start → Amaterasu updates** lets you opt into automatic Windows installer upgrades after a clean exit. Choose **Pre-Release** to receive betas, **Stable** to skip them, or **Off** (default). Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
+- New **Portable** installations enable automatic installer upgrades after a clean exit for the installing account by default. Use **Start → Amaterasu updates** to choose **Pre-Release** for betas, **Stable** for final releases, or **Off** to disable upgrades. Only [immutable releases with verified digests](sdk/modules/updates/windows/README.md) are eligible. Approve Windows elevation if prompted.
 
 **Upgrading from Windows Beta 1–3?** Close Amaterasu and run [AmaterasuSetup.exe from Beta 4 or later](https://github.com/Nonary/Amaterasu/releases) once. Earlier installer helpers cannot complete the automatic upgrade. You do not need to uninstall or reset your module choices.
 
 ## Install on Linux x64
+
+From the download directory, run the following as your desktop user. On SteamOS, switch to Desktop Mode first.
+
+```sh
+chmod +x AmaterasuSetup.run
+./AmaterasuSetup.run
+```
+
+Setup bundles its own runtime and requires unprivileged user namespaces. Run `./AmaterasuSetup.run --check` for an offline compatibility test. Run setup again to upgrade, repair or remove the app. See the [Linux setup guide](packaging/linux/setup/README.md) for requirements.
+
+The desktop installer shares your current session and keeps a separate profile. It does not install services or drivers. Wayland sharing needs screen sharing permission through the desktop portal.
 
 Use the [signed Linux package and systemd units](docs/web-console.md#persistent-linux-service).
 The desktop helper publishes the Wayland session separately from the user service.

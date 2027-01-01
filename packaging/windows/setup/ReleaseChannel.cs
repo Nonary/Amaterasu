@@ -56,7 +56,13 @@ namespace StreamSetup {
             }
             if (Get("LastChannel") != channel) Registry.SetValue(Key, "LastChannel", channel);
         }
-        internal static bool Automatic => Valid(Get("Channel"));
+        // A missing preference is distinct from an explicit Off, even after uninstall.
+        internal static bool? Automatic {
+            get {
+                string channel = Get("Channel");
+                return channel == null ? (bool?)null : Valid(channel);
+            }
+        }
         internal static void SetAutomatic(bool enabled, string channel) {
             string choice = enabled ? Parse(channel ?? Current(Stable)) : "Off";
             Registry.SetValue(Key, "LastCheck", 0L, RegistryValueKind.QWord);

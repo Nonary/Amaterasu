@@ -40,6 +40,7 @@ namespace StreamSetup {
         readonly ProgressBar bar;
         bool contrast = SystemParameters.HighContrast;
         Page page;
+        bool completed => page == Page.Result && Outcome?.Status == Status.Success;
         Step current;
         CancellationTokenSource cancellation;
         bool busy => cancellation != null;
@@ -296,7 +297,7 @@ namespace StreamSetup {
             Ui<DockPanel>("Location").Margin = new Thickness(0,smallRows ? 2 : tight ? 4 : 10,0,0);
             Ui<Border>("OptionLine").Margin = new Thickness(0,smallRows ? 2 : 6,0,2);
             foreach (var check in new[]{drivers,desktop,network,automatic,discovery})
-                check.Padding = PaddingFor(0,smallRows ? 0 : tight ? 3 : dense ? 6 : 10);
+                check.Padding = PaddingFor(0,smallRows ? 0 : tight ? 1 : dense ? 6 : 10);
             foreach (var icon in new[]{"DriverIcon","DiscoveryIcon","DesktopIcon","NetworkIcon","UpdateIcon"})
             {
                 var glyph = Ui<Border>(icon);
@@ -315,13 +316,14 @@ namespace StreamSetup {
             Ui<Border>("ActionLine").Margin = new Thickness(x,0,x,0);
             double formWidth = size.Width - (wide ? art : 0) - 2*x;
             primary.MinWidth = formWidth >= 450 ? 156 : 122;
-            double footerPadding = compact ? 7 : dense ? 12 : 20;
+            double footerPadding = compact || (expanded && shortForm) ? 7 : dense ? 12 : 20;
             Ui<Grid>("Actions").Margin = PaddingFor(0,footerPadding);
             bool note = !slim && !String.IsNullOrEmpty(Text("Footnote").Text);
             ShowPart("Footnote",note);
             ShowPart("SmallNote",slim && (page == Page.Start || page == Page.Remove || page == Page.Result));
             Text("SmallNote").Margin = new Thickness(0,4,0,0);
-            ShowPart("ResultIcon",page == Page.Result && !compact);
+            ShowPart("InlineCheck",shortWindow && completed);
+            ShowPart("ResultIcon",page == Page.Result && !completed && !compact);
         }
 
         // A few petals drift across the print. They are independent of real
@@ -361,8 +363,9 @@ namespace StreamSetup {
                 badge.SetResourceReference(Border.BackgroundProperty,i == index ? "Accent" : i < index ? "Tint" : "Surface");
                 badge.SetResourceReference(Border.BorderBrushProperty,i <= index ? "Accent" : "Line");
                 Text("Number"+i).SetResourceReference(ForegroundProperty,i == index ? "Ink" : i < index ? "Accent" : "Muted");
-                ShowPart("Number"+i,i >= index);
-                ShowPart("Done"+i,i < index);
+                bool done = i < index || (i == 3 && completed);
+                ShowPart("Number"+i,!done);
+                ShowPart("Done"+i,done);
                 Text("Label"+i).SetResourceReference(ForegroundProperty,i == index ? "Accent" : "Muted");
             }
         }
@@ -470,7 +473,7 @@ namespace StreamSetup {
             primary.Tag = next == Page.Channel || next == Page.Start ? "Forward" : null;
             heading.Text = title;
             description.Text = message;
-            foreach (string name in new[] {"Channels","SetupOptions","Progress","Notice","Details","Links","ResultIcon"})
+            foreach (string name in new[] {"Channels","SetupOptions","Progress","Notice","Details","Links","ResultIcon","InlineCheck"})
                 ShowPart(name,false);
             ShowPart("Primary",ok != null);
             ShowPart("Secondary",alt != null);
@@ -585,8 +588,9 @@ namespace StreamSetup {
                 network.IsChecked = plan.Lan;
                 drivers.IsChecked = plan.Drivers;
                 discovery.IsChecked = plan.Discovery;
-                initialAutomatic = host && ReleaseChannel.Automatic;
-                automatic.IsChecked = plan.AutomaticUpdates ?? initialAutomatic;
+                var saved = host ? ReleaseChannel.Automatic : null;
+                initialAutomatic = plan.AutomaticChange(saved) ?? saved ?? false;
+                automatic.IsChecked = initialAutomatic;
                 loading = false;
                 UpdateOptions();
             }
@@ -596,7 +600,8 @@ namespace StreamSetup {
         void RememberOptions() {
             plan.AlwaysOn = host && alwaysOn.IsChecked == true;
             plan.Discovery = plan.AlwaysOn && network.IsChecked == true && discovery.IsChecked == true;
-            plan.AutomaticUpdates = !host || plan.AlwaysOn || automatic.IsChecked == initialAutomatic ? null : automatic.IsChecked;
+            if (!host || plan.AlwaysOn) plan.AutomaticUpdates = null;
+            else if (automatic.IsChecked != initialAutomatic) plan.AutomaticUpdates = automatic.IsChecked;
             plan.Desktop = desktop.IsChecked == true;
             plan.Lan = network.IsChecked == true;
             plan.Drivers = host && drivers.IsChecked == true;
@@ -705,16 +710,15 @@ namespace StreamSetup {
                 (result.Succeeded ? "_Finish" : "_Try again");
             Reset(Page.Result,title,body,ok,launch || !result.Succeeded ? "_Close" : null,
                 result.Succeeded ? (result.RestartRequired ? "Restart pending" : Product.Version) : "Code " + result.ExitCode);
-            ShowPart("ResultIcon",true);
             string symbol;
             switch (result.Status) {
-                case Status.Success: symbol = "M4 10L8 14L16 6"; break;
+                case Status.Success: symbol = null; break;
                 case Status.RestartRequired: symbol = "M15 6A6.5 6.5 0 1 0 16 12M15 2V7H10"; break;
                 case Status.RolledBack: symbol = "M8 4L3 9L8 14M3 9H12Q17 9 17 14V16"; break;
                 case Status.Cancelled: symbol = "M5 10H15"; break;
                 default: symbol = "M10 4V11 M10 15V16"; break;
             }
-            Ui<System.Windows.Shapes.Path>("StatusMark").Data = Geometry.Parse(symbol);
+            Ui<System.Windows.Shapes.Path>("StatusMark").Data = symbol == null ? null : Geometry.Parse(symbol);
             Ui<Border>("ResultIcon").SetResourceReference(Border.BackgroundProperty,
                 result.Status == Status.Attention ? "Warning" : result.Status == Status.Failed ? "Danger" : "Accent");
             notice.Text = result.Notice;

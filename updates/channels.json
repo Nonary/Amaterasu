@@ -21,6 +21,13 @@
       ]
     },
     {
+      "id": "host.session.seats",
+      "contract": "linux-seat-worker/1",
+      "targets": [
+        "x86_64-unknown-linux-gnu"
+      ]
+    },
+    {
       "id": "host.input.pointer",
       "contract": "pointer-output/1",
       "targets": [

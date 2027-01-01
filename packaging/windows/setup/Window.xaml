@@ -301,7 +301,7 @@
             </StackPanel>
             <Border Grid.Column="3" Background="{DynamicResource Line}" Height="1" Margin="16,0"/>
             <StackPanel x:Name="Stage3" Grid.Column="4" Orientation="Horizontal">
-                <Border x:Name="Badge3" Style="{StaticResource Stage}"><Grid><TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,1,0,0" x:Name="Number3" Text="3"/><Path x:Name="Done3" Style="{StaticResource Symbol}" Data="M0 5L4 9L12 0" Visibility="Collapsed"/></Grid></Border>
+                <Border x:Name="Badge3" Style="{StaticResource Stage}"><Grid><TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,1,0,0" x:Name="Number3" Text="3"/><Path x:Name="Done3" Style="{StaticResource Symbol}" Stroke="{DynamicResource Ink}" Data="M0 5L4 9L12 0" Visibility="Collapsed"/></Grid></Border>
                 <TextBlock x:Name="Label3" Text="Finish" VerticalAlignment="Center"/>
             </StackPanel>
         </Grid>
@@ -327,7 +327,14 @@
                               StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                     </Canvas></Viewbox>
                 </Border>
-                <TextBlock x:Name="Heading" FontFamily="Georgia, Times New Roman" FontSize="34" AutomationProperties.LiveSetting="Polite"/>
+                <DockPanel>
+                    <!-- Keep the check beside the heading when the step row is hidden. -->
+                    <Border x:Name="InlineCheck" Style="{StaticResource Stage}" Background="{DynamicResource Accent}"
+                            BorderThickness="0" Margin="0,0,8,2" VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Path Style="{StaticResource Symbol}" Stroke="{DynamicResource Ink}" Data="M0 5L4 9L12 0"/>
+                    </Border>
+                    <TextBlock x:Name="Heading" VerticalAlignment="Center" FontFamily="Georgia, Times New Roman" FontSize="34" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
                 <TextBlock x:Name="Description" Margin="0,10,0,0" Foreground="{DynamicResource Muted}" LineHeight="22"/>
                 <StackPanel x:Name="Channels" Visibility="Collapsed" Margin="0,26,0,0">
                     <TextBlock x:Name="ReleaseError" Foreground="{DynamicResource Danger}" Margin="0,0,0,12"

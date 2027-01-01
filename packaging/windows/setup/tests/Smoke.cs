@@ -171,6 +171,10 @@ namespace StreamSetup {
                 File.WriteAllText(Path.Combine(folder,Product.Name+"-"+scenario+".json"),output);
                 window.Complete(sample);
                 Render(scenario);
+                bool success = sample.Status == Status.Success;
+                Require((Get<FrameworkElement>("Done3").Visibility == Visibility.Visible) == success &&
+                        (Get<Border>("ResultIcon").Visibility == Visibility.Visible) != success,
+                        "Incorrect finish indicator for " + scenario);
                 Console.WriteLine(scenario + " => " + code + ", " + sample.State + ", " + sample.OptionalComponent);
             }
             var bad = Sample("repair-error");
@@ -213,7 +217,7 @@ namespace StreamSetup {
                 existing.Lan = false;
                 existing.Desktop = true;
                 var update = Plan.For(existing);
-                Require(update.Action == Operation.Upgrade && !update.Lan && update.Desktop && update.Block == null, "Preserve update selections");
+                Require(update.Action == Operation.Upgrade && update.AutomaticChange(null) == null && !update.Lan && update.Desktop && update.Block == null, "Preserve update selections");
             }
             foreach (var newer in new[]{new Version(release.Major,release.Minor,release.Build+1),
                      new Version(release.Major,release.Minor+1,0),new Version(release.Major+1,0,0),new Version(255,255,65535)}) {
@@ -232,11 +236,22 @@ namespace StreamSetup {
                 catch (ArgumentException) { checks++; }
             }
             Require(Plan.For(null).Lan && Plan.For(null).Drivers == Product.Host, "First install choices");
+            var fresh = Program.Parse(new[]{"/quiet"},()=>null,out report);
+            Require(fresh.AutomaticChange(null) == true, "Fresh setup enables automatic installer updates");
+            Require(fresh.AutomaticChange(false) == null && fresh.AutomaticChange(true) == null,
+                    "Fresh setup respects saved update preferences");
+            var manual = Program.Parse(new[]{"/noautoupdates"},()=>null,out report);
+            Require(manual.AutomaticChange(null) == false && manual.AutomaticChange(true) == false &&
+                    Evergreen.WithOptions(new string[0],manual).Contains("/noautoupdates"), "Preserve explicit update opt-out");
+            Require(Program.Parse(new[]{"/autoupdates"},()=>null,out report).AutomaticChange(false) == true,
+                    "Explicit opt-in overrides a saved Off");
             var personal = Existing();
             personal.Lan = false;
             personal.Desktop = true;
             personal.Drivers = false;
             var retainedPlan = Program.Parse(new[]{"/quiet","/repair"},()=>personal,out report);
+            Require(retainedPlan.AutomaticChange(null) == null && retainedPlan.AutomaticChange(false) == null,
+                    "Repair preserves existing installer update settings");
             Require(!retainedPlan.Lan && retainedPlan.Desktop && !retainedPlan.Drivers, "Repair keeps selections");
             if (Product.Host) {
                 var defaults = Program.Parse(new[]{"/quiet"},()=>null,out report);
@@ -352,6 +367,8 @@ namespace StreamSetup {
                 }
                 Require(Get<Button>("Primary").IsEnabled,"Valid options");
                 if (Product.Host) Get<System.Windows.Controls.Primitives.ToggleButton>("ShowAdvanced").IsChecked = true;
+                Require(Get<CheckBox>("Automatic").IsChecked == (ReleaseChannel.Automatic ?? true),
+                        "Advanced must show the saved preference or the fresh install default");
                 Render("options");
                 Require(Math.Abs(Bounds(Get<TextBlock>("Heading")).Top-headingTop) <= 1 &&
                         Math.Abs(Bounds(Get<Grid>("Modes")).Top-modesTop) <= 1, "Advanced moved the setup heading or mode cards");
@@ -381,7 +398,15 @@ namespace StreamSetup {
                 Require(!Get<Button>("Secondary").IsEnabled,"Can cancel rollback");
                 window.Complete(Result.Resolve(Operation.Install,0));
                 Render("finish");
+                Require(Get<FrameworkElement>("Done3").Visibility == Visibility.Visible &&
+                        Get<TextBlock>("Number3").Visibility == Visibility.Collapsed &&
+                        Get<Border>("InlineCheck").Visibility == Visibility.Collapsed, "Expected one check in Finish");
                 Render("finish-small",420,316,2);
+                var check = Bounds(Get<Border>("InlineCheck"));
+                var title = Bounds(Get<TextBlock>("Heading"));
+                Require(Get<Grid>("Stages").Visibility == Visibility.Collapsed && check.Width > 0 &&
+                        check.Right < title.Left && Math.Abs((check.Top+check.Bottom-title.Top-title.Bottom)/2) <= 1.5,
+                        "Compact check must sit beside the heading");
                 var removed = Result.Resolve(Operation.Uninstall,0);
                 window.Complete(removed);
                 Require(Get<Button>("OpenFolder").Visibility == Visibility.Collapsed,"Launch after removal");
