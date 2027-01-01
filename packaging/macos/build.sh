@@ -50,6 +50,8 @@ cp "$package/Info.plist" "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
 ditto web/dist "$resources/web"
 cp "$package/README.md" "$resources/GettingStarted.md"
+cp "$package/owner-recovery" "$resources/owner-recovery"
+chmod 755 "$resources/owner-recovery"
 
 # Cargo reports the artifact location for custom target directories and profiles.
 cargo build --locked --profile "$profile" -p vibeshine-host --bin vibeshine-core \

@@ -8,7 +8,22 @@ Under **Maintenance → Owner security**, add a passkey using a saved code. Use 
 
 On upgrades, sign in again. Existing passwords continue to work locally. Change weak passwords before remote use. Reissue integration tokens with only the scopes required. Older sessions and tokens carry no authority in the upgraded console.
 
-For an upgraded account without codes, or if all codes and keys are lost, the OS operator can run `python3 -I scripts/owner-recovery.py` at a private terminal. Save the code separately. Supply only the generated `STREAMING_ADMIN_RECOVERY_SHA256` verifier to the host service for one start while idle. Remove that setting afterward. Use **Replace owner codes** if signed in, or **Recover on this host** to replace the identity. Recovery revokes browser sessions, tokens and registered passkeys. It also withdraws Internet authorization. Enroll again before authorizing access.
+## Lost owner credentials
+
+Use **Recover on this host** in a private local HTTPS console while streaming is idle. Recovery replaces the account, revokes browser sessions, tokens and registered passkeys, and withdraws Internet authorization. Save the new codes and enroll again. Existing paired clients remain paired.
+
+If every key and code is lost, a local OS administrator can approve one recovery. Use only the independently verified tools in the trusted installation. Do not elevate a helper from a user-writable directory. Keep terminals private and turn off recording before displaying a recovery code.
+
+On Windows and macOS open **Lost all codes and passkeys?** in the verification dialog. The request ID is short-lived. Open the operator terminal first so there is time to finish.
+
+- On Windows run the installed `OwnerRecovery.ps1` in a local, elevated 64-bit PowerShell console with profiles disabled. Use `-Withdraw` to cancel a pending machine approval.
+- On macOS use the verified administrator-installed app's `Contents/Resources/owner-recovery` helper with local sudo. Use `--withdraw` to cancel.
+
+Enter the displayed request ID and exact new account name into the helper. Confirm only your own request. Enter its one-time code in the original dialog within 90 seconds. If the request changes, expires, or the host restarts, start again. The machine keeps one approval at a time. The protected record contains only the operation, request ID, account digest and code verifier. It cannot supply a program, command line, environment or plugin. A new approval replaces the previous record. Withdrawal prevents future use and cannot undo completed recovery.
+
+Windows uses a protected 64-bit machine registry key. Only SYSTEM and Administrators have write access. macOS uses a root-owned record in `/private/etc`. Both platforms reject the legacy environment verifier. A missing or unsafe record leaves the normal saved-code and passkey flows available.
+
+On Linux, use `python3 -I scripts/owner-recovery.py` at a private terminal. Supply only the generated `STREAMING_ADMIN_RECOVERY_SHA256` verifier to the service for one start while idle. Remove that setting afterward. The verifier now works only for account recovery.
 
 ## Choose network scope
 
@@ -36,7 +51,7 @@ A password or ordinary browser session cannot by itself authorize owner changes.
 
 On Linux, application, detached, setup, cleanup, and client commands require matching non-root real, effective and saved identities. The desktop account must own its private runtime directory and have an active graphical logind session. A service running before login can serve the console but cannot start those commands. Each child drops all capabilities, sets no-new-privileges, and closes inherited descriptors on exec. Games keep the desktop user's ordinary file and device access. Systems without the required logind records or kernel support will refuse these launches.
 
-Windows requires a verified non-elevated desktop token for ordinary command launch. Explicitly trusted alternate desktop providers retain their account selection and must supply a standard worker. macOS checks the console owner and real and effective user and group IDs. Native Windows and macOS verification remains pending.
+Windows requires a verified non-elevated desktop token for ordinary command launch. Explicitly trusted alternate desktop providers retain their account selection and must supply a standard worker. macOS checks the console owner and real and effective user and group IDs. The standard Windows desktop path has a native token test. Desktop transition and service accounts still require qualification. The macOS checks need an on-device run.
 
 ### Administration process boundary
 
@@ -46,7 +61,7 @@ The transport sees the plaintext the browser sends and receives, including any p
 
 On Linux the transport uses a sealed in-memory executable. It drops capabilities, clears the environment, blocks new privileges and uses seccomp to deny file access and new sockets. It checks confinement before accepting data. In a verified Linux deployment, a second isolated process serves the signed asset generation by slot. The host verifies returned bytes against that generation. Loose development assets are read in the host. Linux needs a static PIE C compiler for the asset process, executable sealed memory files, seccomp and close-range support.
 
-Windows builds stage the embedded executable in a private temporary directory with a fresh AppContainer SID. The host checks the suspended container token and its empty capabilities before resuming the worker. macOS bundles must carry the exact signed console transport alongside the host. The worker uses a deny-by-default process sandbox. The native Windows and macOS paths still need on-device qualification. No general elevated command facility is installed. A missing or rejected worker stops console startup. Restore a matching trusted host and worker when idle. There is no fallback to in-process TLS.
+Windows builds stage the embedded executable in a private temporary directory with a fresh AppContainer SID. The host checks the suspended container token and its empty capabilities before resuming the worker. macOS bundles must carry the exact signed console transport alongside the host. The worker uses a deny-by-default process sandbox. The native Windows desktop fixture checks token isolation and the recovery ACL. Installer, SYSTEM service and macOS qualification remain separate. Windows and macOS prohibit elevated catalog, preparation and cleanup commands, including scheduling elevation. The machine operator helper approves only recovery. Existing signed native providers and service brokers retain separate OS trust boundaries. A missing or rejected worker stops console startup. Restore a matching trusted host and worker when idle. There is no fallback to in-process TLS.
 
 ### Linux scheduling approval
 

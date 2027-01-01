@@ -43,7 +43,7 @@ def main():
         "docs/NOTICES.txt": HOST_CRATES / "multiuser/NOTICES.txt",
         "Install-DisplayService.ps1": HERE / "Install-DisplayService.ps1",
     }
-    for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Set-MultiseatAccount.ps1", "Start-ProfileGame.ps1"):
+    for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Set-MultiseatAccount.ps1", "OwnerRecovery.ps1", "Start-ProfileGame.ps1"):
         files[name] = HERE / name
     for name in ("ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
         files[name] = SEAT_HELPERS / name

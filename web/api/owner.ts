@@ -7,6 +7,7 @@ export type OwnerChallenge = {
   challenge: string;
   registration: boolean;
   offline: boolean;
+  operatorRecovery?: boolean;
   options?: { publicKey: unknown };
 };
 
@@ -24,12 +25,25 @@ export function showOwnerCodes(codes: string[]): Promise<void> {
   });
 }
 
-export function ownerPrompt(action: string, canUseKey: boolean, canUseCode: boolean): Promise<string> {
+export function ownerPrompt(action: string, canUseKey: boolean, canUseCode: boolean, recoveryId?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const dialog = document.createElement('dialog');
     dialog.className = 'owner-dialog';
     dialog.innerHTML = '<form method="dialog"><h2>Verify owner access</h2><p></p><button class="vs-button vs-button--primary" value="passkey" type="button">Use passkey</button><label>One-time owner code<input class="vs-input" type="password" autocomplete="off" maxlength="32" required pattern="[A-Fa-f0-9]{32}"></label><button class="vs-button vs-button--primary" value="code">Use code</button><button class="vs-button" type="button" value="cancel">Cancel</button></form>';
     dialog.querySelector('p')!.textContent = 'Confirm ' + action + ' on ' + location.host + '. Only approve a change you just requested.';
+    if (canUseCode && recoveryId && /^[0-9a-f]{64}$/.test(recoveryId)) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Lost all codes and passkeys?';
+      const help = document.createElement('p');
+      help.textContent = 'On this host, use the administrator recovery tool with the new account name and this request ID. Enter its one-time code here within 90 seconds. Start again if the request expires.';
+      const request = document.createElement('textarea');
+      request.readOnly = true;
+      request.setAttribute('aria-label', 'Local recovery request ID');
+      request.value = recoveryId;
+      details.append(summary, help, request);
+      dialog.querySelector('p')!.after(details);
+    }
     const key = dialog.querySelector<HTMLButtonElement>('[value=passkey]')!;
     key.hidden = !canUseKey;
     key.onclick = () => dialog.close('passkey');
@@ -53,7 +67,7 @@ export async function approve(change: OwnerChallenge, headers: Headers): Promise
   headers.delete('X-Owner-Code');
   headers.set('X-Owner-Challenge', change.challenge);
   if (!change.registration) {
-    const code = await ownerPrompt(change.action, !!change.options, change.offline);
+    const code = await ownerPrompt(change.action, !!change.options, change.offline, change.operatorRecovery ? change.challenge : undefined);
     if (code) {
       headers.set('X-Owner-Code', code);
       return;

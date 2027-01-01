@@ -23,7 +23,7 @@ class WindowsPackage(unittest.TestCase):
             "SessionXInput/README.md": CRATES / "multiuser/session-xinput/README.md",
         }
         for name in ("Amaterasu.cmd", "README.txt", "Start-Multiuser.ps1", "Set-MultiseatAccount.ps1",
-                     "Start-ProfileGame.ps1", "Install-DisplayService.ps1"):
+                     "Start-ProfileGame.ps1", "OwnerRecovery.ps1", "Install-DisplayService.ps1"):
             sources[name] = WINDOWS / name
         for name in ("ChildDesktop.cs", "ManagedSeatController.cs", "ManagedSeatController.ps1"):
             sources[name] = SEAT / name

@@ -1,0 +1,36 @@
+#!/bin/bash -p
+# Local operator only. Bind to an already pending recovery, never run host code.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export LC_ALL=C
+umask 077
+if [[ $EUID != 0 || ! -t 0 || ! -t 1 || ! -t 2 || -n ${SSH_CONNECTION:-} ]]; then
+    echo 'Use sudo in a private local terminal on this Mac.' >&2
+    exit 1
+fi
+cd /private/etc
+[[ $(pwd -P) == /private/etc ]]
+file=/private/etc/streaming-host-owner-recovery-v1
+if [[ $# == 1 && $1 == --withdraw ]]; then
+    /bin/rm -f "$file"
+    echo 'Pending machine approval withdrawn.'
+    exit 0
+fi
+[[ $# == 0 ]] || exit 64
+read -r -p 'Recovery request ID on this Mac: ' request
+IFS= read -r -p 'Exact new Amaterasu account name: ' account
+[[ $request =~ ^[0-9a-f]{64}$ && $account =~ [^[:space:]] && ! $account =~ [[:cntrl:]] ]] || exit 64
+read -r -p "Type RECOVER to replace the host owner with $account and revoke all sessions, tokens and passkeys: " confirm
+[[ $confirm == RECOVER ]] || exit 1
+code=$(/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/openssl rand -hex 16)
+[[ $code =~ ^[0-9a-f]{32}$ ]]
+owner=$(printf '%s' "$account" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/openssl dgst -sha256 -binary | /usr/bin/od -An -tx1 | /usr/bin/tr -d ' \n')
+verifier=$(printf '%s' "$code" | /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/openssl dgst -sha256 -binary | /usr/bin/od -An -tx1 | /usr/bin/tr -d ' \n')
+[[ $owner =~ ^[0-9a-f]{64}$ && $verifier =~ ^[0-9a-f]{64}$ ]]
+tmp=$(/usr/bin/mktemp /private/etc/.streaming-owner.XXXXXXXX)
+trap '/bin/rm -f "$tmp"' EXIT
+printf 'recover-owner-v1\n%s\n%s\n%s\n' "$request" "$owner" "$verifier" >"$tmp"
+/bin/chmod 0644 "$tmp"
+[[ ! -d $file && ! -L $file ]]
+/bin/mv -f "$tmp" "$file"
+printf 'Private one-time recovery code for this request only\n%s\n' "$code"
