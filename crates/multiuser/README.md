@@ -442,3 +442,13 @@ Alongside the bug fixes in `Nonary/Streaming-SDK#7`, the Windows host supervisor
    - Accepts `audio`, `video`, and `control` `SETUP` requests in any order and responds `404 Not Found` to unknown optional targets (such as `streamid=mic/0/0` from mobile forks) without breaking negotiation.
 7. **MultiSeat Dashboard v8 Controls**
    - One-click resolution/scaling presets (`2532x1170@200%`, `2560x1600@200%`, `1080p@100%`, `1440p@150%`, `4K@200%`), live console audio mute toggle (`POST /api/audio-mute`), on-demand Touch Keyboard launch in the seat session (`POST /api/launch-osk`), and one-click console display restore (`POST /api/restore-console-display`).
+## AlkaidLab/foundation-sunshine Feature Parity (v15 / Dashboard v9)
+
+In addition to the Vibepollo/Vibeshine features above, the following features ported from [`AlkaidLab/foundation-sunshine`](https://github.com/AlkaidLab/foundation-sunshine) are implemented in `Nonary/Streaming-SDK#7` and the Windows MultiSeat host dashboard (`v9`):
+
+1. **Dynamic Live Bitrate Control (`0x5506`)**: Adjusts encoder bitrate mid-stream without disconnecting (`moonlight/dynamic_params.rs`), obeying `max_bitrate` and echoing a reliable `0x5506` acknowledgement.
+2. **Cemuhook DSU Motion Server (`UDP :26760`)**: Pure-Rust Cemuhook v1001 server (`moonlight/dsu_server.rs`) forwarding live controller gyro and accelerometer data to emulators (configurable via `dsu_server_enable` and `dsu_server_port`).
+3. **Stream Event Webhooks (`webhook.rs`)**: Non-blocking HTTP/HTTPS JSON POST notifications for stream start/end events (`webhook_enabled`, `webhook_url`, `webhook_timeout_ms`).
+4. **ENet `ping_timeout` Control Timeout Parity**: Wires the existing `ping_timeout` setting onto the ENet control peer (`idle_timeout_ms`), matching Foundation Sunshine `#1837`.
+5. **Multi-Store Windows Game Scanner (`GET /api/apps/scan`)**: Auto-discovers Xbox/GamePass (`MicrosoftGame.config`), Epic Games (`.item`), and GOG Galaxy (registry) titles alongside Steam.
+6. **MultiSeat Dashboard v9 (Health Doctor + Away Mode + Game Scanner)**: Adds `GET /api/doctor` (7 host health checks covering dual-host listeners, clickable UAC policy, VHF gamepad, RDP hook/DWM Hz, audio isolation, NVML GPU, and DSU port), `POST /api/away-mode` (screen-off streaming via `SC_MONITORPOWER` without sleeping + instant wake), and `GET /api/scan-games`.
