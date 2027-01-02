@@ -423,3 +423,22 @@ The [driver attach request](https://github.com/vadimgrn/usbip-win2/blob/55e1fa7f
 Ambiguous identity, a conflicting session or lost ownership stops that attachment. Reconnect the controller to retry. The plugin never switches to VHF, changes the shared USB hub, detaches by a reusable port number or terminates the stream. The SDK worker closes its connection and cancels retries for its exact location. Keyboard and pointer paths continue normally.
 
 Windows can publish a device before assignment finishes. On Windows 11 Home build 26300 with usbip-win2 0.9.8.1, SDL 3.4.12 and the SDL2 compatibility library kept the active desktop's pad at player one during four synthetic joins and removals. The other pad used a service-session fixture. Two simultaneous interactive desktops and individual games still need qualification. See [transport and lifecycle tests](../../sdk/host-runtime/crates/multiuser/src/tests.rs) and [driver ABI notice](../../sdk/host-runtime/crates/multiuser/NOTICES.txt).
+## Feature Parity Additions (Vibepollo / Vibeshine / Sunshine)
+
+Alongside the bug fixes in `Nonary/Streaming-SDK#7`, the Windows host supervisor and dashboard (`v8`) add the following user-facing features shared between console and persistent RDP multi-seat sessions:
+
+1. **Native Windows Real-Time Hardware Metrics (`admin/telemetry_windows.rs` + Dashboard `GET /api/telemetry`)**
+   - Live CPU %, RAM used/total/%, active network adapter speed and RX/TX bps (`GetIfTable2`), DXGI GPU enumeration, and optional dynamic `nvml.dll` GPU temperature, utilization, encoder utilization, and VRAM usage.
+   - Powers both Amaterasu's built-in Stats page and the MultiSeat dashboard telemetry bar, plus a dual-host reachability strip (console host + seat host).
+2. **Automatic Virtual Audio Sink Switching & Host Speaker Auto-Mute (`wasapi/routing.rs`)**
+   - Uses COM `IPolicyConfig::SetDefaultEndpoint` (with `IPolicyConfigVista` fallback) to route console playback to a configured `virtual_sink` (by friendly name or WASAPI ID) when `localAudioPlayMode == 0`, restoring the previous speakers on disconnect via RAII. Safely skipped inside isolated RDP seats.
+3. **Keep-Awake Guard During Active Streams (`media/keep_awake.rs`)**
+   - Thread-scoped `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)` prevents Windows sleep, display-off, and screensaver activation while streaming, cleared to `ES_CONTINUOUS` on teardown.
+4. **Host End-Stream Hotkey (`windows_recovery.rs`)**
+   - Wires `end_stream_hotkey` and `end_stream_hotkey_modifiers` (e.g., `Ctrl+Alt+Shift+Q`) across both console and multi-seat RDP sessions via `END_STREAM_ID = 2` alongside display recovery (`ID = 1`).
+5. **Gamepad-to-Mouse Emulation & Keyboard Remapping (`input_features.rs`)**
+   - Wires `back_button_timeout` (hold Back/Select to toggle Mouse Mode: left stick cursor with deadzone + quadratic curve, right stick scroll, A/RB left click, B/LB right click, X middle click; releases held buttons on exit), `key_rightalt_to_key_win`, and custom VK `keybindings`.
+6. **Flexible RTSP `SETUP` & Clean `404 Not Found` (`negotiation.rs`, `rtsp.rs`, `rtsp_framing.rs`)**
+   - Accepts `audio`, `video`, and `control` `SETUP` requests in any order and responds `404 Not Found` to unknown optional targets (such as `streamid=mic/0/0` from mobile forks) without breaking negotiation.
+7. **MultiSeat Dashboard v8 Controls**
+   - One-click resolution/scaling presets (`2532x1170@200%`, `2560x1600@200%`, `1080p@100%`, `1440p@150%`, `4K@200%`), live console audio mute toggle (`POST /api/audio-mute`), on-demand Touch Keyboard launch in the seat session (`POST /api/launch-osk`), and one-click console display restore (`POST /api/restore-console-display`).
