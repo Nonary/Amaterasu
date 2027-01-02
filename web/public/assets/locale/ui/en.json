@@ -1318,7 +1318,7 @@
       "unmatched": "One custom source matches no usable module. Check the module IDs and publisher settings in STREAMING_MODULES. | {count} custom sources match no usable modules. Check the module IDs and publisher settings in STREAMING_MODULES.",
       "host": "Amaterasu host",
       "running": "Running release {version} · {count} signed modules",
-      "restart": "Restart Amaterasu when streams are idle to load release {version}.",
+      "restart": "Amaterasu will restart automatically to load release {version} once all active and paused sessions have ended.",
       "recovered": "Release {version} failed to start. Amaterasu restored the previous release.",
       "changes": "View one changed module | View {count} changed modules",
       "host_source": "Amaterasu checks its signed host feed automatically on new installations. Changing the module release channel does not switch that feed.",
@@ -1333,7 +1333,7 @@
       "automatic": "Automatic module updates",
       "schedule": {
         "check": "The host checks for new versions and shows updates here.",
-        "install": "The host checks for new versions and installs them without restarting."
+        "install": "Updates load automatically when safe. If a restart is needed, Amaterasu waits for all active and paused sessions to end."
       },
       "channel": "Module release channel",
       "windows_channel": "Installer and module release channel",
@@ -1411,10 +1411,10 @@
       "all_current": "All managed packages are up to date",
       "installed": "Installed",
       "ready": "Downloaded",
-      "restart": "Restart the host process when convenient to load the installed updates.",
-      "restart_streaming": "A session is active. Restart the host process after it ends to load the installed updates.",
-      "stream_active": "A session is active. Installing updates won’t restart the host.",
-      "restart_required": "Restart the host to finish updating",
+      "restart": "Signed installations restart automatically when idle to finish updating.",
+      "restart_streaming": "Waiting for all active and paused sessions to end before restarting.",
+      "stream_active": "Updates can install while you stream. Your active and paused sessions are preserved.",
+      "restart_required": "Waiting for an idle restart",
       "automatic": "Automatic updates",
       "saving": "Saving…",
       "saved": "Saved",
@@ -1423,7 +1423,7 @@
         "off": "Check and install updates manually.",
         "check": "The host checks every 6 hours and shows updates here.",
         "download": "The host downloads every 6 hours. You choose when to install.",
-        "install": "The host checks every 6 hours and installs without restarting."
+        "install": "The host checks every 6 hours and installs updates. Any automatic restart waits for all sessions to end."
       },
       "last": "Last checked {time}",
       "next": "Next check {time}",

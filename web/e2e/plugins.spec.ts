@@ -608,7 +608,7 @@ test('progress, mixed results and a targeted retry keep the installed and cached
   await expect(panel.getByLabel('Automatic updates')).toBeDisabled();
   await expect(panel.getByText('Downloading', { exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Install example.observer' })).toHaveCount(0);
-  await expect(panel.getByText(/Restart the host process/)).toHaveCount(0);
+  await expect(panel.getByText(/Signed installations restart automatically when idle/)).toHaveCount(0);
   await packageLayout(page, 'progress');
   phase = 'running';
   await expect(panel.getByText('Verifying example.observer…')).toBeVisible();
@@ -617,7 +617,7 @@ test('progress, mixed results and a targeted retry keep the installed and cached
   await expect(panel.getByText('1 package needs attention')).toBeVisible();
   await expect(panel.getByText('Downloaded', { exact: true })).toBeVisible();
   await expect(panel.getByText(/still install the verified download/)).toBeVisible();
-  await expect(panel.getByText(/session is active/)).toBeVisible();
+  await expect(panel.getByText(/Waiting for all active and paused sessions to end before restarting/)).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Install example.observer' })).toBeEnabled();
   await expect(panel.getByRole('listitem').first()).toContainText('example.observer');
   await packageLayout(page, 'mixed');
@@ -648,7 +648,7 @@ test('Update all starts one install for new and previously downloaded packages',
   await expect(panel.getByRole('button', { name: 'Download all' })).toBeEnabled();
   await panel.getByRole('button', { name: 'Update all (2)' }).click();
   await expect(panel.getByText('2 updates installed')).toBeVisible();
-  await expect(panel.getByText(/Restart the host process after it ends/)).toBeVisible();
+  await expect(panel.getByText(/Waiting for all active and paused sessions to end before restarting/)).toBeVisible();
   expect(requests).toEqual([{ action: 'install' }]);
 });
 
@@ -684,11 +684,11 @@ test('an unanswered install is reconciled once and never repeated during an acti
       : { ...bundle, available: '3.0.1', downloaded: true, checked: false, error: 'repository' };
     return route.fulfill({ json: { ...checked, packages: [pkg] } });
   }, true);
-  await expect(panel.getByText(/Installing updates won’t restart the host/)).toBeVisible();
+  await expect(panel.getByText(/Your active and paused sessions are preserved/)).toBeVisible();
   await panel.getByRole('button', { name: 'Install Built-in plugins' }).click();
   await expect(panel.getByText(/could not confirm/)).toBeVisible();
   await expect(panel.getByText('1 update installed')).toBeVisible();
-  await expect(panel.getByText(/Restart the host process after it ends/)).toBeVisible();
+  await expect(panel.getByText(/Waiting for all active and paused sessions to end before restarting/)).toBeVisible();
   await expect(panel.getByRole('button', { name: /Install/ })).toHaveCount(0);
   await page.reload();
   await expect(panel.getByText('3.0.1', { exact: true })).toBeVisible();
@@ -1354,7 +1354,7 @@ test('signed host updates show the affected modules and preserve running streams
   await panel.getByText('View 2 changed modules').click();
   await expect(panel.getByText('host.runtime, host.core')).toBeVisible();
   await panel.getByRole('button', { name: 'Update amaterasu.host' }).click();
-  await expect(panel.getByText(/when streams are idle to load release 23/)).toBeVisible();
+  await expect(panel.getByText(/restart automatically to load release 23 once all active and paused sessions have ended/)).toBeVisible();
   await expect(panel.getByText(/Running release 22/)).toBeVisible();
   await expect(panel.getByLabel('Automatic module updates')).toHaveValue('off');
   await page.setViewportSize({ width: 360, height: 780 });
@@ -1363,6 +1363,6 @@ test('signed host updates show the affected modules and preserve running streams
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText(/Affected modules include host.runtime, host.core/)).toBeVisible();
   await dialog.getByRole('button', { name: 'Roll back', exact: true }).click();
-  await expect(panel.getByText(/when streams are idle/)).toHaveCount(0);
+  await expect(panel.getByText(/restart automatically to load release/)).toHaveCount(0);
   expect(actions).toEqual([{ action: 'update', id: host.id }, { action: 'rollback', id: host.id }]);
 });
