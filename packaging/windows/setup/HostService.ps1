@@ -15,14 +15,16 @@ $ErrorActionPreference = 'Stop'
 $name = 'AmaterasuHost'
 $task = 'Amaterasu Desktop'
 $key = 'HKLM:\SOFTWARE\Amaterasu\Setup'
-$location = Get-ItemPropertyValue -LiteralPath $key -Name InstallFolder -ErrorAction SilentlyContinue
+# Get-ItemPropertyValue throws on missing values in Windows PowerShell 5.1
+# even with SilentlyContinue. GetValue returns null for an absent option.
+$location = (Get-Item -LiteralPath $key).GetValue('InstallFolder')
 $root = if ($location) { $location.TrimEnd('\') } else { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) Amaterasu }
 $exe = Join-Path $root 'AmaterasuHost.exe'
 $properties = 'SetupServiceOwner','BootListener','PreloginClient','PreloginOwnerSid','HostPeers','HostManagedXInput','HostConsoleGamepad'
 $preserved = @{}
 if ($FromSetup) {
     foreach ($property in $properties | Where-Object { $_ -notin @('SetupServiceOwner','BootListener') }) {
-        $value = Get-ItemPropertyValue -LiteralPath $key -Name $property -ErrorAction SilentlyContinue
+        $value = (Get-Item -LiteralPath $key).GetValue($property)
         if ($null -ne $value) { $preserved[$property] = $value }
     }
 }
@@ -41,25 +43,25 @@ if ($FromSetup) {
 # their saved values; any explicitly supplied pair replaces its saved pair.
 function Restore-SetupProperties {
     foreach ($property in $preserved.Keys | Where-Object { $_ -notin @('HostPeers','HostManagedXInput','HostConsoleGamepad','PreloginClient','PreloginOwnerSid') }) {
-        if ($null -eq (Get-ItemPropertyValue -LiteralPath $key -Name $property -ErrorAction SilentlyContinue)) {
+        if ($null -eq ((Get-Item -LiteralPath $key).GetValue($property))) {
             $value = $preserved[$property]
             New-ItemProperty -LiteralPath $key -Name $property -Value $value -PropertyType String -Force | Out-Null
         }
     }
     if ($preserved.ContainsKey('HostPeers') -and !$Peer -and
-        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name HostPeers -ErrorAction SilentlyContinue)) {
+        $null -eq ((Get-Item -LiteralPath $key).GetValue('HostPeers'))) {
         New-ItemProperty -LiteralPath $key -Name HostPeers -Value ([string[]]$preserved['HostPeers']) -PropertyType MultiString -Force | Out-Null
     }
     if ($preserved.ContainsKey('HostManagedXInput') -and !$ManagedXInput -and !$ConsoleGamepad -and
-        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name HostManagedXInput -ErrorAction SilentlyContinue)) {
+        $null -eq ((Get-Item -LiteralPath $key).GetValue('HostManagedXInput'))) {
         New-ItemProperty -LiteralPath $key -Name HostManagedXInput -Value $preserved['HostManagedXInput'] -PropertyType DWord -Force | Out-Null
         if ($preserved.ContainsKey('HostConsoleGamepad')) {
             New-ItemProperty -LiteralPath $key -Name HostConsoleGamepad -Value $preserved['HostConsoleGamepad'] -PropertyType String -Force | Out-Null
         }
     }
     if ($preserved.ContainsKey('PreloginClient') -and !$Prelogin -and !$PreloginClient -and
-        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name PreloginClient -ErrorAction SilentlyContinue) -and
-        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name PreloginOwnerSid -ErrorAction SilentlyContinue)) {
+        $null -eq ((Get-Item -LiteralPath $key).GetValue('PreloginClient')) -and
+        $null -eq ((Get-Item -LiteralPath $key).GetValue('PreloginOwnerSid'))) {
         New-ItemProperty -LiteralPath $key -Name PreloginClient -Value $preserved['PreloginClient'] -PropertyType String -Force | Out-Null
         New-ItemProperty -LiteralPath $key -Name PreloginOwnerSid -Value $preserved['PreloginOwnerSid'] -PropertyType String -Force | Out-Null
     }

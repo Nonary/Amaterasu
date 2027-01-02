@@ -544,9 +544,11 @@ namespace StreamSetup {
             ShowPart("Advanced",!host || expand.IsChecked == true);
             ShowPart("Automatic",host && !service);
             ShowPart("Discovery",host && service);
-            discovery.IsEnabled = network.IsChecked == true;
+            bool retained = network.IsChecked != true && Program.RetainsListener(plan?.Installed);
+            discovery.IsEnabled = network.IsChecked == true || retained;
             if (!discovery.IsEnabled) discovery.IsChecked = false;
-            Text("DiscoveryHint").Text = discovery.IsEnabled ? "Advertise this PC without allowing remote sign-in." : "Requires private network firewall rules.";
+            Text("DiscoveryHint").Text = retained ?
+                "Keep the existing pre-login listener without adding firewall rules." : discovery.IsEnabled ? "Advertise this PC without allowing remote sign-in." : "Requires private network firewall rules.";
             Text("Folder").Text = plan.Root;
             Text("Folder").ToolTip = plan.Root;
             ShowPart("Browse",plan.Installed == null);
@@ -599,7 +601,7 @@ namespace StreamSetup {
 
         void RememberOptions() {
             plan.AlwaysOn = host && alwaysOn.IsChecked == true;
-            plan.Discovery = plan.AlwaysOn && network.IsChecked == true && discovery.IsChecked == true;
+            plan.Discovery = plan.AlwaysOn && discovery.IsEnabled && discovery.IsChecked == true;
             if (!host || plan.AlwaysOn) plan.AutomaticUpdates = null;
             else if (automatic.IsChecked != initialAutomatic) plan.AutomaticUpdates = automatic.IsChecked;
             plan.Desktop = desktop.IsChecked == true;

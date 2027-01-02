@@ -30,6 +30,11 @@ namespace StreamSetup {
             return args[index];
         }
 
+        // A manually scoped service can already listen before sign-in without
+        // the MSI LocalNetwork feature. Preserve only that existing combination.
+        internal static bool RetainsListener(Installed prior) =>
+            prior != null && prior.AlwaysOn && prior.Discovery && !prior.Lan;
+
         internal static Plan Parse(string[] args, Func<Installed> detect, out string report) {
             report = null;
             bool quiet = false;
@@ -109,11 +114,12 @@ namespace StreamSetup {
             if (folder != null) plan.Root = folder;
             plan.AlwaysOn = alwaysOn ?? plan.AlwaysOn;
             if (plan.AlwaysOn && !desktop.HasValue && plan.Installed == null) plan.Desktop = false;
-            if (discovery == true && (!plan.AlwaysOn || !plan.Lan))
+            bool allowed = plan.Lan || RetainsListener(plan.Installed);
+            if (discovery == true && (!plan.AlwaysOn || !allowed))
                 throw new ArgumentException("Discovery before sign-in requires Always-on and private network access.");
             if (automaticUpdates == true && plan.AlwaysOn)
                 throw new ArgumentException("Installer updates after exit require Portable mode.");
-            plan.Discovery = plan.AlwaysOn && plan.Lan && (discovery ?? plan.Discovery);
+            plan.Discovery = plan.AlwaysOn && allowed && (discovery ?? (lan != false && plan.Discovery));
             plan.AutomaticUpdates = automaticUpdates;
             return plan;
         }

@@ -62,10 +62,28 @@ namespace StreamSetup {
                 Version=new Version(Product.PackageVersion), Root=service.Root, ServiceOwner="owner", Discovery=true, Lan=true};
             Expect(Plan.For(existing).Root == service.Root && Plan.For(existing).AlwaysOn &&
                 Plan.For(existing).Discovery && !existing.WithoutService().AlwaysOn,"service maintenance keeps the original folder and mode");
+            var upgrade = Plan.For(new Installed { Version=new Version(0,1,0), Root=existing.Root });
+            Expect(upgrade.Action == Operation.Upgrade && upgrade.Properties().Contains(" REINSTALLMODE=amus ") &&
+                !upgrade.Properties().Contains(" REINSTALL="),"replace versioned files with unversioned launchers on upgrade");
+            Expect(!Plan.For(null).Properties().Contains(" REINSTALLMODE=") &&
+                Plan.For(existing).Properties().Contains(" REINSTALLMODE=amusv"),"preserve fresh and repair file policies");
             Reject(() => Program.Parse(new[]{"/repair","/dir",@"D:\Elsewhere"},()=>existing,out report),"no implicit move on repair");
             Reject(() => Parse("/portable","/alwayson"),"conflicting startup modes");
             Reject(() => Parse("/alwayson","/autoupdates"),"no exit watcher for services");
             Reject(() => Parse("/alwayson","/local","/discovery"),"no discovery with LAN off");
+            var scoped = new Installed { Code=Product.ProductCode, Package=Product.PackageCode,
+                Version=new Version("1.0.6"), Root=service.Root, ServiceOwner="", Discovery=true, Lan=false };
+            var preserve = Program.Parse(new[]{"/install","/bundled","/alwayson"},()=>scoped,out report);
+            Expect(preserve.AlwaysOn && preserve.Discovery && !preserve.Lan, "retain prelogin without adding firewall rules");
+            var relayed = Program.Parse(Evergreen.WithOptions(new string[0],preserve),()=>scoped,out report);
+            Expect(relayed.Discovery && !relayed.Lan, "elevation retains existing listener and peer scope");
+            foreach (var option in new[]{"/local","/nodiscovery","/portable"})
+                Expect(!Program.Parse(new[]{option},()=>scoped,out report).Discovery,"disable retained listener with " + option);
+            scoped.ServiceOwner = "owner";
+            Expect(Program.RetainsListener(scoped), "scoped listener retained after adoption");
+            scoped.Discovery = false;
+            Reject(() => Program.Parse(new[]{"/alwayson","/local","/discovery"},()=>scoped,out report),
+                "cannot add a listener to a service without LAN");
             Reject(() => Parse("/uninstall","/dir",@"D:\Elsewhere"),"uninstall uses registered path");
             foreach (string bad in new[]{@"C:\",@"\\server\share",@"C:\..\Apps","relative",@"D:\host:bad",@"C:\NUL","C:\\a\" /lan"})
                 Reject(() => Parse("/dir",bad),"invalid install folder " + bad);
