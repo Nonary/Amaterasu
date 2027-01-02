@@ -1,21 +1,24 @@
-// console_exclusive_display.cs
+﻿// console_exclusive_display.cs (v7)
 // Standalone reference helper for Amaterasu v1.0.8 on Windows (which predates
 // Streaming-SDK commit 9c9dd251) to make the Sunshine Virtual Display the main
-// and only active display during a stream, and cleanly restore the previous
+// and only active display during a stream, apply Windows per-monitor CCD DPI
+// scaling (default 200%, working around dd_virtual_display_scale only applying
+// to RemoteLayout / SUNSHINE_REMOTE_IDDCX), and cleanly restore the previous
 // physical monitor layout when the stream ends, pauses, the virtual display
 // disappears, or Ctrl+Alt+Shift+R is pressed.
 //
 // Build (built-in .NET Framework 4.x compiler, zero external dependencies):
-//   csc.exe /nologo /optimize+ /target:winexe /r:System.Windows.Forms.dll ^
+//   csc.exe /nologo /warn:4 /optimize+ /target:winexe /r:System.Windows.Forms.dll ^
 //           /out:ConsoleExclusiveDisplay.exe console_exclusive_display.cs
 //
 // Usage:
-//   ConsoleExclusiveDisplay.exe --probe    Verify CCD struct sizes and print active paths
-//   ConsoleExclusiveDisplay.exe --apply    Launch detached --watch (use in global_prep_cmd "do")
-//   ConsoleExclusiveDisplay.exe --restore  Signal watcher & restore baseline ("undo")
-//   ConsoleExclusiveDisplay.exe --watch    Wait for virtual display, isolate, and watch
-
+//   ConsoleExclusiveDisplay.exe --probe               Verify 7 CCD struct sizes & print paths/DPI
+//   ConsoleExclusiveDisplay.exe --scale-now [percent] Apply per-monitor DPI to active virtual display
+//   ConsoleExclusiveDisplay.exe --apply               Launch detached --watch (global_prep_cmd "do")
+//   ConsoleExclusiveDisplay.exe --restore             Signal watcher & restore baseline ("undo")
+//   ConsoleExclusiveDisplay.exe --watch               Wait for virtual display, isolate, scale, watch
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -23,7 +26,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AmaterasuExamples {
+namespace AmaterasuMultiSeat {
     internal static class Ccd {
         public const uint QDC_ONLY_ACTIVE_PATHS   = 0x00000002;
         public const uint QDC_VIRTUAL_MODE_AWARE  = 0x00000010;
@@ -38,8 +41,17 @@ namespace AmaterasuExamples {
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME  = 1;
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME  = 2;
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME = 4;
+        public const uint DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE    = unchecked((uint)-3);
+        public const uint DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE    = unchecked((uint)-4);
         public const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED   = 16;
         public const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL = 17;
+
+        public const int PATH_SIZE = 72;
+        public const int MODE_SIZE = 64;
+        public const int DEFAULT_TARGET_DPI_PERCENT = 200;
+
+        // Standard Windows per-monitor DPI scale ladder (matches System Settings).
+        public static readonly int[] DpiScaleTable = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
 
         [StructLayout(LayoutKind.Sequential)]
         public struct LUID {
@@ -82,7 +94,7 @@ namespace AmaterasuExamples {
             public uint flags;
         }
 
-        // Lossless 64-byte raw mode entry (avoids union marshaling data loss).
+        // Lossless 64-byte raw mode entry (avoids any union marshaling loss).
         [StructLayout(LayoutKind.Explicit, Size = 64)]
         public struct DISPLAYCONFIG_MODE_INFO_RAW {
             [FieldOffset(0)]  public uint infoType;
@@ -131,6 +143,20 @@ namespace AmaterasuExamples {
             public string adapterDevicePath;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_GET {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public int minScaleRel;
+            public int curScaleRel;
+            public int maxScaleRel;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_SOURCE_DPI_SCALE_SET {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public int scaleRel;
+        }
+
         [DllImport("user32.dll")]
         public static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
 
@@ -152,6 +178,84 @@ namespace AmaterasuExamples {
 
         [DllImport("user32.dll")]
         public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_ADAPTER_NAME requestPacket);
+
+        [DllImport("user32.dll")]
+        public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_GET requestPacket);
+
+        [DllImport("user32.dll")]
+        public static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DPI_SCALE_SET setPacket);
+
+        static int Clamp(int value, int min, int max) {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        public static bool GetMonitorDpiPercent(DISPLAYCONFIG_PATH_INFO path, out int currentPercent, out int recommendedPercent, out int minRel, out int curRel, out int maxRel, out int err) {
+            currentPercent = 0;
+            recommendedPercent = 0;
+            minRel = 0;
+            curRel = 0;
+            maxRel = 0;
+
+            var get = new DISPLAYCONFIG_SOURCE_DPI_SCALE_GET();
+            get.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE;
+            get.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DPI_SCALE_GET));
+            get.header.adapterId = path.sourceInfo.adapterId;
+            get.header.id = path.sourceInfo.id;
+
+            err = DisplayConfigGetDeviceInfo(ref get);
+            if (err != 0) return false;
+
+            minRel = get.minScaleRel;
+            curRel = get.curScaleRel;
+            maxRel = get.maxScaleRel;
+
+            int recommendedIdx = -minRel;
+            int curIdx = recommendedIdx + curRel;
+            recommendedPercent = DpiScaleTable[Clamp(recommendedIdx, 0, DpiScaleTable.Length - 1)];
+            currentPercent = DpiScaleTable[Clamp(curIdx, 0, DpiScaleTable.Length - 1)];
+            return true;
+        }
+
+        public static int SetMonitorDpiPercent(DISPLAYCONFIG_PATH_INFO path, int targetPercent, out string detail) {
+            int curPct, recPct, minRel, curRel, maxRel, getErr;
+            if (!GetMonitorDpiPercent(path, out curPct, out recPct, out minRel, out curRel, out maxRel, out getErr)) {
+                detail = "GET_DPI_SCALE failed win32=" + getErr;
+                return getErr != 0 ? getErr : 1;
+            }
+
+            int recommendedIdx = -minRel;
+            int targetIdx = 0;
+            int bestDiff = int.MaxValue;
+            for (int i = 0; i < DpiScaleTable.Length; i++) {
+                int diff = Math.Abs(DpiScaleTable[i] - targetPercent);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    targetIdx = i;
+                }
+            }
+
+            int desiredRel = Clamp(targetIdx - recommendedIdx, minRel, maxRel);
+            int appliedPct = DpiScaleTable[Clamp(recommendedIdx + desiredRel, 0, DpiScaleTable.Length - 1)];
+
+            if (curRel == desiredRel) {
+                detail = string.Format("DPI already {0}% (rec={1}%, rel={2}, range=[{3}..{4}])", curPct, recPct, curRel, minRel, maxRel);
+                return 0;
+            }
+
+            var set = new DISPLAYCONFIG_SOURCE_DPI_SCALE_SET();
+            set.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE;
+            set.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_SOURCE_DPI_SCALE_SET));
+            set.header.adapterId = path.sourceInfo.adapterId;
+            set.header.id = path.sourceInfo.id;
+            set.scaleRel = desiredRel;
+
+            int setRc = DisplayConfigSetDeviceInfo(ref set);
+            detail = string.Format("SET_DPI_SCALE rc={0} ({1}% -> {2}%, rec={3}%, rel {4}->{5}, range=[{6}..{7}])",
+                setRc, curPct, appliedPct, recPct, curRel, desiredRel, minRel, maxRel);
+            return setRc;
+        }
 
         public static int GetSourceModeIndex(DISPLAYCONFIG_PATH_INFO path) {
             uint raw = path.sourceInfo.modeInfoIdx;
@@ -222,7 +326,7 @@ namespace AmaterasuExamples {
         }
 
         public static bool IsSunshineVirtual(string friendly, string devicePath, string adapterPath, uint tech) {
-            // Exclude RDP / Remote displays first.
+            // Exclude RDP / Remote displays first
             if (!string.IsNullOrEmpty(adapterPath) && adapterPath.IndexOf("RDP", StringComparison.OrdinalIgnoreCase) >= 0)
                 return false;
             if (!string.IsNullOrEmpty(devicePath) && devicePath.IndexOf("RDP", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -230,24 +334,24 @@ namespace AmaterasuExamples {
             if (!string.IsNullOrEmpty(friendly) && friendly.IndexOf("Remote", StringComparison.OrdinalIgnoreCase) >= 0)
                 return false;
 
-            // Exact adapter PnP path for Sunshine Virtual Display Driver (matches tech 16, 17, or 10/DP HDR sink).
+            // Exact adapter PnP path for Sunshine Virtual Display Driver (matches tech 16, 17, or 10/DP HDR sink)
             if (!string.IsNullOrEmpty(adapterPath) &&
                 (adapterPath.IndexOf("ROOT#DISPLAY#0000", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  adapterPath.IndexOf("SUNSHINE", StringComparison.OrdinalIgnoreCase) >= 0))
                 return true;
 
-            // Exact EDID/monitor path prefixes used by Sunshine Virtual Display Driver.
+            // Exact EDID/monitor path prefixes used by Sunshine Virtual Display Driver
             if (!string.IsNullOrEmpty(devicePath) &&
                 (devicePath.IndexOf("DISPLAY#SDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  devicePath.IndexOf("DISPLAY#SUN", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  devicePath.IndexOf("SUNSHINE", StringComparison.OrdinalIgnoreCase) >= 0))
                 return true;
 
-            // Friendly name fallback.
+            // Friendly name fallback
             if (!string.IsNullOrEmpty(friendly) && friendly.IndexOf("Sunshine", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
 
-            // Indirect display output fallback (after RDP/Remote exclusion above).
+            // Indirect display output fallback (after RDP/Remote exclusion above)
             if (tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED ||
                 tech == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL)
                 return true;
@@ -268,9 +372,13 @@ namespace AmaterasuExamples {
                 if (smi >= 0 && smi < modes.Length) {
                     res = string.Format("{0}x{1}@({2},{3})", modes[smi].srcWidth, modes[smi].srcHeight, modes[smi].srcPosX, modes[smi].srcPosY);
                 }
+                int curPct, recPct, minRel, curRel, maxRel, dpiErr;
+                string dpiText = GetMonitorDpiPercent(p, out curPct, out recPct, out minRel, out curRel, out maxRel, out dpiErr)
+                    ? string.Format("{0}%(rec={1}%)", curPct, recPct)
+                    : ("err=" + dpiErr);
                 bool isSun = IsSunshineVirtual(friendly, dp, ap, tech);
-                sb.AppendFormat("{0}  [{1}] GDI={2} FRIENDLY=\"{3}\" TECH={4} SUNSHINE={5} MODE={6} ADAPTER={7} PATH={8}",
-                    Environment.NewLine, i, gdi, friendly, tech, isSun, res, ap, dp);
+                sb.AppendFormat("{0}  [{1}] GDI={2} FRIENDLY=\"{3}\" TECH={4} SUNSHINE={5} MODE={6} DPI={7} ADAPTER={8} PATH={9}",
+                    Environment.NewLine, i, gdi, friendly, tech, isSun, res, dpiText, ap, dp);
             }
             return sb.ToString();
         }
@@ -280,7 +388,7 @@ namespace AmaterasuExamples {
         public static string BaseDir {
             get {
                 string lad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(lad)) return Path.Combine(Path.GetTempPath(), "Amaterasu");
+                if (string.IsNullOrEmpty(lad)) return @"C:\ProgramData\AmaterasuMultiSeat\logs";
                 return Path.Combine(lad, "Amaterasu");
             }
         }
@@ -470,6 +578,37 @@ namespace AmaterasuExamples {
             return false;
         }
 
+        static void ApplyVirtualDpi(Ccd.DISPLAYCONFIG_PATH_INFO path, int targetPercent, string context) {
+            string detail;
+            int rc = Ccd.SetMonitorDpiPercent(path, targetPercent, out detail);
+            BackupStore.Log(string.Format("DPI ({0}, target={1}%): {2} (rc={3})", context, targetPercent, detail, rc));
+        }
+
+        static int RunScaleNow(int targetPercent) {
+            Ccd.DISPLAYCONFIG_PATH_INFO[] paths;
+            Ccd.DISPLAYCONFIG_MODE_INFO_RAW[] modes;
+            int err;
+            if (!Ccd.QueryActive(out paths, out modes, out err)) {
+                string msg = "ERROR: QueryActive failed win32=" + err;
+                BackupStore.Log("scale-now: " + msg);
+                WriteProbeOutput(msg);
+                return 3;
+            }
+            int idx = FindSunshinePathIndex(paths);
+            if (idx < 0) {
+                string msg = "ERROR: No active Sunshine Virtual Display found." + Environment.NewLine + Ccd.DescribePaths(paths, modes);
+                BackupStore.Log("scale-now: " + msg);
+                WriteProbeOutput(msg);
+                return 4;
+            }
+            string detail;
+            int rc = Ccd.SetMonitorDpiPercent(paths[idx], targetPercent, out detail);
+            string outMsg = string.Format("SCALE_NOW target={0}% idx={1} rc={2} {3}", targetPercent, idx, rc, detail);
+            BackupStore.Log(outMsg);
+            WriteProbeOutput(outMsg + Environment.NewLine + Ccd.DescribePaths(paths, modes));
+            return rc == 0 ? 0 : 5;
+        }
+
         static int RunProbe() {
             var sb = new StringBuilder();
             int pathSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_PATH_INFO));
@@ -477,10 +616,12 @@ namespace AmaterasuExamples {
             int targetSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_TARGET_DEVICE_NAME));
             int srcSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_SOURCE_DEVICE_NAME));
             int adpSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_ADAPTER_NAME));
-            sb.AppendFormat("STRUCT_SIZES: PATH={0} (expect 72) MODE={1} (expect 64) TARGET_NAME={2} (expect 420) SOURCE_NAME={3} (expect 84) ADAPTER_NAME={4} (expect 276){5}",
-                pathSz, modeSz, targetSz, srcSz, adpSz, Environment.NewLine);
+            int dpiGetSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_SOURCE_DPI_SCALE_GET));
+            int dpiSetSz = Marshal.SizeOf(typeof(Ccd.DISPLAYCONFIG_SOURCE_DPI_SCALE_SET));
+            sb.AppendFormat("STRUCT_SIZES: PATH={0} (expect 72) MODE={1} (expect 64) TARGET_NAME={2} (expect 420) SOURCE_NAME={3} (expect 84) ADAPTER_NAME={4} (expect 276) DPI_GET={5} (expect 32) DPI_SET={6} (expect 24){7}",
+                pathSz, modeSz, targetSz, srcSz, adpSz, dpiGetSz, dpiSetSz, Environment.NewLine);
 
-            if (pathSz != 72 || modeSz != 64 || targetSz != 420 || srcSz != 84 || adpSz != 276) {
+            if (pathSz != 72 || modeSz != 64 || targetSz != 420 || srcSz != 84 || adpSz != 276 || dpiGetSz != 32 || dpiSetSz != 24) {
                 WriteProbeOutput(sb.ToString() + "ERROR: Struct size mismatch!");
                 return 2;
             }
@@ -516,7 +657,7 @@ namespace AmaterasuExamples {
                 bool evCreated;
                 using (var restoreEv = new EventWaitHandle(false, EventResetMode.ManualReset, RestoreEventName, out evCreated)) {
                     restoreEv.Reset();
-                    BackupStore.Log("Watcher started; waiting up to 12s for Sunshine Virtual Display...");
+                    BackupStore.Log("Watcher v7 started; waiting up to 12s for Sunshine Virtual Display...");
 
                     Ccd.DISPLAYCONFIG_PATH_INFO[] paths = null;
                     Ccd.DISPLAYCONFIG_MODE_INFO_RAW[] modes = null;
@@ -556,16 +697,18 @@ namespace AmaterasuExamples {
                         return 0;
                     }
 
-                    // If already the sole active display at (0,0), Amaterasu handled it natively.
+                    // If already the sole active display at (0,0), Amaterasu handled topology natively;
+                    // still enforce the requested per-monitor DPI scale.
                     if (paths.Length == 1) {
                         int smiOnly = Ccd.GetSourceModeIndex(paths[0]);
                         if (smiOnly >= 0 && smiOnly < modes.Length && modes[smiOnly].srcPosX == 0 && modes[smiOnly].srcPosY == 0) {
+                            ApplyVirtualDpi(paths[0], Ccd.DEFAULT_TARGET_DPI_PERCENT, "already-exclusive");
                             BackupStore.Log("Sunshine Virtual Display is already exclusive at (0,0); exiting cleanly");
                             return 0;
                         }
                     }
 
-                    // Wait 500ms so Amaterasu finishes pinning capture on the newly created output.
+                    // Wait 500ms so Amaterasu finishes pinning capture on the newly created output
                     Thread.Sleep(500);
                     if (restoreEv.WaitOne(0)) {
                         BackupStore.Log("Restore event signaled during settle wait; exiting");
@@ -590,8 +733,8 @@ namespace AmaterasuExamples {
                         BackupStore.Log("Keeping existing pre-exclusive backup baseline");
                     }
 
-                    // Keep original source/target/desktopImage mode indices intact (CCD ignores unreferenced modes)
-                    // and move the selected virtual display source to (0,0).
+                    // Match topology.rs::exclusive: keep original source/target/desktopImage mode indices
+                    // intact (CCD ignores unreferenced modes) and move the selected source to (0,0).
                     var exPath = paths[sunshineIdx];
                     var exModes = (Ccd.DISPLAYCONFIG_MODE_INFO_RAW[])modes.Clone();
                     int smi = Ccd.GetSourceModeIndex(exPath);
@@ -613,7 +756,21 @@ namespace AmaterasuExamples {
                         return 1;
                     }
 
-                    // Enter low-CPU watchdog with Ctrl+Alt+Shift+R emergency restore hotkey.
+                    // Re-query active path after SetDisplayConfig and apply per-monitor DPI scaling.
+                    Thread.Sleep(250);
+                    Ccd.DISPLAYCONFIG_PATH_INFO[] postPaths;
+                    Ccd.DISPLAYCONFIG_MODE_INFO_RAW[] postModes;
+                    int postErr;
+                    if (Ccd.QueryActive(out postPaths, out postModes, out postErr)) {
+                        int postIdx = FindSunshinePathIndex(postPaths);
+                        if (postIdx >= 0) {
+                            ApplyVirtualDpi(postPaths[postIdx], Ccd.DEFAULT_TARGET_DPI_PERCENT, "post-exclusive");
+                        }
+                    } else {
+                        ApplyVirtualDpi(exPath, Ccd.DEFAULT_TARGET_DPI_PERCENT, "post-exclusive-fallback");
+                    }
+
+                    // Enter low-CPU watchdog with Ctrl+Alt+Shift+R hotkey
                     int restoreDone = 0;
                     HotkeyWindow win = null;
                     Action doExit = () => {
@@ -670,6 +827,14 @@ namespace AmaterasuExamples {
             string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "--probe";
             try {
                 if (mode == "--probe") return RunProbe();
+                if (mode == "--scale-now") {
+                    int pct = Ccd.DEFAULT_TARGET_DPI_PERCENT;
+                    if (args.Length > 1) {
+                        int parsed;
+                        if (int.TryParse(args[1], out parsed) && parsed >= 100 && parsed <= 500) pct = parsed;
+                    }
+                    return RunScaleNow(pct);
+                }
                 if (mode == "--apply") {
                     string exe = Process.GetCurrentProcess().MainModule.FileName;
                     Process.Start(new ProcessStartInfo {
