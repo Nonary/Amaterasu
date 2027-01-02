@@ -52,6 +52,7 @@ jobs:
           cargo install --locked --version 6.4.0 cargo-dylint dylint-link
       - name: Verify lifecycle lints and their regression fixtures
         run: python3 scripts/check_lints.py --dylint-only --self-test
+      - run: sh sdk/scripts/ci-desktop.sh
       - run: cargo test --workspace --offline --locked
       - run: cargo test --manifest-path sdk/host-runtime/Cargo.toml --workspace --offline --locked
       - name: Exercise the pinned SDK manager and isolated worker
@@ -398,7 +399,9 @@ jobs:
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
-          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib
+          # Keep other fixtures from opening a new listener on a released
+          # ephemeral port during the lifecycle checks. Preserve all deadlines.
+          cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib -- --test-threads=1
 
   freebsd-encoder:
     runs-on: ubuntu-latest
