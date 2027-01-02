@@ -54,7 +54,7 @@ jobs:
         run: python3 scripts/check_lints.py --dylint-only --self-test
       - run: sh sdk/scripts/ci-desktop.sh
       - run: cargo test --workspace --offline --locked
-      - run: cargo test --manifest-path sdk/host-runtime/Cargo.toml --workspace --offline --locked
+      - run: cargo test --manifest-path sdk/host-runtime/Cargo.toml --workspace --offline --locked -- --test-threads=1
       - name: Exercise the pinned SDK manager and isolated worker
         env:
           STREAMING_SDK_REQUIRE_BWRAP: "1"
@@ -91,7 +91,7 @@ jobs:
           fi
           python3 scripts/check_client_sdk.py
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins --examples
-      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu --broker target/debug/vibeshine-module-state
+      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu --broker target/debug/vibeshine-module-state --hosted-runner
       # Interface tests look for worker examples beside the application broker.
       - run: cargo build --manifest-path sdk/host-runtime/Cargo.toml --locked --offline -p streaming-host-module-state --examples --target-dir target
       - name: Decode the built-in encoder check output
