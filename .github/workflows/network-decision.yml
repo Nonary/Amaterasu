@@ -91,7 +91,7 @@ jobs:
           fi
           python3 scripts/check_client_sdk.py
       - run: cargo build --locked -p vibeshine-host -p vibeshine-module-state --bins --examples
-      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu --broker target/debug/vibeshine-module-state --hosted-runner
+      - run: python3 -B sdk/host-runtime/tests/loopback.py target/debug/vibeshine-core Amaterasu --broker target/debug/vibeshine-module-state
       # Interface tests look for worker examples beside the application broker.
       - run: cargo build --manifest-path sdk/host-runtime/Cargo.toml --locked --offline -p streaming-host-module-state --examples --target-dir target
       - name: Decode the built-in encoder check output
