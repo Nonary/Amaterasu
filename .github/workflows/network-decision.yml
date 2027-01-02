@@ -380,6 +380,21 @@ jobs:
         run: |
           cargo test --manifest-path sdk/modules/Cargo.toml --locked -p streaming-host-display-engine --features capture --lib
           cargo test --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib macos_capture_plugins_encode_independent_replacement -- --ignored
+      - name: Pair the test executable with its exact signed owner transport
+        run: |
+          cargo test --no-run --locked --manifest-path sdk/host-runtime/Cargo.toml -p streaming-host-core --lib --message-format=json > "$RUNNER_TEMP/core-build.json"
+          python3 - "$RUNNER_TEMP/core-build.json" <<'PYTHON'
+          import json, shutil, sys
+          from pathlib import Path
+          records = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+          binary, = [r for r in records if r["reason"] == "compiler-artifact" and
+                     r.get("executable") and r["target"]["name"] == "streaming_host_core"]
+          out, = [Path(r["out_dir"]) for r in records if r["reason"] == "build-script-executed"
+                  and r["package_id"] == binary["package_id"]]
+          dest = Path(binary["executable"]).with_name("console-transport")
+          shutil.copyfile(out / "console-transport", dest)
+          dest.chmod(0o755)
+          PYTHON
       - name: Verify macOS provider and wrapper lifecycle contracts
         run: |
           cargo test --locked -p vibeshine --test lifecycle_contract --test provider_cleanup --test encoder
