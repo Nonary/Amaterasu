@@ -194,9 +194,15 @@ When supervising a persistent loopback RDP seat on Windows 11 (verified on build
 Running a persistent loopback RDP seat (`127.0.0.2:3389`, NLA enabled, zero external TCP `3389` firewall rules) from a lightweight console-session WinForms supervisor host provides low-latency reconnect, live resizing, DPI control, and audio isolation without popping windows or stealing focus on the console desktop:
 
 - **Hidden non-activating ActiveX container:** Host `MsRdpClient10` inside a `WS_EX_NOACTIVATE` offscreen window positioned off-screen so it never steals keyboard focus or taskbar space from the physical console user.
-- **Required ActiveX properties:** Keep `ColorDepth = 32` (DXGI Desktop Duplication requires 32-bit color and DWM enabled). Set `SmartSizing = false`, `DynamicResolution = false`, `Compress = 0`, and `BitmapPeristence = 0` on `AdvancedSettings7` to lower TermService CPU overhead and prevent hidden offscreen windows from overriding the seat's desktop geometry.
-- **Process-local audio isolation (`ConsoleAudioMuter`):** Embed a WASAPI `ISimpleAudioVolume` muter that locates and mutes the supervisor process's own audio session on the default console render endpoint before connecting, registers an `IMMNotificationClient` callback to re-apply the mute if the console default playback device changes, and restores the original mute state on clean exit.
-- **Sleep/wake and session-switch recovery:** Subscribe to `SystemEvents.PowerModeChanged` and `SystemEvents.SessionSwitch` to cleanly detect sleep/resume, lock/unlock, or fast-user-switching events and re-establish the hidden RDP session and audio mute automatically.
+- **Required ActiveX properties (`AdvancedSettings8` / `NonScriptable5`):**
+  - Keep `ColorDepth = 32` (DXGI Desktop Duplication requires 32-bit color and DWM enabled).
+  - Set `SmartSizing = false`, `DynamicResolution = false`, `DisplayConnectionBar = false`, `Compress = 0`, `BitmapPeristence = 0`, `BitmapPersistence = 0`, and `ShadowBitmap = 0` to lower TermService CPU overhead and prevent hidden offscreen windows from overriding the seat's desktop geometry.
+  - Set `AudioQualityMode = 2` (high-quality / uncompressed loopback PCM) when using redirected session audio.
+  - Disable unused redirections to prevent Print Spooler and Windows Defender CPU spikes (observed in multi-seat deployments): `RedirectDrives = false`, `RedirectPrinters = false`, `RedirectPorts = false`, `RedirectSmartCards = false`, `RedirectClipboard = false`, `RedirectDevices = false`, `RedirectPOSDevices = false`, `RedirectDirectX = false`, plus `RedirectDynamicDrives = false` and `RedirectDynamicDevices = false` via `IMsRdpClientNonScriptable5`.
+- **Process-local audio isolation (`ConsoleAudioMuter`):** Embed a WASAPI `ISimpleAudioVolume` muter that locates and mutes the supervisor process's own audio session on the default console render endpoint before connecting, registers an `IMMNotificationClient` callback (or re-checks the default endpoint on each tick) to re-apply the mute if the console default playback device changes, and restores the original mute state on clean exit.
+- **Per-session audio endpoint rules:** Leave both `audio_sink` and `virtual_sink` **unset** in the seat's database so Amaterasu captures the session's default `Remote Audio` device directly. Explicitly naming `Remote Audio` can re-role the endpoint (`audio_sink`) or rewrite its wave format (`virtual_sink`), breaking loopback capture. Note that Microsoft Remote Audio is stereo (2.0); surround game audio downmixes cleanly.
+- **Sleep/wake, session-switch, and console-takeover recovery:** Subscribe to `SystemEvents.PowerModeChanged` and `SystemEvents.SessionSwitch` to re-establish the hidden RDP session and audio mute after sleep/unlock. Guard against Fast User Switching / console takeover by checking whether the seat account currently owns `WTSGetActiveConsoleSessionId()` before launching or supervising a seat core (never start a seat core on the physical console desktop).
+- **First-logon and secure-desktop readiness:** For newly created seat accounts, suppress the first-logon privacy experience (`DisablePrivacyExperience = 1`) and wait for `OpenInputDesktop` / `explorer.exe` before starting the streaming host. Note that UAC prompts (`PromptOnSecureDesktop = 1`) switch away from the user desktop and interrupt capture until dismissed.
 
 #### Live client-resolution matching across Launch and Resume
 
@@ -206,8 +212,25 @@ Running a persistent loopback RDP seat (`127.0.0.2:3389`, NLA enabled, zero exte
 - Forwarding the requested size over a local named pipe (`\\.\pipe\AmaterasuSeatResize_<seat>`) using a simple single-line request (`RESIZE <width> <height> <fps>\n` or `STATUS\n` returning JSON/OK) to the console-side RDP ActiveX supervisor that invokes `IMsRdpClient10::UpdateSessionDisplaySettings` resizes the seat desktop live in ~0–16 ms with zero disconnect.
 - Offload config persistence off the pipe reply path so `prepare` returns well inside the 100 ms budget, and cap any `WaitNamedPipeW` retry (e.g., 40 ms).
 - Always set `outcome->action = VS_FULFILLED` and return `VS_OK` from plugin callbacks so a resize helper issue never blocks streaming.
+- Once `--trusted-session-library` is active, **remove any legacy `global_prep_cmd` PowerShell resize script** from the seat's `core.sqlite` so streams do not spawn unnecessary PowerShell processes on launch.
 
 See [`examples/rdp_seat_resize_plugin.c`](../../examples/rdp_seat_resize_plugin.c) for a standalone zero-dependency (`kernel32.lib`) reference implementation.
+
+#### Native touch cursor visibility in RDP (`POINTER_FEEDBACK_NONE` vs `POINTER_FEEDBACK_DEFAULT`)
+
+In `host-runtime/crates/core/src/moonlight/input/direct/windows.rs`, Amaterasu creates its synthetic touch device with `CreateSyntheticPointerDevice(PT_TOUCH, CONTACTS, POINTER_FEEDBACK_NONE)`. Live `GetCursorInfo()` measurements on Windows 11 build 26300 show opposite behavior between the physical console session and a standard Microsoft RDP (`RdpIdd`) session:
+
+| Session | Feedback mode | Before `DOWN` | During `DOWN` | After `UP` |
+| --- | --- | --- | --- | --- |
+| Console (Session 1) | `POINTER_FEEDBACK_NONE` (`3`) | `0x1` (`SHOWING`) | `0x2` (`SUPPRESSED`) | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_NONE` (`3`) | `0x2` (`SUPPRESSED`) | **`0x1` (`SHOWING`)** | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_DEFAULT` (`1`) | `0x2` (`SUPPRESSED`) | **`0x0` (`HIDDEN`)** | `0x2` (`SUPPRESSED`) |
+
+On standard RDP sessions, `POINTER_FEEDBACK_NONE` un-suppresses the mouse cursor during touch contact, causing the mouse pointer to pop visible on top of native touch input. Using `POINTER_FEEDBACK_DEFAULT` (or checking whether the host is running in a remote session) hides the cursor properly during touch contact. Note that `EnableCursorSuppression` (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`) is `1` on both sessions, and `RAW_INPUT_DEVICES` inside RDP reports `hid=0` (`SM_DIGITIZER=0x0`).
+
+#### RDP capture backend (`"capture": "ddx"` vs WGC)
+
+On standard Microsoft RDP (`RdpIdd`) sessions, Windows Graphics Capture (WGC) emits repeated `Windows Graphics Capture supplied no valid compositor QPC timestamp` warnings (observed 61× in a single session) and can temporarily stall before failing over to DXGI Desktop Duplication (`Only the alternate provider confirmed advancing desktop frames`). Setting `"capture": "ddx"` in the RDP seat's `core.sqlite` prefers DXGI Desktop Duplication directly while preserving WGC as an automatic fallback.
 
 #### RDP DPI scaling (`MS-RDPBCGR`)
 
@@ -238,6 +261,9 @@ An RDP seat streams its session surface, so DWM's composition interval caps the 
 - **Set `virtual_display_mode` to `"disabled"` in RDP seat databases:** Standard Microsoft RDP seats cannot host Sunshine Virtual Display outputs; leaving `virtual_display_mode` unset (defaulting to `"per_client"`) triggers two avoidable virtual-display preparation warnings on every stream launch.
 - **Redirect stdout/stderr to real OS files** when launching `vibeshine-core.exe` from a background PowerShell supervisor (`Start-Process -RedirectStandardOutput / -RedirectStandardError`). Closing anonymous pipes can cause a Rust runtime abort (`0xc0000409`).
 - **Disable per-seat background capture and inherited startup noise** strictly under the seat user's hive (`GameDVR\AppCaptureEnabled = 0`, `GameConfigStore\GameDVR_Enabled = 0`, and per-user `StartupApproved` overrides for unnecessary `HKLM\Run` / common startup entries) without altering the console user's profile.
+- **Per-seat gaming and desktop UX registry defaults:** Fresh Windows accounts inherit desktop defaults that differ from a tuned console profile. Under the seat user's hive only, disable Enhance Pointer Precision (`Control Panel\Mouse`: `MouseSpeed = "0"`, `MouseThreshold1 = "0"`, `MouseThreshold2 = "0"`), enable live window dragging (`Control Panel\Desktop`: `DragFullWindows = "1"`) and ClearType (`FontSmoothing = "2"`, `FontSmoothingType = 2`, `FontSmoothingOrientation = 1`), and match `Control Panel\Cursors\CursorBaseSize` (e.g., `48` at 200% DPI) to avoid tiny cursors.
+- **Steam single-instance IPC note:** A plain `steam.exe` without `-master_ipc_name_override` reads machine-wide `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\SteamPID` and hands launches to whichever Steam instance is already running. Amaterasu handles concurrent Steam profiles via `-offlinemode` and profile login checks; avoid manually running plain `steam.exe` across competing seats with the same remembered login.
+- **Concurrent NVENC capacity monitoring:** Check live encoder session count with `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv` rather than assuming static consumer session limits.
 - **VHF gamepad device node ID:** For `VIBESHINE_MULTIUSER=vhf`, confirm the virtual gamepad device node uses `ROOT\VIBESHINEVIRTUALGAMEPAD\0000` (not legacy `ROOT\VIBESHINEVHFGAMEPAD\0000`) when verifying with `vibeshine-core.exe multiuser-check vhf`.
 - **Network hardening:** Bind the persistent RDP seat exclusively to loopback (`127.0.0.2:3389`), keep Network Level Authentication (NLA) enabled, and keep zero inbound external TCP `3389` firewall Allow rules.
 
