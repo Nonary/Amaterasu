@@ -36,13 +36,21 @@ namespace StreamSetup {
         static T Body<T>(Envelope envelope) => Decode<T>(Encoding.UTF8.GetBytes(envelope.signed));
         static Release Read(string path) => Body<Release>(Decode<Envelope>(File.ReadAllBytes(path)));
 
+        [DataContract] sealed class Selection {
+            [DataMember(IsRequired=true)] public ulong sequence_floor { get; set; }
+            [DataMember(IsRequired=true)] public object pending { get; set; }
+        }
+
         internal static void Run(string root, string args) {
+            Execute(root, args, Stream.Null);
+        }
+        static void Execute(string root, string args, Stream output) {
             var start = new ProcessStartInfo(Path.Combine(root, Core + ".exe"), args) {
                 UseShellExecute = false, WorkingDirectory = root, CreateNoWindow = true,
                 RedirectStandardOutput = true
             };
             using (var process = Process.Start(start)) {
-                process.StandardOutput.BaseStream.CopyTo(Stream.Null);
+                process.StandardOutput.BaseStream.CopyTo(output);
                 process.WaitForExit();
                 if (process.ExitCode != 0) throw new IOException("The installed host rejected " + args + ".");
             }
@@ -111,6 +119,19 @@ namespace StreamSetup {
                 Directory.Delete(temp, true);
             }
         }
+        // The machine journal survives MSI upgrades. Offer only the bundled
+        // selection and let the installed verifier enforce trust and rollback.
+        internal static bool StageBundle(string root) {
+            string seed = Path.Combine(root, "signed", Core);
+            using (var output = new MemoryStream()) {
+                Execute(root, "generation status", output);
+                var state = Decode<Selection>(output.ToArray());
+                if (state.pending != null || Read(Path.Combine(seed, "release.json")).sequence <= state.sequence_floor)
+                    return false;
+            }
+            Run(root, "generation stage \"" + seed + "\"");
+            return true;
+        }
         internal static void Prepare(string root) {
             string store = Path.Combine(root, "generations", Pin, Core);
             bool existing = File.Exists(Path.Combine(store, "selection.json"));
@@ -133,12 +154,18 @@ namespace StreamSetup {
                     }
                 }
             }
+            if (existing) {
+                try { StageBundle(root); }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                    error is SerializationException || error is System.ComponentModel.Win32Exception) {
+                    // A reader cannot change the machine store. Expired media must
+                    // also leave the last verified selection available offline.
+                    Console.Error.WriteLine("Bundled host update unavailable. " + error.Message);
+                }
+            }
             if (Environment.GetEnvironmentVariable("STREAMING_MODULES") != null) return;
             try {
-                bool installed = ReleaseChannel.Apply(channel => Run(root, "modules updater channel " + channel));
-                // A machine with an accepted generation ignores the MSI seed.
-                // Let the running distribution stage its own authenticated update.
-                if (installed && existing) Run(root, "modules update");
+                ReleaseChannel.Apply(channel => Run(root, "modules updater channel " + channel));
             } catch (Exception error) {
                 Console.Error.WriteLine("Check Core module updates in the web console. " + error.Message);
             }

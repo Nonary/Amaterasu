@@ -38,6 +38,22 @@ else:
     os.environ.pop("STREAMING_WEB_DIR", None)
 
 
+def stage_bundle():
+    # An existing account journal takes precedence over the install seed.
+    # Offer the installer payload once, without disturbing a pending trial
+    # or retrying an image rejected by the supervisor or rolled back by hand.
+    seed = HOST.parent / "signed" / HOST.name
+    if not seed.is_dir():
+        return
+    status = json.loads(subprocess.check_output([HOST, "generation", "status"]))
+    if status["pending"] is not None:
+        return
+    metadata = json.loads((seed / "release.json").read_bytes())
+    if json.loads(metadata["signed"])["sequence"] > status["sequence_floor"]:
+        # Only the pinned launcher can authenticate and stage this selection.
+        subprocess.run([HOST, "generation", "stage", seed], stdout=subprocess.DEVNULL, check=True)
+
+
 def command(source, lan):
     return [HOST, "serve", "--portable", profile, "--desktop-source", source,
             "--init-port", "48989", *(["--lan"] if lan else [])]
@@ -203,6 +219,11 @@ class Desktop:
             if source != "x11" and not self.session:
                 raise RuntimeError("The desktop ended sharing.")
             state.mkdir(parents=True, exist_ok=True)
+            try:
+                stage_bundle()
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                # Expired offline media must not disable a working installation.
+                print(f"Bundled host update unavailable: {error}", file=sys.stderr)
             self.process = subprocess.Popen(command(source, self.lan.get_active()), cwd=HERE,
                                             stderr=subprocess.PIPE, text=True, errors="replace")
         except Exception as exc:

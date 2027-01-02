@@ -332,6 +332,22 @@ namespace StreamSetup {
                     File.Copy(file, Path.Combine(seed, Path.GetFileName(file)));
                 foreach (string file in Directory.GetFiles(Path.Combine(source, "objects")))
                     File.Copy(file, Path.Combine(seed, "objects", Path.GetFileName(file)));
+                // Initialize the older machine store, replace only the installer
+                // seed and exercise the actual verifier without starting a host.
+                string upgrade = Path.Combine(root, "upgrade");
+                string bundle = Path.Combine(upgrade, "signed", "vibeshine-core");
+                Directory.CreateDirectory(Path.Combine(bundle, "objects"));
+                File.Copy(Path.Combine(input, "vibeshine-core.exe"), Path.Combine(upgrade, "vibeshine-core.exe"));
+                foreach (string directory in new[]{source,feed}) {
+                    foreach (string file in Directory.GetFiles(directory))
+                        File.Copy(file, Path.Combine(bundle, Path.GetFileName(file)), true);
+                    foreach (string file in Directory.GetFiles(Path.Combine(directory,"objects")))
+                        File.Copy(file, Path.Combine(bundle, "objects", Path.GetFileName(file)), true);
+                    Expect(FirstStart.StageBundle(upgrade) == (directory == feed), "only a newer bundle is staged");
+                }
+                Expect(!FirstStart.StageBundle(upgrade), "pending bundle is not replaced");
+                FirstStart.Run(upgrade, "generation rollback");
+                Expect(!FirstStart.StageBundle(upgrade), "cancelled bundle respects the sequence floor");
                 int downloads = 0;
                 Action<string,string,long> fetch = (name, path, max) => {
                     if (name != "release.json") downloads++;

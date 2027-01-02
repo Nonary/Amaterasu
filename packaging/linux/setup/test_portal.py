@@ -14,6 +14,26 @@ with patch.dict(os.environ, XDG_STATE_HOME=temp.name):
 temp.cleanup()
 
 
+class BundleTest(unittest.TestCase):
+    def test_stage_after_installer_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp) / "vibeshine-core"
+            seed = host.parent / "signed" / host.name
+            seed.mkdir(parents=True)
+            (seed / "release.json").write_text(json.dumps({"signed": json.dumps({"sequence": 28})}))
+            stage = app["stage_bundle"]
+            with patch.dict(stage.__globals__, HOST=host), \
+                 patch("subprocess.check_output") as status, patch("subprocess.run") as run:
+                for floor, pending in [(29, None), (28, None), (27, {"sequence": 27})]:
+                    status.return_value = json.dumps({"sequence_floor": floor, "pending": pending})
+                    stage()
+                    run.assert_not_called()
+                status.return_value = json.dumps({"sequence_floor": 26, "pending": None})
+                stage()
+                run.assert_called_once_with([host, "generation", "stage", seed],
+                                            stdout=app["subprocess"].DEVNULL, check=True)
+
+
 class Portal:
     """Mimic the request path and the asynchronous portal response."""
     def __init__(self, cancel=False):

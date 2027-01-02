@@ -4,6 +4,12 @@ The Windows and Linux x64 packages use one pinned v1 executable per platform. It
 
 The frozen contract covers the host process. A change to the bootstrap protocol or loader itself still requires a launcher migration. Drivers, privileged services, desktop launchers and optional external codec dependencies are packaged separately. Ordinary Cargo builds of `vibeshine-host` are linked development and compatibility tools.
 
+## Upgrade a previously used desktop
+
+Setup replaces the bundled files. An existing generation journal still controls what runs. On the next desktop start, the Linux launcher and the Windows host launcher offer the installed bundle to the pinned verifier when its sequence is above the journal floor and there is no pending trial. Windows Always-on provisioning also uses this check. A read-only desktop cannot change machine state. Setup checks and version queries alone do not activate a trial.
+
+Start the host and confirm the running sequence under **Core module updates** after readiness. A rejected trial keeps the last working generation. A rollback or cancelled trial keeps the sequence floor, so relaunching cannot silently select the same bundle again. Publish a higher signed sequence for the next correction.
+
 ## Prepare a release
 
 Start with the previous authenticated package for the same architecture and authority. It contains the retained executable and `signed/vibeshine-core/{root.json,release.json,objects/}`, plus `roots.json` after rotation. The production [pin inventory](../qualification/production-v1/pins.json) is checked before assembly. Git contains public pins and the [reference source](../qualification/frozen-v1), without the executables or private keys. Preserve the previous package and keep keys outside both input and output directories.
