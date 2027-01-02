@@ -185,6 +185,94 @@ The third path needs Windows build 26100 or later, the [remote driver](https://g
 4. Request HDR and a compatible 10-bit codec in Moonlight. Keep automatic HDR enabled. Set **Remote display rotation** and virtual scale in the Windows web console. For 90° or 270° rotation request the final portrait dimensions. A positive scale sets a percentage. Preserve and automatic scale keep the existing remote driver value. Viewers share an existing screen. Additional private Remote Monitor sessions require their own displays.
 5. Exercise SDR, HDR, a changed refresh, portrait/landscape, pause, resume and quit. Verify that the other desktop's mode, color and audio stay unchanged. Quit releases the settings reservation. A paused game can retain it. A lost pipe triggers service rollback only when the device and last settings still match. A conflicting change can leave that device reserved until service restart.
 
+### Persistent RDP seat tuning (architecture, live resize, DPI scaling, and refresh rate)
+
+When supervising a persistent loopback RDP seat on Windows 11 (verified on build 26100/26300 with `termsrv.dll` `10.0.26100.10248`), the following architecture and empirical behaviors were verified:
+
+#### Console-side RDP ActiveX supervisor architecture
+
+Running a persistent loopback RDP seat (`127.0.0.2:3389`, NLA enabled, zero external TCP `3389` firewall rules) from a lightweight console-session WinForms supervisor host provides low-latency reconnect, live resizing, DPI control, and audio isolation without popping windows or stealing focus on the console desktop:
+
+- **Hidden non-activating ActiveX container:** Host `MsRdpClient10` inside a `WS_EX_NOACTIVATE` offscreen window positioned off-screen so it never steals keyboard focus or taskbar space from the physical console user.
+- **Required ActiveX properties (`AdvancedSettings8` / `NonScriptable5`):**
+  - Keep `ColorDepth = 32` (DXGI Desktop Duplication requires 32-bit color and DWM enabled).
+  - **Enable full LAN visual/animation flags (order matters):** Set `NetworkConnectionType = 6` (`LAN`) **first** and `BandwidthDetection = false`, then set `PerformanceFlags = 0x00000180` (`TS_PERF_ENABLE_FONT_SMOOTHING | TS_PERF_ENABLE_DESKTOP_COMPOSITION` with all `TS_PERF_DISABLE_*` bits cleared) and `SmoothScroll = 1`. Setting `PerformanceFlags` before `NetworkConnectionType` lets the RDP client overwrite it with a low-bandwidth profile that strips Windows UI click/menu/window animations.
+  - Set `SmartSizing = false`, `DynamicResolution = false`, `DisplayConnectionBar = false`, `Compress = 0`, `BitmapPeristence = 0`, `BitmapPersistence = 0`, and `ShadowBitmap = 0` to lower TermService CPU overhead and prevent hidden offscreen windows from overriding the seat's desktop geometry.
+  - Set `AudioQualityMode = 2` (high-quality / uncompressed loopback PCM) when using redirected session audio.
+  - Disable unused redirections to prevent Print Spooler and Windows Defender CPU spikes (observed in multi-seat deployments): `RedirectDrives = false`, `RedirectPrinters = false`, `RedirectPorts = false`, `RedirectSmartCards = false`, `RedirectClipboard = false`, `RedirectDevices = false`, `RedirectPOSDevices = false`, `RedirectDirectX = false`, plus `RedirectDynamicDrives = false` and `RedirectDynamicDevices = false` via `IMsRdpClientNonScriptable5`.
+- **Process-local audio isolation (`ConsoleAudioMuter`):** Embed a WASAPI `ISimpleAudioVolume` muter that locates and mutes the supervisor process's own audio session on the default console render endpoint before connecting, registers an `IMMNotificationClient` callback (or re-checks the default endpoint on each tick) to re-apply the mute if the console default playback device changes, and restores the original mute state on clean exit.
+- **Per-session audio endpoint rules:** Leave both `audio_sink` and `virtual_sink` **unset** in the seat's database so Amaterasu captures the session's default `Remote Audio` device directly. Explicitly naming `Remote Audio` can re-role the endpoint (`audio_sink`) or rewrite its wave format (`virtual_sink`), breaking loopback capture. Note that Microsoft Remote Audio is stereo (2.0); surround game audio downmixes cleanly.
+- **Sleep/wake, session-switch, and console-takeover recovery:** Subscribe to `SystemEvents.PowerModeChanged` and `SystemEvents.SessionSwitch` to re-establish the hidden RDP session and audio mute after sleep/unlock. Guard against Fast User Switching / console takeover by checking whether the seat account currently owns `WTSGetActiveConsoleSessionId()` before launching or supervising a seat core (never start a seat core on the physical console desktop).
+- **First-logon and secure-desktop readiness:** For newly created seat accounts, suppress the first-logon privacy experience (`DisablePrivacyExperience = 1`) and wait for `OpenInputDesktop` / `explorer.exe` before starting the streaming host. Note that UAC prompts (`PromptOnSecureDesktop = 1`) switch away from the user desktop and interrupt capture until dismissed.
+
+#### Live client-resolution matching across Launch and Resume
+
+`global_prep_cmd` only receives `SUNSHINE_CLIENT_WIDTH`/`APOLLO_CLIENT_WIDTH` when an Apollo-dialect extension session plan is active, and is skipped on resume. For universal client-resolution matching across standard Moonlight, Artemis, Tsuki, and VoidLink clients (both Launch and Resume), load a trusted portable session library via `--trusted-session-library ABSOLUTE_PATH`:
+
+- The `streaming_plugin_v1` `prepare` callback receives exact `stream->width`, `stream->height`, `stream->fps`, and `VS_RESUMING` synchronously before DXGI capture starts (within the 100 ms PLAY preparation budget).
+- Forwarding the requested size over a local named pipe (`\\.\pipe\AmaterasuSeatResize_<seat>`) using a simple single-line request (`RESIZE <width> <height> <fps>\n` or `STATUS\n` returning JSON/OK) to the console-side RDP ActiveX supervisor that invokes `IMsRdpClient10::UpdateSessionDisplaySettings` resizes the seat desktop live in ~0–16 ms with zero disconnect.
+- Offload config persistence off the pipe reply path so `prepare` returns well inside the 100 ms budget, and cap any `WaitNamedPipeW` retry (e.g., 40 ms).
+- Always set `outcome->action = VS_FULFILLED` and return `VS_OK` from plugin callbacks so a resize helper issue never blocks streaming.
+- Once `--trusted-session-library` is active, **remove any legacy `global_prep_cmd` PowerShell resize script** from the seat's `core.sqlite` so streams do not spawn unnecessary PowerShell processes on launch.
+
+See [`examples/rdp_seat_resize_plugin.c`](../../examples/rdp_seat_resize_plugin.c) for a standalone zero-dependency (`kernel32.lib`) reference implementation.
+
+#### Native touch cursor visibility in RDP (`POINTER_FEEDBACK_NONE` vs `POINTER_FEEDBACK_DEFAULT`)
+
+In `host-runtime/crates/core/src/moonlight/input/direct/windows.rs`, Amaterasu creates its synthetic touch device with `CreateSyntheticPointerDevice(PT_TOUCH, CONTACTS, POINTER_FEEDBACK_NONE)`. Live `GetCursorInfo()` measurements on Windows 11 build 26300 show opposite behavior between the physical console session and a standard Microsoft RDP (`RdpIdd`) session:
+
+| Session | Feedback mode | Before `DOWN` | During `DOWN` | After `UP` |
+| --- | --- | --- | --- | --- |
+| Console (Session 1) | `POINTER_FEEDBACK_NONE` (`3`) | `0x1` (`SHOWING`) | `0x2` (`SUPPRESSED`) | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_NONE` (`3`) | `0x2` (`SUPPRESSED`) | **`0x1` (`SHOWING`)** | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_DEFAULT` (`1`) | `0x2` (`SUPPRESSED`) | **`0x0` (`HIDDEN`)** | `0x2` (`SUPPRESSED`) |
+
+On standard RDP sessions, `POINTER_FEEDBACK_NONE` un-suppresses the mouse cursor during touch contact, causing the mouse pointer to pop visible on top of native touch input. Using `POINTER_FEEDBACK_DEFAULT` (or checking whether the host is running in a remote session) hides the cursor properly during touch contact. Note that `EnableCursorSuppression` (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`) is `1` on both sessions, and `RAW_INPUT_DEVICES` inside RDP reports `hid=0` (`SM_DIGITIZER=0x0`).
+
+#### RDP capture backend (do not force `"capture": "ddx"`)
+
+On standard Microsoft RDP (`RdpIdd`) sessions, forcing `"capture": "ddx"` can cause Amaterasu to repeatedly open temporary Windows Graphics Capture (WGC) sessions every 2–12 seconds (logged alongside `Windows Graphics Capture supplied no valid compositor QPC timestamp`), which flashes the Windows 11 capture border around the display because `graphics_capture.rs` does not call `SetIsBorderRequired(false)`. Leave `"capture"` **unset** (default) on RDP seats unless explicitly testing a build that suppresses the WGC border.
+
+#### RDP DPI scaling (`MS-RDPBCGR`)
+
+- **Always send both scale properties together:** Set both `DesktopScaleFactor` (one of `100, 125, 150, 175, 200, 250, 300, 400, 500`) and a valid companion `DeviceScaleFactor` (`100` neutral, `140`, or `180`) unconditionally on connect via `IMsRdpExtendedSettings::Put`. Omitting `DeviceScaleFactor` (or skipping both when scale is `100`) causes Windows RDP to inherit the console monitor's DPI.
+- **Pass millimeter physical dimensions on live resize:** When calling `UpdateSessionDisplaySettings`, compute `physicalWidth` and `physicalHeight` in millimeters consistent with the target DPI (`round(pixels * 25.4 / (96.0 * desktopScale / 100.0))`). On Windows 11 build 26100/26300 this updates both physical `DEVMODE` resolution and effective monitor DPI (`GetDpiForMonitor`) live with zero disconnect (verified toggling `1920x1080` at 96 DPI / 100% ↔ `2560x1440` at 120 DPI / 125% and holding `192x192` DPI / 200% across `2532x1170` ↔ `2560x1440`).
+- **Check `IgnoreClientDesktopScaleFactor`:** Ensure `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\IgnoreClientDesktopScaleFactor` is `0` (or unset). When set to `1`, Windows RDP ignores client-requested `DesktopScaleFactor` values.
+
+#### RDP compositor refresh rate (`DWMFRAMEINTERVAL`)
+
+An RDP seat streams its session surface, so DWM's composition interval caps the seat's effective frame rate regardless of what the streaming host advertises:
+
+| `DWMFRAMEINTERVAL` (ms) | Effective DWM rate |
+| --- | --- |
+| `33` | ~30 Hz |
+| `16` | ~62 Hz |
+| `8` | ~125 Hz |
+| `6` | ~166 Hz |
+| `4` | ~250 Hz |
+
+- Set `DWMFRAMEINTERVAL` (`REG_DWORD`) under both `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations` and `...\WinStations\RDP-Tcp`. Values below `2` are ignored by Windows and fall back to ~32 Hz. Changes take effect only on newly created RDP sessions (logoff/re-login required).
+- Verify the actual rate empirically **inside** the RDP session by timing `DwmFlush()` calls (for example, 240 calls at `DWMFRAMEINTERVAL = 8` measured `125.1 fps` / `7.995 ms` per frame on Windows 11 build 26300) rather than relying on the registry value alone. Note that `DwmGetCompositionTimingInfo` may return `0x88980090` in standard RDP sessions while `DwmFlush()` remains accurate.
+- Track the last requested client FPS in the supervisor/dashboard and warn when `clientFps > effectiveHz` so operators know when to lower `DWMFRAMEINTERVAL` (e.g., `8 ms` for 120 fps clients or `6 ms` / `4 ms` for higher refresh targets).
+
+#### Loopback RDP, encoder probing, and supervision notes
+
+- **Keep 32-bit color and DWM enabled** (`ColorDepth = 32`) because DXGI Desktop Duplication requires them.
+- **Leave `adapter_name` unset in RDP seat databases:** Explicitly setting a physical GPU `adapter_name` inside an RDP session's `core.sqlite` can drop `ServerCodecModeSupport` to `1` (`MaxLumaPixelsHEVC=0`). Leaving it unset lets auto-selection preserve full NVENC H.264/HEVC/AV1 support (`ServerCodecModeSupport=1770241`).
+- **Set `virtual_display_mode` to `"disabled"` in RDP seat databases:** Standard Microsoft RDP seats cannot host Sunshine Virtual Display outputs; leaving `virtual_display_mode` unset (defaulting to `"per_client"`) triggers two avoidable virtual-display preparation warnings on every stream launch.
+- **Redirect stdout/stderr to real OS files** when launching `vibeshine-core.exe` from a background PowerShell supervisor (`Start-Process -RedirectStandardOutput / -RedirectStandardError`). Closing anonymous pipes can cause a Rust runtime abort (`0xc0000409`).
+- **Disable per-seat background capture and inherited startup noise** strictly under the seat user's hive (`GameDVR\AppCaptureEnabled = 0`, `GameConfigStore\GameDVR_Enabled = 0`, and per-user `StartupApproved` overrides for unnecessary `HKLM\Run` / common startup entries) without altering the console user's profile.
+- **Per-seat gaming and desktop UX registry defaults:** Fresh Windows accounts inherit desktop defaults that differ from a tuned console profile. Under the seat user's hive only, disable Enhance Pointer Precision (`Control Panel\Mouse`: `MouseSpeed = "0"`, `MouseThreshold1 = "0"`, `MouseThreshold2 = "0"`), enable live window dragging (`Control Panel\Desktop`: `DragFullWindows = "1"`), ClearType (`FontSmoothing = "2"`, `FontSmoothingType = 2`, `FontSmoothingOrientation = 1`), and full UI animations (`Control Panel\Desktop\UserPreferencesMask = 9E 1E 07 80 12 00 00 00`, `WindowMetrics\MinAnimate = "1"`, `Explorer\VisualEffects\VisualFXSetting = 1`, `Explorer\Advanced\TaskbarAnimations = 1`, `ListviewAlphaSelect = 1`, `ListviewShadow = 1`, `DWM\EnableAeroPeek = 1`, `AlwaysHibernateThumbnails = 1`), and match `Control Panel\Cursors\CursorBaseSize` (e.g., `48` at 200% DPI) to avoid tiny cursors. Log off and reconnect the RDP seat so Explorer picks up all animation settings.
+- **Steam single-instance IPC note:** A plain `steam.exe` without `-master_ipc_name_override` reads machine-wide `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\SteamPID` and hands launches to whichever Steam instance is already running. Amaterasu handles concurrent Steam profiles via `-offlinemode` and profile login checks; avoid manually running plain `steam.exe` across competing seats with the same remembered login.
+- **Concurrent NVENC capacity monitoring:** Check live encoder session count with `nvidia-smi --query-gpu=encoder.stats.sessionCount --format=csv` rather than assuming static consumer session limits.
+- **VHF gamepad device node ID:** For `VIBESHINE_MULTIUSER=vhf`, confirm the virtual gamepad device node uses `ROOT\VIBESHINEVIRTUALGAMEPAD\0000` (not legacy `ROOT\VIBESHINEVHFGAMEPAD\0000`) when verifying with `vibeshine-core.exe multiuser-check vhf`.
+- **On-device soft keyboard input (`InputEvent::Text`) on Windows:** On Amaterasu v1.0.8, `Streaming-SDK` `modules/host/input-devices/src/windows.rs:153` drops `InputEvent::Text` (`_ => Ok(Some("The input event has no Windows desktop mapping"))`), so typing from a client's on-screen keyboard produces no characters on either console or RDP seats until upstream adds `KEYEVENTF_UNICODE` injection. As a local workaround, enable Windows' built-in Touch Keyboard auto-invoke per seat user (`HKCU\Software\Microsoft\TabletTip\1.7`: `EnableDesktopModeAutoInvoke = 1` and `TouchKeyboardTapInvoke = 2`, both `REG_DWORD`).
+- **Observed RDP capture, audio, and autosync warnings:**
+  - `Could not open Windows desktop capture: The DXGI and GDI monitor coordinates disagree before Windows Graphics Capture` (falls back to DXGI Desktop Duplication), and `DXGI supplied the hardware pointer separately from the desktop image` during RDP capture.
+  - `Local audio routing unavailable: The desktop audio provider captures an output but does not change playback routing` (route audio to a non-playing sink if local host sound must be muted).
+  - `Could not sync the lutris game library: The local game library was not found` repeats on Windows every ~60 s as harmless WARN noise.
+- **Network hardening:** Bind the persistent RDP seat exclusively to loopback (`127.0.0.2:3389`), keep Network Level Authentication (NLA) enabled, and keep zero inbound external TCP `3389` firewall Allow rules.
+
 ### Sound and sharing
 
 On remote desktops, all multiuser modes require a WASAPI render device with a Windows session assignment. The host prefers its assigned default, then a unique active assigned device. An explicit sink must belong to that desktop. Lost ownership stops that audio route. Video and controls can continue without sound. Supply a session-specific endpoint through the Windows audio provider when the desktop has none. The launcher does not install a virtual audio driver, forward a Moonlight microphone or isolate the Windows mixer. Windows Remote Audio can omit its device instance property. Amaterasu resolves the full MMDevice ID to a software device in that case and still requires the same Windows session assignment.
@@ -335,3 +423,32 @@ The [driver attach request](https://github.com/vadimgrn/usbip-win2/blob/55e1fa7f
 Ambiguous identity, a conflicting session or lost ownership stops that attachment. Reconnect the controller to retry. The plugin never switches to VHF, changes the shared USB hub, detaches by a reusable port number or terminates the stream. The SDK worker closes its connection and cancels retries for its exact location. Keyboard and pointer paths continue normally.
 
 Windows can publish a device before assignment finishes. On Windows 11 Home build 26300 with usbip-win2 0.9.8.1, SDL 3.4.12 and the SDL2 compatibility library kept the active desktop's pad at player one during four synthetic joins and removals. The other pad used a service-session fixture. Two simultaneous interactive desktops and individual games still need qualification. See [transport and lifecycle tests](../../sdk/host-runtime/crates/multiuser/src/tests.rs) and [driver ABI notice](../../sdk/host-runtime/crates/multiuser/NOTICES.txt).
+## Feature Parity Additions (Vibepollo / Vibeshine / Sunshine)
+
+Alongside the bug fixes in `Nonary/Streaming-SDK#7`, the Windows host supervisor and dashboard (`v8`) add the following user-facing features shared between console and persistent RDP multi-seat sessions:
+
+1. **Native Windows Real-Time Hardware Metrics (`admin/telemetry_windows.rs` + Dashboard `GET /api/telemetry`)**
+   - Live CPU %, RAM used/total/%, active network adapter speed and RX/TX bps (`GetIfTable2`), DXGI GPU enumeration, and optional dynamic `nvml.dll` GPU temperature, utilization, encoder utilization, and VRAM usage.
+   - Powers both Amaterasu's built-in Stats page and the MultiSeat dashboard telemetry bar, plus a dual-host reachability strip (console host + seat host).
+2. **Automatic Virtual Audio Sink Switching & Host Speaker Auto-Mute (`wasapi/routing.rs`)**
+   - Uses COM `IPolicyConfig::SetDefaultEndpoint` (with `IPolicyConfigVista` fallback) to route console playback to a configured `virtual_sink` (by friendly name or WASAPI ID) when `localAudioPlayMode == 0`, restoring the previous speakers on disconnect via RAII. Safely skipped inside isolated RDP seats.
+3. **Keep-Awake Guard During Active Streams (`media/keep_awake.rs`)**
+   - Thread-scoped `SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)` prevents Windows sleep, display-off, and screensaver activation while streaming, cleared to `ES_CONTINUOUS` on teardown.
+4. **Host End-Stream Hotkey (`windows_recovery.rs`)**
+   - Wires `end_stream_hotkey` and `end_stream_hotkey_modifiers` (e.g., `Ctrl+Alt+Shift+Q`) across both console and multi-seat RDP sessions via `END_STREAM_ID = 2` alongside display recovery (`ID = 1`).
+5. **Gamepad-to-Mouse Emulation & Keyboard Remapping (`input_features.rs`)**
+   - Wires `back_button_timeout` (hold Back/Select to toggle Mouse Mode: left stick cursor with deadzone + quadratic curve, right stick scroll, A/RB left click, B/LB right click, X middle click; releases held buttons on exit), `key_rightalt_to_key_win`, and custom VK `keybindings`.
+6. **Flexible RTSP `SETUP` & Clean `404 Not Found` (`negotiation.rs`, `rtsp.rs`, `rtsp_framing.rs`)**
+   - Accepts `audio`, `video`, and `control` `SETUP` requests in any order and responds `404 Not Found` to unknown optional targets (such as `streamid=mic/0/0` from mobile forks) without breaking negotiation.
+7. **MultiSeat Dashboard v8 Controls**
+   - One-click resolution/scaling presets (`2532x1170@200%`, `2560x1600@200%`, `1080p@100%`, `1440p@150%`, `4K@200%`), live console audio mute toggle (`POST /api/audio-mute`), on-demand Touch Keyboard launch in the seat session (`POST /api/launch-osk`), and one-click console display restore (`POST /api/restore-console-display`).
+## AlkaidLab/foundation-sunshine Feature Parity (v15 / Dashboard v9)
+
+In addition to the Vibepollo/Vibeshine features above, the following features ported from [`AlkaidLab/foundation-sunshine`](https://github.com/AlkaidLab/foundation-sunshine) are implemented in `Nonary/Streaming-SDK#7` and the Windows MultiSeat host dashboard (`v9`):
+
+1. **Dynamic Live Bitrate Control (`0x5506`)**: Adjusts encoder bitrate mid-stream without disconnecting (`moonlight/dynamic_params.rs`), obeying `max_bitrate` and echoing a reliable `0x5506` acknowledgement.
+2. **Cemuhook DSU Motion Server (`UDP :26760`)**: Pure-Rust Cemuhook v1001 server (`moonlight/dsu_server.rs`) forwarding live controller gyro and accelerometer data to emulators (configurable via `dsu_server_enable` and `dsu_server_port`).
+3. **Stream Event Webhooks (`webhook.rs`)**: Non-blocking HTTP/HTTPS JSON POST notifications for stream start/end events (`webhook_enabled`, `webhook_url`, `webhook_timeout_ms`).
+4. **ENet `ping_timeout` Control Timeout Parity**: Wires the existing `ping_timeout` setting onto the ENet control peer (`idle_timeout_ms`), matching Foundation Sunshine `#1837`.
+5. **Multi-Store Windows Game Scanner (`GET /api/apps/scan`)**: Auto-discovers Xbox/GamePass (`MicrosoftGame.config`), Epic Games (`.item`), and GOG Galaxy (registry) titles alongside Steam.
+6. **MultiSeat Dashboard v9 (Health Doctor + Away Mode + Game Scanner)**: Adds `GET /api/doctor` (7 host health checks covering dual-host listeners, clickable UAC policy, VHF gamepad, RDP hook/DWM Hz, audio isolation, NVML GPU, and DSU port), `POST /api/away-mode` (screen-off streaming via `SC_MONITORPOWER` without sleeping + instant wake), and `GET /api/scan-games`.
