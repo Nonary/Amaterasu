@@ -1,3 +1,4 @@
+import { saveFixtureCodes } from './owner';
 import { expect, test } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 
@@ -15,6 +16,7 @@ test('manage Apollo on a live host and edit a paired device on mobile', async ({
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByLabel('Confirm password').fill(password);
   await page.getByRole('button', { name: 'Create User' }).click();
+  await saveFixtureCodes(page);
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 
   await page.goto(origin + '/plugins');

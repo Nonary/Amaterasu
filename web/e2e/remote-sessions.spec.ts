@@ -1,3 +1,4 @@
+import { saveFixtureCodes } from './owner';
 import { expect, test } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ test('create a monitor profile and change its disconnect policy on mobile', asyn
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByLabel('Confirm password').fill(password);
   await page.getByRole('button', { name: 'Create User' }).click();
+  await saveFixtureCodes(page);
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
   await page.goto(origin + '/devices');
   const layout = page.locator('.devices-layout');

@@ -1,3 +1,4 @@
+import { saveFixtureCodes } from './owner';
 import { expect, test } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -49,11 +50,12 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByLabel('Confirm password').fill(password);
     await page.getByRole('button', { name: 'Create User' }).click();
+    const owner = await saveFixtureCodes(page);
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
 
     const csrf = (await (await page.request.get(url + '/api/csrf-token')).json()).csrf_token;
     async function token(path: string) {
-      const reply = await page.request.post(url + '/api/token', {
+      const reply = await owner.request('POST', url + '/api/token', {
         headers: { 'X-CSRF-Token': csrf },
         data: { scopes: [{ path, methods: ['GET'] }] },
       });
@@ -89,7 +91,8 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
     await logs.click();
     await expect(page.locator('#log-plugin')).toHaveValue('amaterasu-core');
     const record = page.locator('.log-record').filter({ hasText: 'Invalid CSRF token' }).first();
-    await expect(record.locator('.log-plugin')).toHaveText('amaterasu-core');
+    // The persistent log writer can flush after the first five-second poll.
+    await expect(record.locator('.log-plugin')).toHaveText('amaterasu-core', { timeout: 16000 });
 
     const dataPath = join(directory, 'state.sqlite.logs', 'diagnostics');
     await expect.poll(async () => {
@@ -115,6 +118,8 @@ test('reads, exports and reopens host diagnostics on desktop and mobile', async 
       await page.getByLabel('Username').fill('diagnostic-operator');
       await page.getByLabel('Password', { exact: true }).fill(password);
       await signIn.click();
+      await expect(signIn).toBeHidden();
+      await expect(page.getByRole('heading', { name: 'Overview' }).or(page.getByRole('heading', { name: 'Warnings and failures' }))).toBeVisible();
       await page.goto(url + '/diagnostics');
     }
     await expect(page.getByRole('heading', { name: 'Warnings and failures' })).toBeVisible();

@@ -1,3 +1,4 @@
+import { saveFixtureCodes } from './owner';
 import { test, expect } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -73,6 +74,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByLabel('Confirm password').fill(password);
     await page.getByRole('button', { name: 'Create User' }).click();
+    const owner = await saveFixtureCodes(page);
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
     await expect(page.locator('.console-masthead .brand')).toContainText('Amaterasu');
     await expect(page.locator('.overview-summary')).toBeVisible();
@@ -99,7 +101,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     ).toBe(403);
     expect(
       (
-        await page.request.patch(config, {
+        await owner.request('PATCH', config, {
           headers: { 'X-CSRF-Token': csrf },
           data: { pairing_timeout_seconds: 0, sunshine_name: 'Invalid edit' },
         })
@@ -107,7 +109,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     ).toBe(400);
     expect(
       (
-        await page.request.patch(config, {
+        await owner.request('PATCH', config, {
           headers: { 'X-CSRF-Token': csrf, 'If-Match': '"999"' },
           data: { sunshine_name: 'Stale edit' },
         })
@@ -116,9 +118,9 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     const { revision, restartRequired, ...allSettings } = await (await page.request.get(config)).json();
     expect(Object.keys(allSettings).length).toBeGreaterThan(200);
     expect(restartRequired).toBe(false);
-    expect((await page.request.post(config, {headers:{'X-CSRF-Token':csrf,'If-Match':'"' + revision + '"'},data:allSettings})).status()).toBe(200);
+    expect((await owner.request('POST', config, {headers:{'X-CSRF-Token':csrf,'If-Match':'"' + revision + '"'},data:allSettings})).status()).toBe(200);
     const layout = await (await page.request.get(url + '/api/clients/display-layout')).json();
-    expect((await page.request.put(url + '/api/clients/display-layout', {headers:{'X-CSRF-Token':csrf},data:layout.layout})).status()).toBe(200);
+    expect((await owner.request('PUT', url + '/api/clients/display-layout', {headers:{'X-CSRF-Token':csrf},data:layout.layout})).status()).toBe(200);
     for (const path of ['/stream', '/library', '/devices', '/pair', '/stats', '/integrations', '/api-tokens', '/logs', '/settings', '/plugins', '/maintenance']) {
       await test.step('Open ' + path, async () => {
         await page.goto(url + path);
@@ -163,11 +165,11 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
       } finally {
         await other.close();
       }
-      expect((await page.request.put(`${url}${pluginPath}/${virtualScreenId}`, {
+      expect((await owner.request('PUT', `${url}${pluginPath}/${virtualScreenId}`, {
         headers: { 'X-CSRF-Token': csrf },
         data: { revision: definition.revision, values: { connector: 3 } },
       })).status()).toBe(409);
-      const staleCheck = await page.request.post(url + '/api/capture/check', {
+      const staleCheck = await owner.request('POST', url + '/api/capture/check', {
         headers: { 'X-CSRF-Token': csrf },
         data: { revision: definition.revision },
       });
@@ -218,7 +220,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     const name = page.locator('#setting-sunshine_name');
     await expect(name).toHaveValue('Amaterasu');
     const headers = { 'X-CSRF-Token': csrf };
-    expect((await page.request.patch(config, { headers, data: { sunshine_name: 'Another editor' } })).ok()).toBeTruthy();
+    expect((await owner.request('PATCH', config, { headers, data: { sunshine_name: 'Another editor' } })).ok()).toBeTruthy();
     await expect(name).toHaveValue('Another editor');
     await name.fill('Studio & TV');
     await page.locator('button[type="submit"]').click();
@@ -226,14 +228,21 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     const discovery = await request.get('http://127.0.0.1:' + port + '/serverinfo');
     expect(await discovery.text()).toContain('<hostname>Studio &amp; TV</hostname>');
     const preferences = { pairing_timeout_seconds: 75, port: port + 20, steam_recent_games: 7, encoder: 'software' };
-    const saved = await page.request.patch(config, {headers, data: preferences});
+    const saved = await owner.request('PATCH', config, {headers, data: preferences});
     expect(await saved.json()).toMatchObject({status:true, restartRequired:true, deferred:true});
-    const mint = await page.request.post(url + '/api/token', {headers, data:{scopes:[{path:'/api/metadata',methods:['GET']}]}});
+    const mint = await owner.request('POST', url + '/api/token', {headers, data:{scopes:[{path:'/api/metadata',methods:['GET']}]}});
     const bearer = { Authorization: 'Bearer ' + (await mint.json()).token };
     expect((await request.get(url + '/api/metadata', { headers: bearer })).status()).toBe(200);
     expect((await request.get(config, { headers: bearer })).status()).toBe(403);
     await stop();
     url = await start(port + 20);
+    owner.restarted(url);
+    await page.goto(url);
+    await page.getByLabel('Username').fill(username);
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Sign In' }).click();
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    headers['X-CSRF-Token'] = (await (await page.request.get(url + '/api/csrf-token')).json()).csrf_token;
     await page.setViewportSize({ width: 390, height: 844 });
     if (process.platform === 'linux') {
       await page.goto(url + '/plugins');
@@ -250,7 +259,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     expect(await (await page.request.get(url + '/api/config')).json()).toMatchObject({...preferences, restartRequired:false});
     expect((await request.get(url + '/api/metadata', { headers: bearer })).status()).toBe(200);
     expect((await (await page.request.get(url + '/api/apps')).json()).apps).toContainEqual(app);
-    expect((await page.request.post(url + '/api/auth/logout', {headers, data:{}})).ok()).toBeTruthy();
+    expect((await owner.request('POST', url + '/api/auth/logout', {headers, data:{}})).ok()).toBeTruthy();
     expect((await page.request.get(url + '/api/config')).status()).toBe(401);
     await page.goto(url + '/pair');
     await page.getByLabel('Username').fill(username);

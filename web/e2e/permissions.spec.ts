@@ -1,3 +1,4 @@
+import { saveFixtureCodes } from './owner';
 import { expect, test } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { packageLayout } from './packageLayout';
@@ -13,6 +14,7 @@ test('an operator reviews a signed worker, grants optional settings and revokes 
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByLabel('Confirm password').fill(password);
   await page.getByRole('button', { name: 'Create User' }).click();
+  await saveFixtureCodes(page);
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
   await page.goto(origin + '/plugins');
   const panel = page.getByRole('region', { name: 'Permissions' });
