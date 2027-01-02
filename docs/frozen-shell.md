@@ -83,6 +83,10 @@ If an envelope has already expired, use the [seed refresh procedure](../qualific
 * The [default branch ruleset](../.github/shell-ruleset.json) is disabled. Direct pushes to `main` do not require a pull request, a review or prior CI results. The [workflow](../.github/workflows/frozen-shell.yml) still reports both automated checks on pushes (including tags), pull requests and published releases. It can also be run manually or called by another workflow. It never publishes anything.
 * The production check verifies the [pinned public root and executable hashes](../qualification/production-v1/pins.json). Run `python3 -B qualification/production-v1/verify.py "$PACKAGE_ROOT"` locally to compare both executable files to those pins. Production signing environments accept deployments from `main` only, without a separate reviewer.
 
+## Local activation test
+
+On Linux x64 with the project build helper, run `codex-project-build cargo build -p amaterasu-host-entry` and then `python3 -B tests/live_activation.py`. The test builds the frozen v1 verifier with temporary signing keys, starts a portable host with isolated state and a local feed, and uses its authenticated console API. It checks live console and policy replacement, invalid data, operator rollback, a pending pairing exchange that holds off native activation, and automatic recovery from a failed native trial. No installed service or production key is required.
+
 ## Optional local replay trials
 
 Keep archived test packages on qualification machines. Never use production keys. The runner needs Python 3.12 or newer with cryptography 41 or newer. On Linux use Bubblewrap with user and network namespaces, binutils, FFmpeg, OpenSSL, Python cryptography in the system interpreter and the libraries required by the installed host. Run `cargo fetch --locked` in the reference workspace for the offline graph comparison. On Windows use an elevated x64 test account with an existing production-format machine vault, no desktop network consent and free loopback ports 48984, 48989 and 48990. The native trial uses a private profile and removes only the records it created.

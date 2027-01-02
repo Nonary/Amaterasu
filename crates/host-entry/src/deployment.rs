@@ -1,6 +1,6 @@
 //! The launcher authenticates and activates one complete host selection. A
 //! distribution update is therefore a single transaction in the SDK console.
-use super::{Error, Selection, release_source};
+use super::{Error, Selection, activation, release_source};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -31,12 +31,48 @@ fn resource<'a>(base: &str, name: &'a str) -> &'a str {
 const HOST: &str = "amaterasu.host";
 const METADATA_LIMIT: usize = 4 * 1024 * 1024;
 static RUNNING: OnceLock<Selection> = OnceLock::new();
-static LAST_REPORT: Mutex<Option<Value>> = Mutex::new(None);
+struct Report {
+    row: Value,
+    stamp: Option<std::time::SystemTime>,
+}
+static LAST_REPORT: Mutex<Option<Report>> = Mutex::new(None);
+
+fn stamp(selection: &Selection) -> Option<std::time::SystemTime> {
+    selection
+        .directory
+        .with_file_name("selection.json")
+        .metadata()
+        .ok()?
+        .modified()
+        .ok()
+}
+
+pub(super) fn restart(report: &Value) -> bool {
+    if !report["modules"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["id"] == HOST && row["deployment"]["restart"] == true)
+    }) {
+        return false;
+    }
+    // A CLI rollback may have canceled the pending release during a stream.
+    // A changed journal needs a new verified report on the maintenance tick.
+    let (Ok(cached), Ok(selection)) = (LAST_REPORT.try_lock(), registered()) else {
+        return false;
+    };
+    cached
+        .as_ref()
+        .and_then(|r| r.stamp)
+        .is_some_and(|seen| Some(seen) == stamp(selection))
+}
 
 pub(super) fn register(selection: Selection) -> Result<(), Error> {
     RUNNING
         .set(selection)
         .map_err(|_| "duplicate host selection".into())
+}
+
+pub(super) fn registered() -> Result<&'static Selection, Error> {
+    RUNNING.get().ok_or_else(|| "no verified selection".into())
 }
 
 fn control(action: &str, dir: Option<&Path>, id: Option<&str>) -> Result<Value, Error> {
@@ -191,7 +227,7 @@ pub(super) fn run(
     action: &str,
     argument: Option<&str>,
 ) -> Result<Value, Error> {
-    let selection = RUNNING.get().ok_or("no verified selection")?;
+    let selection = registered()?;
     let mut report = if argument == Some(HOST) && matches!(action, "check" | "update" | "rollback")
     {
         sdk("status", None)?
@@ -202,44 +238,69 @@ pub(super) fn run(
     let mut cached = LAST_REPORT
         .lock()
         .map_err(|_| "host update report unavailable")?;
-    // A service tick runs once a minute. Only the SDK's due tick may poll the
-    // feed, and idle polls need not hash the full installation again.
-    if operation.is_some() || cached.is_none() || action == "status" {
-        let running = selection.graph.sequence;
+    // Feed checks follow SDK policy. Local state may also change via the CLI.
+    let last = cached.as_ref().and_then(|r| r.stamp);
+    if operation.is_some() || action == "status" || last.is_none() || last != stamp(selection) {
         let result = operation
             .map(|op| selection.operation(op, None))
             .transpose();
-        let mut entry = match &result {
-            Ok(Some(state)) if operation != Some("check") => {
-                let changed = operation == Some("rollback") || !state["pending"].is_null();
-                row(running, state, None, changed)
+        let mut seen = stamp(selection);
+        let state = match &result {
+            Ok(Some(state)) if operation != Some("check") => Ok(state.clone()),
+            _ => status(),
+        };
+        let mut entry = match state {
+            Ok(mut state) => {
+                let changed = operation == Some("rollback")
+                    || operation == Some("update") && !state["pending"].is_null();
+                let refreshed = selection.refresh(&mut state);
+                let offer = result
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .filter(|_| operation == Some("check"));
+                let mut entry = row(activation::running(selection), &state, offer, changed);
+                if refreshed.is_err() {
+                    entry["error"] = json!(
+                        "The updated data could not be loaded. The running host is unchanged."
+                    );
+                    entry["deployment"]["restart"] = json!(false);
+                    entry["changed"] = json!(false);
+                    seen = None;
+                }
+                entry
             }
-            _ => match status() {
-                Ok(state) => row(
-                    running,
-                    &state,
-                    result.as_ref().ok().and_then(Option::as_ref),
-                    false,
-                ),
-                Err(_) => json!({
+            Err(_) => {
+                seen = None;
+                let running = activation::running(selection).to_string();
+                json!({
                     "id": HOST, "configured": true, "changed": false, "can_rollback": false,
-                    "bundled": running.to_string(), "selected": running.to_string(),
+                    "bundled": running, "selected": running,
                     "available": null, "error": "The signed host selection is unavailable."
-                }),
-            },
+                })
+            }
         };
         if result.is_err() {
             entry["error"] =
                 json!("The signed host update failed. Check the release source and selection.");
         }
-        *cached = Some(entry);
+        *cached = Some(Report {
+            row: entry,
+            stamp: seen,
+        });
     } else if let Some(last) = cached.as_mut() {
-        last["changed"] = json!(false);
+        last.row["changed"] = json!(false);
     }
     report["modules"]
         .as_array_mut()
         .ok_or("invalid SDK update report")?
-        .push(cached.clone().ok_or("missing host update report")?);
+        .push(
+            cached
+                .as_ref()
+                .ok_or("missing host update report")?
+                .row
+                .clone(),
+        );
     Ok(report)
 }
 

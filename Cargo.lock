@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "amaterasu-host-entry"
-version = "1.0.8"
+version = "1.0.9-beta.1"
 dependencies = [
  "hex",
  "libloading",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "vibeshine-host"
-version = "1.0.8"
+version = "1.0.9-beta.1"
 dependencies = [
  "rustix",
  "serde_json",

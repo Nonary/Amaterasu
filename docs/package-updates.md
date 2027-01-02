@@ -19,7 +19,13 @@ the update check interval to zero to disable automatic release checks.
 
 On Linux hosts using Virtual Screen, apply the matching [display package](linux-vkms.md#install-the-capture-broker) before activating a native update. The unprivileged module updater cannot replace system services. Console-only and policy-only updates leave the display package unchanged.
 
-On a signed Windows or Linux x64 installation, open **Plugins → Core module updates**. The **Amaterasu host** row covers the signed host release. Expand the change list to see its modules. Check and stage a release, then restart when streams are idle. The running process keeps its current selection. If the new release fails to initialize, the launcher restores the last working selection. **Roll back** cancels a pending update or selects the previous authorized release for the next start.
+On a signed Windows or Linux x64 installation, open **Plugins → Core module updates**. The **Amaterasu host** row covers the signed host release. Expand the change list to see its modules. After installation, Amaterasu loads each change when it is safe.
+
+- The web console and pairing policy can change live when the signed release leaves all native modules unchanged. Refresh the browser to use the new console.
+- New devices and captures pick up their selected providers when they open. Open devices keep the versions they started with. Keyboard maps and Windows seat helpers switch when the host is idle.
+- A release that replaces native host code requires a new process. Amaterasu waits for pending launches, active streams, paused games and session cleanup to finish, then restarts automatically. A paused game keeps the update waiting until that session ends.
+
+The launcher checks the new release before accepting it. If the data is invalid or a new host fails its startup trial, the last working release remains selected. **Roll back** cancels a pending update or restores the previous authorized release using the same activation rules. A failure after a successful startup trial may require manual rollback.
 
 The same controls are available from the installation directory. Run them as the service user on Linux or from an elevated prompt on Windows. Use `./vibeshine-core` or `.\vibeshine-core.exe` if the command is outside PATH.
 
@@ -58,6 +64,8 @@ The console reports how many custom sources match no usable module. Compare `mod
 ### Packaging Windows helpers
 
 The [Windows packager](../packaging/windows/package.py) takes a verified package and a separate helper build directory. The signed selection includes media libraries. For additional portable helper DLLs, supply `--runtime-lock` and `--objdump` together on native Windows. The lock lists lowercase SHA-256, two spaces and a DLL basename per line, plus `licenses/Runtime-NOTICES.txt`. The MSI collector accepts only the reviewed helper list. The [release guide](frozen-shell.md) covers building and staging.
+
+If a newly selected native input, capture or independent FFmpeg library cannot be verified or loaded, the SDK tries the last successfully loaded build, then the bundled provider. A busy device or an unsupported stream does not trigger a rollback.
 
 The signed capture, VHF, pointer, keyboard and mouse providers use separate
 release IDs. The [managed seat package](../sdk/modules/seat-helpers/README.md)
@@ -98,7 +106,9 @@ The number next to **Plugins** counts available packages, including verified dow
 
 The first scheduled check is due two minutes after startup or a policy change. The host checks on its next one-minute service tick. Later checks are due six hours after a check finishes. Manual downloads and installs use the offer already checked. A failed scheduled check never installs a previously cached file. A verified download can still be installed manually while offline.
 
-Installation changes which artifact a subsequent launch selects. It never forces a restart or replaces a running worker. New capture instances can pick up an installed observer. Restart the **host process** when convenient to load the complete selection. Restarting only the console listeners leaves the process and its providers in place.
+Installation leaves running workers in place. A capture-only observer loads on the next capture. When a package is also registered as a process-wide session or encoder provider, signed installations restart automatically after all sessions end. On legacy linked installations restart the host manually when idle.
+
+If an installed worker fails verification, the SDK can use the previous signed worker only with its own permission declaration and approvals. It keeps the newer version as the minimum for future downloads. A revoked approval stays revoked.
 
 ## Configure sources on the host
 

@@ -2,6 +2,8 @@
 // The handoff child is this inert test program. It performs no installation.
 using System;
 using System.IO;
+using System.Collections.Generic;
+using Microsoft.Win32;
 using System.Text;
 using System.Linq;
 using System.Reflection;
@@ -124,6 +126,139 @@ namespace StreamSetup {
             Expect(run(0).Succeeded && calls == "protect msi protect start ","fresh service starts only after verification");
         }
 
+        static Hosting.LegacyProof LegacyProof() => new Hosting.LegacyProof {
+            Image="\"C:\\Program Files\\Amaterasu\\AmaterasuHost.exe\"", ServiceAccount="LocalSystem",
+            ServiceStart="2", ServiceDependency="NlaSvc",
+            TaskExecute=@"C:\Program Files\Amaterasu\AmaterasuHost.exe", TaskArguments="--desktop",
+            TaskWorkingDirectory=@"C:\Program Files\Amaterasu",
+            TaskUser="S-1-5-21-123-456-789-1001", TaskTriggerUser=@"EXAMPLE\operator", TaskLogon="Interactive", TaskRunLevel="Highest",
+            TaskActionCount=1,
+            TaskEnabled=true, TaskAtLogon=true, TaskInteractive=true, TaskProtected=true
+        };
+        static string FixtureSid(string account) {
+            if (account == @"EXAMPLE\operator" || account == "S-1-5-21-123-456-789-1001") return "S-1-5-21-123-456-789-1001";
+            if (account == @"EXAMPLE\other" || account == "S-1-5-21-123-456-789-1002") return "S-1-5-21-123-456-789-1002";
+            return null;
+        }
+        static bool ValidLegacy(Hosting.LegacyProof proof) => Hosting.VerifyLegacy(
+            @"C:\Program Files\Amaterasu",proof,_ => true,_ => true,"LocalSystem",@"EXAMPLE\operator",FixtureSid);
+        static void CheckLegacy() {
+            var proof = LegacyProof();
+            Expect(ValidLegacy(proof), "exact legacy HostService registration accepted");
+            Action<string,Action<Hosting.LegacyProof>> mismatch = (label,change) => {
+                var bad=LegacyProof(); change(bad); Expect(!ValidLegacy(bad),"legacy mismatch rejected: "+label);
+            };
+            mismatch("service path", p => p.Image="\"C:\\Elsewhere\\AmaterasuHost.exe\"");
+            mismatch("service arguments", p => p.Image="\"C:\\Program Files\\Amaterasu\\AmaterasuHost.exe\" --other");
+            mismatch("service account", p => p.ServiceAccount="Administrator");
+            mismatch("service startup type", p => p.ServiceStart="3");
+            mismatch("service dependency", p => p.ServiceDependency="Other");
+            mismatch("missing service account", p => p.ServiceAccount=null);
+            mismatch("missing task account", p => p.TaskUser=null);
+            mismatch("missing trigger account", p => p.TaskTriggerUser=null);
+            mismatch("unresolvable task account", p => p.TaskUser="unmapped account");
+            mismatch("desktop executable", p => p.TaskExecute=@"C:\Elsewhere\AmaterasuHost.exe");
+            mismatch("desktop arguments", p => p.TaskArguments="--service");
+            mismatch("desktop working directory", p => p.TaskWorkingDirectory=@"C:\Elsewhere");
+            mismatch("desktop user", p => p.TaskUser=@"EXAMPLE\other");
+            mismatch("desktop SID", p => p.TaskUser="S-1-5-21-123-456-789-1002");
+            mismatch("logon trigger user", p => p.TaskTriggerUser=@"EXAMPLE\other");
+            mismatch("extra task action", p => p.TaskActionCount=2);
+            mismatch("task logon type", p => p.TaskLogon="Password");
+            mismatch("task run level", p => p.TaskRunLevel="Limited");
+            mismatch("task disabled", p => p.TaskEnabled=false);
+            mismatch("task trigger", p => p.TaskAtLogon=false);
+            mismatch("task principal", p => p.TaskInteractive=false);
+            mismatch("task security", p => p.TaskProtected=false);
+            Expect(!Hosting.VerifyLegacy(@"C:\Program Files\Amaterasu",proof,_=>false,_=>true,"LocalSystem",@"EXAMPLE\operator",FixtureSid),"missing host executable rejected");
+            Expect(!Hosting.VerifyLegacy(@"C:\Program Files\Amaterasu",proof,_=>true,_=>false,"LocalSystem",@"EXAMPLE\operator",FixtureSid),"inaccessible or unprotected install path rejected");
+            string statePath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"AmaterasuHost");
+            Expect(!Hosting.VerifyLegacy(@"C:\Program Files\Amaterasu",proof,_=>true,path=>path!=statePath,"LocalSystem",@"EXAMPLE\operator",FixtureSid),"unprotected service state rejected");
+            Expect(!Hosting.VerifyLegacy(@"C:\Program Files\Amaterasu",null,_=>true,_=>true,"LocalSystem",@"EXAMPLE\operator",FixtureSid),"missing task/service proof rejected");
+            CheckLegacyTransition();
+        }
+        static void CheckLegacyTransition() {
+            var values = new Dictionary<string,Hosting.SavedValue>(StringComparer.OrdinalIgnoreCase);
+            Action<string,RegistryValueKind,object> put = (name,kind,value) => values[name] =
+                new Hosting.SavedValue { Present=true, Kind=kind, Value=value };
+            put("BootListener",RegistryValueKind.DWord,1);
+            put("HostPeers",RegistryValueKind.MultiString,new[] { "192.0.2.1", "192.0.2.2" });
+            put("HostConsoleGamepad",RegistryValueKind.ExpandString,"%EXAMPLE%\\pad");
+            put("HostManagedXInput",RegistryValueKind.DWord,1);
+            var snapshot = Hosting.ServiceSnapshot.Capture(name => values.ContainsKey(name) ? values[name] : new Hosting.SavedValue());
+            string calls = "";
+            bool failRemove = false, failNew = false, failRollback = false, failRecovery = false;
+            Action<Hosting.ServiceSnapshot,bool> restore = (saved,controls) => {
+                calls += controls ? "all " : "config ";
+                saved.Restore((name,value) => { if (value.Present) values[name]=value; else values.Remove(name); },controls);
+            };
+            Action<string,bool,bool,bool> run = (root,remove,discovery,fromSetup) => {
+                calls += remove ? "old-remove " : fromSetup ? "new-install " : "old-install ";
+                if (remove) {
+                    foreach (string name in Hosting.ServiceValues) values.Remove(name);
+                    if (failRemove) { failRemove=false; throw new IOException("partial stop"); }
+                } else {
+                    if (!fromSetup && failRollback) throw new IOException("rollback failed");
+                    put("BootListener",RegistryValueKind.DWord,discovery ? 1 : 0);
+                    if (fromSetup) put("SetupServiceOwner",RegistryValueKind.String,"new owner");
+                    if (fromSetup && failNew) { failNew=false; throw new IOException("new install failed"); }
+                }
+            };
+            var legacy = new Installed { Code=Product.ProductCode, Package=Product.PackageCode,
+                Version=new Version("1.0.6"), Root=@"C:\Program Files\Amaterasu", ServiceOwner="", Discovery=true, Lan=true };
+            var plan=Plan.For(legacy);
+            Func<int,Result> transition = code => Hosting.Transition(plan,step=>{},System.Threading.CancellationToken.None,
+                ()=> { calls+="msi "; return Result.Resolve(plan.Action,code); }, (p,installed)=>calls+="protect ",
+                (root,remove,discovery)=>Hosting.LegacyRegister(root,remove,discovery,snapshot,run,restore),
+                ()=>legacy.WithoutService(), (root,discovery)=>Hosting.LegacyRollback(root,discovery,snapshot,run,restore),
+                (root,discovery)=> Hosting.RecoverCurrent(root,discovery,snapshot, verifiedRoot => {
+                    calls += "verify-current ";
+                    if (failRecovery) throw new IOException("current payload invalid");
+                },run,restore,saved => {
+                    calls += "discovery ";
+                    saved.RestoreDiscovery((name,value) => { if (value.Present) values[name]=value; else values.Remove(name); });
+                }));
+            Expect(transition(0).Succeeded && calls=="protect old-remove config msi protect config new-install config ",
+                "legacy success uses old removal and new setup enrollment");
+            Expect((string)values["SetupServiceOwner"].Value=="new owner" && values["HostPeers"].Kind==RegistryValueKind.MultiString,
+                "successful enrollment preserves configuration and sets owner");
+            calls="";
+            Expect(!transition(1603).Succeeded && calls=="protect old-remove config msi protect old-remove config old-install all ",
+                "failed MSI uses historical rollback rather than setup enrollment");
+            Expect(!values.ContainsKey("SetupServiceOwner") && (int)values["BootListener"].Value==1 &&
+                values["HostConsoleGamepad"].Kind==RegistryValueKind.ExpandString &&
+                (string)values["HostConsoleGamepad"].Value=="%EXAMPLE%\\pad" &&
+                ((string[])values["HostPeers"].Value).SequenceEqual(new[] { "192.0.2.1", "192.0.2.2" }) &&
+                !values.ContainsKey("PreloginClient"), "rollback restores typed, unexpanded and absent values");
+            calls=""; failRemove=true;
+            Reject(()=>transition(0),"partial legacy removal is reported");
+            Expect(calls=="protect old-remove config protect old-remove config old-install all " &&
+                !values.ContainsKey("SetupServiceOwner"),"partial removal uses legacy rollback without owner");
+            calls=""; failNew=true;
+            var recovered = transition(0);
+            Expect(!recovered.Succeeded && recovered.Diagnostic.Contains("new install failed") &&
+                recovered.Notice.Contains("previous Always-on settings were restored") &&
+                calls=="protect old-remove config msi protect config new-install all verify-current config new-install config discovery " &&
+                (string)values["SetupServiceOwner"].Value=="new owner" &&
+                values["HostConsoleGamepad"].Kind==RegistryValueKind.ExpandString &&
+                (int)values["BootListener"].Value==1,
+                "failed enrollment recovers previous mode with verified current payload");
+            calls=""; failNew=true; failRecovery=true;
+            var unrecovered = transition(0);
+            Expect(!unrecovered.Succeeded && unrecovered.Diagnostic.Contains("new install failed") &&
+                unrecovered.Diagnostic.Contains("current payload invalid") &&
+                calls=="protect old-remove config msi protect config new-install all verify-current " &&
+                !values.ContainsKey("SetupServiceOwner") && (int)values["BootListener"].Value==1,
+                "failed enrollment and failed recovery report both errors without setup ownership");
+            failRecovery=false; calls="";
+            Hosting.LegacyRollback(plan.Root,false,snapshot,run,restore);
+            Expect(calls=="old-remove config old-install all " && (int)values["BootListener"].Value==1,
+                "rollback passes original discovery flag and restores exact saved value");
+            calls=""; failRollback=true;
+            var failed=transition(1603);
+            Expect(!failed.Succeeded && failed.Diagnostic.Contains("rollback failed") &&
+                !values.ContainsKey("SetupServiceOwner"),"rollback failure is reported without claiming setup ownership");
+        }
         static void CheckReleases() {
             Func<string,Updates.Release> release = tag => new Updates.Release {
                 tag_name = tag, immutable = true, prerelease = tag.Contains("-"),
@@ -243,6 +378,7 @@ namespace StreamSetup {
             CheckFramework(args[1]);
             CheckArguments();
             CheckHosting();
+            CheckLegacy();
             CheckReleases();
             CheckBinary(args[0]);
             CheckHandoff();

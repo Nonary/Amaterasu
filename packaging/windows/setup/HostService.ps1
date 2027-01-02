@@ -19,6 +19,51 @@ $location = Get-ItemPropertyValue -LiteralPath $key -Name InstallFolder -ErrorAc
 $root = if ($location) { $location.TrimEnd('\') } else { Join-Path ([Environment]::GetFolderPath('ProgramFiles')) Amaterasu }
 $exe = Join-Path $root 'AmaterasuHost.exe'
 $properties = 'SetupServiceOwner','BootListener','PreloginClient','PreloginOwnerSid','HostPeers','HostManagedXInput','HostConsoleGamepad'
+$preserved = @{}
+if ($FromSetup) {
+    foreach ($property in $properties | Where-Object { $_ -notin @('SetupServiceOwner','BootListener') }) {
+        $value = Get-ItemPropertyValue -LiteralPath $key -Name $property -ErrorAction SilentlyContinue
+        if ($null -ne $value) { $preserved[$property] = $value }
+    }
+}
+if ($FromSetup) {
+    $hasClient = $preserved.ContainsKey('PreloginClient')
+    $hasOwner = $preserved.ContainsKey('PreloginOwnerSid')
+    if ($hasClient -ne $hasOwner) { throw 'The saved prelogin client settings are incomplete; setup will not change this registration.' }
+    $hasManaged = $preserved.ContainsKey('HostManagedXInput')
+    $hasConsole = $preserved.ContainsKey('HostConsoleGamepad')
+    if ($hasConsole -and (!$hasManaged -or [int]$preserved['HostManagedXInput'] -ne 1)) {
+        throw 'The saved managed gamepad settings are incomplete; setup will not change this registration.'
+    }
+}
+# Setup passes only -FromSetup and optional -BootListener. Peer, XInput and
+# prelogin switches are omitted rather than explicitly disabled, so preserve
+# their saved values; any explicitly supplied pair replaces its saved pair.
+function Restore-SetupProperties {
+    foreach ($property in $preserved.Keys | Where-Object { $_ -notin @('HostPeers','HostManagedXInput','HostConsoleGamepad','PreloginClient','PreloginOwnerSid') }) {
+        if ($null -eq (Get-ItemPropertyValue -LiteralPath $key -Name $property -ErrorAction SilentlyContinue)) {
+            $value = $preserved[$property]
+            New-ItemProperty -LiteralPath $key -Name $property -Value $value -PropertyType String -Force | Out-Null
+        }
+    }
+    if ($preserved.ContainsKey('HostPeers') -and !$Peer -and
+        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name HostPeers -ErrorAction SilentlyContinue)) {
+        New-ItemProperty -LiteralPath $key -Name HostPeers -Value ([string[]]$preserved['HostPeers']) -PropertyType MultiString -Force | Out-Null
+    }
+    if ($preserved.ContainsKey('HostManagedXInput') -and !$ManagedXInput -and !$ConsoleGamepad -and
+        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name HostManagedXInput -ErrorAction SilentlyContinue)) {
+        New-ItemProperty -LiteralPath $key -Name HostManagedXInput -Value $preserved['HostManagedXInput'] -PropertyType DWord -Force | Out-Null
+        if ($preserved.ContainsKey('HostConsoleGamepad')) {
+            New-ItemProperty -LiteralPath $key -Name HostConsoleGamepad -Value $preserved['HostConsoleGamepad'] -PropertyType String -Force | Out-Null
+        }
+    }
+    if ($preserved.ContainsKey('PreloginClient') -and !$Prelogin -and !$PreloginClient -and
+        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name PreloginClient -ErrorAction SilentlyContinue) -and
+        $null -eq (Get-ItemPropertyValue -LiteralPath $key -Name PreloginOwnerSid -ErrorAction SilentlyContinue)) {
+        New-ItemProperty -LiteralPath $key -Name PreloginClient -Value $preserved['PreloginClient'] -PropertyType String -Force | Out-Null
+        New-ItemProperty -LiteralPath $key -Name PreloginOwnerSid -Value $preserved['PreloginOwnerSid'] -PropertyType String -Force | Out-Null
+    }
+}
 $state = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) $name
 if ($PSScriptRoot -ne $root -or !(Test-Path -LiteralPath $exe -PathType Leaf) -or
     !(Test-Path -LiteralPath $key) -or ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -49,7 +94,8 @@ if ($Remove) {
         & "$env:SystemRoot\System32\sc.exe" delete $name
         if ($LASTEXITCODE) { throw 'Service removal failed.' }
     }
-    Remove-ItemProperty -LiteralPath $key -Name $properties -ErrorAction SilentlyContinue
+    $removeProperties = if ($FromSetup) { @('SetupServiceOwner','BootListener') } else { $properties }
+    Remove-ItemProperty -LiteralPath $key -Name $removeProperties -ErrorAction SilentlyContinue
     return
 }
 if ($existing -or $service) { throw 'Remove the existing host service before changing modes.' }
@@ -102,6 +148,7 @@ try {
         New-ItemProperty -LiteralPath $key -Name PreloginOwnerSid -Value $sid -PropertyType String -Force | Out-Null
         New-ItemProperty -LiteralPath $key -Name PreloginClient -Value $client -PropertyType String -Force | Out-Null
     }
+    Restore-SetupProperties
     New-ItemProperty -LiteralPath $key -Name BootListener -Value ([int]($BootListener.IsPresent -or $client)) -PropertyType DWord -Force | Out-Null
     New-Service -Name $name -DisplayName 'Amaterasu Host' -BinaryPathName ('"' + $exe + '"') -StartupType Automatic -DependsOn 'NlaSvc' | Out-Null
     $created = $true
@@ -116,5 +163,6 @@ try {
         & "$env:SystemRoot\System32\sc.exe" delete $name
     }
     Remove-ItemProperty -LiteralPath $key -Name $properties -ErrorAction SilentlyContinue
+    Restore-SetupProperties
     throw
 }

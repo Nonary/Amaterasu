@@ -1,5 +1,6 @@
 //! Product-side implementation of the frozen v1 C contract. Only the trusted
 //! launcher owns verification, generation control and the readiness marker.
+mod activation;
 #[path = "../../vibeshine-host/src/application.rs"]
 mod application;
 mod deployment;
@@ -31,13 +32,16 @@ struct Selection {
 
 #[derive(Deserialize)]
 struct Graph {
+    id: String,
     sequence: u64,
     entry: String,
     modules: BTreeMap<String, Module>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Module {
+    #[serde(flatten)]
+    metadata: BTreeMap<String, serde_json::Value>,
     id: String,
     version: u64,
     publisher: String,
@@ -49,7 +53,7 @@ struct Module {
     provides: Vec<Interface>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Interface {
     name: String,
     major: u32,
@@ -145,7 +149,7 @@ impl Selection {
         Ok(false)
     }
 
-    fn run(mut self, ready: Ready) -> Result<(), Error> {
+    fn run(mut self, ready: Ready) -> Result<i32, Error> {
         let entry = self
             .graph
             .modules
@@ -162,17 +166,36 @@ impl Selection {
             && command == "modules"
             && self.generation(args)?
         {
-            return Ok(());
+            return Ok(0);
+        }
+        if let [verb, mode, id, port] = self.arguments.as_slice()
+            && verb == "serve"
+            && mode == "--activate-data"
+        {
+            return self.data_trial(id, port, ready).map(|()| 0);
         }
         let policy = self.data("host.pairing-policy", "pairing", "pairing-capacity", 4096)?;
         let console = self.data("host.ui", "console", "web-console", 32 << 20)?;
         if self.trial {
             READY.set(ready).map_err(|_| "duplicate trial callback")?;
         }
-        let args = service_args(std::mem::take(&mut self.arguments))?;
+        let trial = self.trial;
+        let original = std::mem::take(&mut self.arguments);
+        let args = service_args(original.clone())?;
         let app = application::host();
         deployment::register(self)?;
-        app.run_verified_with_updates(args, &policy, console, confirm, Some(deployment::run))
+        if app.run_managed(
+            args,
+            &policy,
+            console,
+            confirm,
+            deployment::run,
+            deployment::restart,
+            trial,
+        )? {
+            return activation::relaunch(&original);
+        }
+        Ok(0)
     }
 }
 
@@ -201,11 +224,15 @@ fn service_args(args: Vec<String>) -> Result<Vec<String>, Error> {
 }
 
 fn confirm(address: SocketAddr) -> Result<(), Error> {
+    activation::listener(address.port());
     if let Some(ready) = READY.get() {
         probe_listener(address.port())?;
         if !ready() {
             return Err("the supervisor did not acknowledge this generation".into());
         }
+        // The supervisor keeps the selection locked through its stability
+        // interval. Keep admission closed until the commit is visible.
+        activation::wait_for_commit()?;
     }
     Ok(())
 }
@@ -237,7 +264,7 @@ fn probe_listener(port: u16) -> Result<(), Error> {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn amaterasu_start_v1(data: *const u8, len: usize, ready: Ready) -> i32 {
-    let result = std::panic::catch_unwind(|| -> Result<(), Error> {
+    let result = std::panic::catch_unwind(|| -> Result<i32, Error> {
         if data.is_null() || len == 0 || len > 16 * 1024 * 1024 {
             return Err("invalid selection buffer".into());
         }
@@ -247,7 +274,7 @@ pub unsafe extern "C" fn amaterasu_start_v1(data: *const u8, len: usize, ready: 
         selection.run(ready)
     });
     match result {
-        Ok(Ok(())) => 0,
+        Ok(Ok(code)) => code,
         Ok(Err(err)) => {
             eprintln!("Host entry failed: {err}");
             1
