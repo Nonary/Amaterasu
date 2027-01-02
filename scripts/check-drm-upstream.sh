@@ -45,4 +45,8 @@ if [[ ! -f $work/driver/vibeshine_drm_version.h ]]; then
 fi
 make -C "$kernel" -j3 M="$work/driver" vibeshine_drm.o
 test -s "$work/driver/vibeshine_drm.o"
-grep -oE 'DSTREAMING_DRM_HAS_[A-Z_]+=[01]' "$work/driver/.vkms_plane.o.cmd" | sort -u
+phase="driver feature probes"
+for feature in PLANE_CREATE_STATE CRTC_CREATE_STATE CONNECTOR_CREATE_STATE \
+               INITIAL_STATE CONNECTOR_WRITEBACK DMA_SGT; do
+    grep -oE -- "-DVIBESHINE_DRM_HAS_${feature}=[01]\b" "$work/driver/.vkms_plane.o.cmd" | sort -u
+done
