@@ -96,7 +96,15 @@ Mirroring `topology.rs::exclusive`:
    `SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_ALLOW_CHANGES`.
 5. Restore the saved baseline on stream end/pause (`--restore`), if the virtual display disappears, or on emergency hotkey (`Ctrl+Alt+Shift+R`), with `SDC_TOPOLOGY_EXTEND` / `SDC_TOPOLOGY_INTERNAL` fallbacks if the saved config fails to bring back a physical display.
 
-See [`examples/console_exclusive_display.cs`](../examples/console_exclusive_display.cs) for a standalone zero-dependency C# reference implementation (`--probe` validates all 5 CCD struct sizes: `PATH=72`, `MODE=64`, `TARGET_NAME=420`, `SOURCE_NAME=84`, `ADAPTER_NAME=276`). Verified live on Windows 11 build 26300: the Sunshine Virtual Display appeared with `TECH=10` (`DISPLAYPORT_EXTERNAL`), `ADAPTER=\\?\ROOT#DISPLAY#0000#...`, and `PATH=\\?\DISPLAY#SDD...`; `--watch` applied exclusive topology (`SetDisplayConfig rc=0`) and `--restore` restored both displays cleanly (`rc=0`). The reference helper waits up to 2 s for the watcher mutex during `--restore` and skips fallback topology changes when the physical display is already active to avoid a double-restore race.
+See [`examples/console_exclusive_display.cs`](../examples/console_exclusive_display.cs) for a standalone zero-dependency C# reference implementation (`--probe` validates all 7 CCD struct sizes: `PATH=72`, `MODE=64`, `TARGET_NAME=420`, `SOURCE_NAME=84`, `ADAPTER_NAME=276`, `DPI_GET=32`, `DPI_SET=24`). Verified live on Windows 11 build 26300: the Sunshine Virtual Display appeared with `TECH=10` (`DISPLAYPORT_EXTERNAL`), `ADAPTER=\\?\ROOT#DISPLAY#0000#...`, and `PATH=\\?\DISPLAY#SDD...`; `--watch` applied exclusive topology (`SetDisplayConfig rc=0`) and `--restore` restored both displays cleanly (`rc=0`). The reference helper waits up to 2 s for the watcher mutex during `--restore` and skips fallback topology changes when the physical display is already active to avoid a double-restore race.
+
+### Per-monitor DPI scaling (`dd_virtual_display_scale` scope & Windows CCD cap)
+
+In `Streaming-SDK` `host-runtime/crates/core/src/moonlight/windows_display.rs:155`, `dd_virtual_display_scale` only feeds `RemoteLayout` (`SUNSHINE_REMOTE_IDDCX`), **not** the local console `SunshineVirtualDisplayDriver`. The reference helper therefore applies Windows per-monitor CCD DPI scaling directly after isolating the virtual display (and provides `--scale-now [percent]` for an already-active display) using:
+
+- `DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE` (`-3`, `32` bytes) and `DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE` (`-4`, `24` bytes) targeting `path.sourceInfo.adapterId` / `path.sourceInfo.id`.
+- Windows' scale ladder `{100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500}`, with `recommendedIdx = -minScaleRel` and `desiredRel = clamp(targetIdx - recommendedIdx, minScaleRel, maxScaleRel)`.
+- **Resolution cap observed live:** On a `2532x1170` virtual display, Windows CCD returns `minScaleRel=0, curScaleRel=3, maxScaleRel=3` (capping effective scaling at **`175%` / `168x168` DPI**, because `1170 / 2.0 = 585 < 600` logical px). On taller resolutions (e.g., `2752x2064`), `200%` is within `[minScaleRel..maxScaleRel]` and is applied automatically.
 
 ---
 
@@ -110,34 +118,63 @@ On a host with both a discrete GPU and an integrated GPU, explicitly saving `"ad
 
 along with AV1 profile probe failures. Removing `adapter_name` lets Amaterasu auto-select the encoder adapter cleanly without errors.
 
-### 3.2 `gamepad: "x360"` VHF fallback warning
+### 3.2 `gamepad: "x360"` VHF fallback warning & Console VHF availability
 
 Setting `"gamepad": "x360"` emits a fallback warning on Windows because the Vibeshine VHF driver does not create an XUSB device and maps Xbox 360 requests to another Xbox profile (see [Apollo Backwards Compatibility](apollo-compatibility.md#controllers)). Switching `"gamepad"` to `"auto"` eliminates the warning and allows native profile selection (Xbox One / Xbox Series / DualShock 4 / DualSense / Switch Pro).
+
+Separately, even with `"gamepad": "auto"` and `ROOT\VIBESHINEVIRTUALGAMEPAD\0000` healthy (`DEVPKEY_Device_ProblemCode = 0`), a console session linked to the `multiuser` gamepad provider logged:
+
+> `Controller unavailable: Controller initialization failed`
+> `Multiuser controller restricted: The session's native VHF controller is unavailable`
+
+On that same host, `SWD\SYNTHETICGAMEPADENUM\SYNTHETICGAMEPAD0` (`oem187.inf`, provider `XBOX`) was in error state `ProblemCode = 10` (`CM_PROB_FAILED_START`, status `0xC0000182`).
 
 ### 3.3 `virtual_display_mode` unset on RDP seats
 
 In a standard Microsoft RDP seat where `virtual_display_mode` is unset (defaulting to `"per_client"`), every stream launch attempts Sunshine Virtual Display preparation and logs two avoidable warnings (`Windows virtual display preparation did not complete` and `The automatic virtual display could not be prepared`). Setting `"virtual_display_mode": "disabled"` on RDP seats removes both warnings.
 
-### 3.4 Updated WGC desktop capture provider `0x80070057` fallback
+### 3.4 Updated WGC/DXGI desktop capture fallbacks
 
-On Windows 11 builds running the updated WGC capture provider alongside virtual display creation, logs can show:
+On Windows 11 builds running the updated capture provider alongside virtual display creation or RDP seats, logs show:
 
-> `The updated desktop capture provider could not start: Windows could not create a Graphics Capture item for the selected monitor (0x80070057)`
+- Console: `The updated desktop capture provider could not start: Windows could not create a Graphics Capture item for the selected monitor (0x80070057)`, followed by `DXGI could not acquire a desktop presentation (0x887A0026)` and `Windows capture selected a temporary provider`.
+- RDP: `Could not open Windows desktop capture: The DXGI and GDI monitor coordinates disagree before Windows Graphics Capture` and `The selected Windows route changed its frame format`, falling back to DXGI Desktop Duplication, which then logs `DXGI supplied the hardware pointer separately from the desktop image`.
+- Both hosts: repeated `Windows Graphics Capture supplied no valid compositor QPC timestamp` warnings during active capture (falls back to host monotonic timestamp).
 
-The host recovers by falling back to the bundled WGC FP16 path.
+### 3.5 On-device soft keyboard input dropped (`InputEvent::Text`)
 
-### 3.5 Extra RTSP `SETUP` frame from iOS/iPadOS clients
+In `Streaming-SDK` `modules/host/input-devices/src/windows.rs:153`, `WindowsInput::inject` handles `InputEvent::Key`, `PointerButton`, `PointerMove`, and `Scroll`, and falls through on `InputEvent::Text`:
+
+```rust
+_ => Ok(Some("The input event has no Windows desktop mapping"))
+```
+
+Client soft-keyboard text events therefore produce no input on Windows (both console and RDP hosts). Upstream should translate `InputEvent::Text` to Unicode `SendInput` events using `KEYEVENTF_UNICODE`. As an immediate local workaround, enable Windows' Touch Keyboard auto-invoke per user under `HKCU\Software\Microsoft\TabletTip\1.7` (`EnableDesktopModeAutoInvoke = 1`, `TouchKeyboardTapInvoke = 2`, both `REG_DWORD`).
+
+### 3.6 Extra RTSP `SETUP` frame from iOS/iPadOS clients
 
 During stream negotiation from iOS/iPadOS Moonlight/VoidLink clients, both console and RDP hosts log:
 
 > `RTSP request not accepted (last accepted=SETUP video; waiting for SETUP control): Unexpected Moonlight RTSP method or target`
+> `Moonlight RTSP exchange did not complete: The RTSP frame was invalid (RTSP_INVALID_FRAME)`
 
 The stream continues after fallback, suggesting an extra/unexpected `SETUP` probe between `SETUP video` and `SETUP control`.
 
-### 3.6 UAC input-desktop denial
+### 3.7 Audio routing, discontinuities, and shutdown cleanup deadlines
 
-When a UAC prompt appears during a console stream, desktop capture logs:
+- **Local audio routing (both hosts):** `Local audio routing unavailable: The desktop audio provider captures an output but does not change playback routing` (route apps to a non-playing sink to silence local speakers).
+- **Audio discontinuity (console):** `Desktop audio capture discontinuity: The render endpoint reported missing PCM samples`.
+- **Encoder shutdown cleanup deadline (console):** On stream end, both `streaming.nvenc` and `host.video.encoder` logged `Provider cleanup exceeded its deadline: The layer did not finish work and release resources within its shutdown deadline`.
+
+### 3.8 Benign WARN noise on Windows hosts
+
+- **Lutris autosync on Windows (both hosts):** `Could not sync the lutris game library: The local game library was not found` logs every ~60 s.
+- **Startup encoder probe warnings (dual-GPU NVIDIA + AMD iGPU):** Probing unavailable backends (`AMD AMF`, `DXGI found no matching AMD hardware adapter`, `D3D11 0x887a0002`, `FFmpeg code -22`, `NVENC cannot encode YUV 4:4:4`, `PyroWave` not installed, `Av1` profile unavailable) emits ~50+ WARN entries at every host startup before falling back cleanly to supported NVENC routes.
+
+### 3.9 UAC input-desktop denial (and `PromptOnSecureDesktop = 0` verification)
+
+When a UAC prompt appears during a console stream with the default secure desktop enabled, desktop capture logs:
 
 > `Windows did not grant the duplication worker access to the input desktop`
 
-This matches the behavior tracked in upstream input-desktop/elevation reports.
+and unprivileged restore calls fail with `SetDisplayConfig rc=5` (Access denied), which can leave a stale backup baseline and block the next launch with `Virtual display preparation conflicts with an active or unconfirmed display operation` / `STREAM_PREPARATION_DEADLINE_EXCEEDED`. With `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\PromptOnSecureDesktop = 0` (keeping `EnableLUA = 1`, `ConsentPromptBehaviorAdmin = 5`, `ConsentPromptBehaviorUser = 3`), an elevated PowerShell UAC prompt completed live over the active console stream (`ELEVATED=True`, exit `0`).
