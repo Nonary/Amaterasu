@@ -188,3 +188,13 @@ In addition to the touch, soft-keyboard, WGC border, and exclusive-display fixes
 4. **Host End-Stream Hotkey (`moonlight/windows_recovery.rs`)**: Registers `end_stream_hotkey` + `end_stream_hotkey_modifiers` (e.g., `Ctrl+Alt+Shift+Q`) whenever a stream is active or paused on both console and multi-seat hosts.
 5. **Gamepad-to-Mouse Emulation & Keyboard Remapping (`moonlight/input_features.rs`)**: Supports `back_button_timeout` (hold Back/Select to toggle Mouse Mode with stick acceleration, scrolling, clicks, and clean button release on exit), `key_rightalt_to_key_win`, and custom VK `keybindings`.
 6. **Flexible RTSP `SETUP` (`moonlight/negotiation.rs`, `host/src/rtsp.rs`, `rtsp_framing.rs`)**: Accepts `audio`, `video`, and `control` `SETUP` in any order and answers unknown optional targets (e.g. `streamid=mic/0/0`) with `404 Not Found` without failing the handshake.
+## AlkaidLab/foundation-sunshine Feature Parity (v15 / Dashboard v9)
+
+In addition to the Vibepollo/Vibeshine features above, the following features ported from [`AlkaidLab/foundation-sunshine`](https://github.com/AlkaidLab/foundation-sunshine) are implemented in `Nonary/Streaming-SDK#7` and the Windows MultiSeat host dashboard (`v9`):
+
+1. **Dynamic Live Bitrate Control (`0x5506`)**: Adjusts encoder bitrate mid-stream without disconnecting (`moonlight/dynamic_params.rs`), obeying `max_bitrate` and echoing a reliable `0x5506` acknowledgement.
+2. **Cemuhook DSU Motion Server (`UDP :26760`)**: Pure-Rust Cemuhook v1001 server (`moonlight/dsu_server.rs`) forwarding live controller gyro and accelerometer data to emulators (configurable via `dsu_server_enable` and `dsu_server_port`).
+3. **Stream Event Webhooks (`webhook.rs`)**: Non-blocking HTTP/HTTPS JSON POST notifications for stream start/end events (`webhook_enabled`, `webhook_url`, `webhook_timeout_ms`).
+4. **ENet `ping_timeout` Control Timeout Parity**: Wires the existing `ping_timeout` setting onto the ENet control peer (`idle_timeout_ms`), matching Foundation Sunshine `#1837`.
+5. **Multi-Store Windows Game Scanner (`GET /api/apps/scan`)**: Auto-discovers Xbox/GamePass (`MicrosoftGame.config`), Epic Games (`.item`), and GOG Galaxy (registry) titles alongside Steam.
+6. **MultiSeat Dashboard v9 (Health Doctor + Away Mode + Game Scanner)**: Adds `GET /api/doctor` (7 host health checks covering dual-host listeners, clickable UAC policy, VHF gamepad, RDP hook/DWM Hz, audio isolation, NVML GPU, and DSU port), `POST /api/away-mode` (screen-off streaming via `SC_MONITORPOWER` without sleeping + instant wake), and `GET /api/scan-games`.
