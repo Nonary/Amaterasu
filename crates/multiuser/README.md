@@ -185,6 +185,50 @@ The third path needs Windows build 26100 or later, the [remote driver](https://g
 4. Request HDR and a compatible 10-bit codec in Moonlight. Keep automatic HDR enabled. Set **Remote display rotation** and virtual scale in the Windows web console. For 90° or 270° rotation request the final portrait dimensions. A positive scale sets a percentage. Preserve and automatic scale keep the existing remote driver value. Viewers share an existing screen. Additional private Remote Monitor sessions require their own displays.
 5. Exercise SDR, HDR, a changed refresh, portrait/landscape, pause, resume and quit. Verify that the other desktop's mode, color and audio stay unchanged. Quit releases the settings reservation. A paused game can retain it. A lost pipe triggers service rollback only when the device and last settings still match. A conflicting change can leave that device reserved until service restart.
 
+### Persistent RDP seat tuning (live resize, DPI scaling, and refresh rate)
+
+When supervising a persistent loopback RDP seat on Windows 11 (verified on build 26100/26300 with `termsrv.dll` `10.0.26100.10248`), the following behaviors were observed empirically:
+
+#### Live client-resolution matching across Launch and Resume
+
+`global_prep_cmd` only receives `SUNSHINE_CLIENT_WIDTH`/`APOLLO_CLIENT_WIDTH` when an Apollo-dialect extension session plan is active, and is skipped on resume. For universal client-resolution matching across standard Moonlight, Artemis, Tsuki, and VoidLink clients (both Launch and Resume), load a trusted portable session library via `--trusted-session-library ABSOLUTE_PATH`:
+
+- The `streaming_plugin_v1` `prepare` callback receives exact `stream->width`, `stream->height`, `stream->fps`, and `VS_RESUMING` synchronously before DXGI capture starts (within the 100 ms PLAY preparation budget).
+- Forwarding the requested size over a local named pipe to a console-side RDP ActiveX supervisor that invokes `IMsRdpClient10::UpdateSessionDisplaySettings` resizes the seat desktop live in ~0–15 ms with zero disconnect.
+- Offload config persistence off the pipe reply path so `prepare` returns well inside the 100 ms budget, and cap any `WaitNamedPipeW` retry (e.g., 40 ms).
+- Always set `outcome->action = VS_FULFILLED` and return `VS_OK` from plugin callbacks so a resize helper issue never blocks streaming.
+
+See [`examples/rdp_seat_resize_plugin.c`](../../examples/rdp_seat_resize_plugin.c) for a standalone zero-dependency (`kernel32.lib`) reference implementation.
+
+#### RDP DPI scaling (`MS-RDPBCGR`)
+
+- **Always send both scale properties together:** Set both `DesktopScaleFactor` (one of `100, 125, 150, 175, 200, 250, 300, 400, 500`) and a valid companion `DeviceScaleFactor` (`100` neutral, `140`, or `180`) unconditionally on connect via `IMsRdpExtendedSettings::Put`. Omitting `DeviceScaleFactor` (or skipping both when scale is `100`) causes Windows RDP to inherit the console monitor's DPI.
+- **Pass millimeter physical dimensions on live resize:** When calling `UpdateSessionDisplaySettings`, compute `physicalWidth` and `physicalHeight` in millimeters consistent with the target DPI (`round(pixels * 25.4 / (96.0 * desktopScale / 100.0))`). On Windows 11 build 26100/26300 this updates both physical `DEVMODE` resolution and effective monitor DPI (`GetDpiForMonitor`) live with zero disconnect (verified toggling `1920x1080` at 96 DPI / 100% ↔ `2560x1440` at 120 DPI / 125% and holding `192x192` DPI / 200% across `2532x1170` ↔ `2560x1440`).
+- **Check `IgnoreClientDesktopScaleFactor`:** Ensure `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\IgnoreClientDesktopScaleFactor` is `0` (or unset). When set to `1`, Windows RDP ignores client-requested `DesktopScaleFactor` values.
+
+#### RDP compositor refresh rate (`DWMFRAMEINTERVAL`)
+
+An RDP seat streams its session surface, so DWM's composition interval caps the seat's effective frame rate regardless of what the streaming host advertises:
+
+| `DWMFRAMEINTERVAL` (ms) | Effective DWM rate |
+| --- | --- |
+| `33` | ~30 Hz |
+| `16` | ~62 Hz |
+| `8` | ~125 Hz |
+| `6` | ~166 Hz |
+| `4` | ~250 Hz |
+
+- Set `DWMFRAMEINTERVAL` (`REG_DWORD`) under both `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations` and `...\WinStations\RDP-Tcp`. Values below `2` are ignored by Windows and fall back to ~32 Hz. Changes take effect only on newly created RDP sessions (logoff/re-login required).
+- Verify the actual rate empirically **inside** the RDP session by timing `DwmFlush()` calls (for example, 240 calls at `DWMFRAMEINTERVAL = 8` measured `125.1 fps` / `7.995 ms` per frame on Windows 11 build 26300) rather than relying on the registry value alone. Note that `DwmGetCompositionTimingInfo` may return `0x88980090` in standard RDP sessions while `DwmFlush()` remains accurate.
+
+#### Loopback RDP, encoder probing, and supervision notes
+
+- **Keep 32-bit color and DWM enabled** (`ColorDepth = 32`) because DXGI Desktop Duplication requires them. On loopback ActiveX hosts, disable `SmartSizing`, `DynamicResolution`, `Compress` (`0`), and `BitmapPeristence` (`0`) on `AdvancedSettings7` to reduce TermService CPU and prevent hidden offscreen windows from overriding session geometry.
+- **Leave `adapter_name` unset in RDP seat databases:** Explicitly setting a physical GPU `adapter_name` inside an RDP session's `core.sqlite` can drop `ServerCodecModeSupport` to `1` (`MaxLumaPixelsHEVC=0`). Leaving it unset lets auto-selection preserve full NVENC H.264/HEVC/AV1 support (`ServerCodecModeSupport=1770241`).
+- **Redirect stdout/stderr to real OS files** when launching `vibeshine-core.exe` from a background PowerShell supervisor (`Start-Process -RedirectStandardOutput / -RedirectStandardError`). Closing anonymous pipes can cause a Rust runtime abort (`0xc0000409`).
+- **Disable per-seat background capture and inherited startup noise** strictly under the seat user's hive (`GameDVR\AppCaptureEnabled = 0`, `GameConfigStore\GameDVR_Enabled = 0`, and per-user `StartupApproved` overrides for unnecessary `HKLM\Run` / common startup entries) without altering the console user's profile.
+- **VHF gamepad device node ID:** For `VIBESHINE_MULTIUSER=vhf`, confirm the virtual gamepad device node uses `ROOT\VIBESHINEVIRTUALGAMEPAD\0000` (not legacy `ROOT\VIBESHINEVHFGAMEPAD\0000`) when verifying with `vibeshine-core.exe multiuser-check vhf`.
+
 ### Sound and sharing
 
 On remote desktops, all multiuser modes require a WASAPI render device with a Windows session assignment. The host prefers its assigned default, then a unique active assigned device. An explicit sink must belong to that desktop. Lost ownership stops that audio route. Video and controls can continue without sound. Supply a session-specific endpoint through the Windows audio provider when the desktop has none. The launcher does not install a virtual audio driver, forward a Moonlight microphone or isolate the Windows mixer. Windows Remote Audio can omit its device instance property. Amaterasu resolves the full MMDevice ID to a software device in that case and still requires the same Windows session assignment.
