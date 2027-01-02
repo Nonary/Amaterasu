@@ -55,6 +55,18 @@ In `host-runtime/crates/core/src/client/pointer.rs`:
 - Add a helper for optional telemetry (`pressure`, `major`, `minor`) that maps non-finite floats (`NaN`/`Inf`) to `0` instead of returning `None` and dropping the whole `SS_TOUCH_PACKET` / `SS_PEN_PACKET`.
 - Optionally, in `Contacts::apply`, promote an orphaned `Phase::Move` for an unknown `pointerId` (or log it at debug level with rate limiting) when no slot is active, rather than spamming 120 Hz warnings for the entire drag gesture.
 
+### RDP mouse cursor visibility bug (`POINTER_FEEDBACK_NONE` vs `POINTER_FEEDBACK_DEFAULT`)
+
+In `host-runtime/crates/core/src/moonlight/input/direct/windows.rs`, `Device::open` calls `CreateSyntheticPointerDevice(kind, count, POINTER_FEEDBACK_NONE)` (`3`). Empirical `GetCursorInfo()` measurements on Windows 11 build 26300 (`EnableCursorSuppression = 1` on both sessions) prove that `POINTER_FEEDBACK_NONE` behaves oppositely on a standard Microsoft RDP (`RdpIdd`) session versus the physical console session:
+
+| Session | Feedback mode | Before `DOWN` | During `DOWN` | After `UP` |
+| --- | --- | --- | --- | --- |
+| Console (Session 1, `hid=18`) | `POINTER_FEEDBACK_NONE` (`3`) | `0x1` (`SHOWING`) | `0x2` (`SUPPRESSED`) | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_NONE` (`3`) | `0x2` (`SUPPRESSED`) | **`0x1` (`SHOWING`)** | `0x2` (`SUPPRESSED`) |
+| RDP (Session 2, `hid=0`, `SM_DIGITIZER=0`) | `POINTER_FEEDBACK_DEFAULT` (`1`) | `0x2` (`SUPPRESSED`) | **`0x0` (`HIDDEN`)** | `0x2` (`SUPPRESSED`) |
+
+Passing `POINTER_FEEDBACK_DEFAULT` (or selecting it when running inside a remote session via `GetSystemMetrics(SM_REMOTESESSION)`) keeps the cursor hidden during native touch contact in RDP instead of flashing `CURSOR_SHOWING`.
+
 ---
 
 ## 2. Console Exclusive Virtual Display on v1.0.8 & Exact Sunshine CCD Detection
@@ -84,7 +96,7 @@ Mirroring `topology.rs::exclusive`:
    `SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_ALLOW_CHANGES`.
 5. Restore the saved baseline on stream end/pause (`--restore`), if the virtual display disappears, or on emergency hotkey (`Ctrl+Alt+Shift+R`), with `SDC_TOPOLOGY_EXTEND` / `SDC_TOPOLOGY_INTERNAL` fallbacks if the saved config fails to bring back a physical display.
 
-See [`examples/console_exclusive_display.cs`](../examples/console_exclusive_display.cs) for a standalone zero-dependency C# reference implementation (`--probe` validates all 5 CCD struct sizes: `PATH=72`, `MODE=64`, `TARGET_NAME=420`, `SOURCE_NAME=84`, `ADAPTER_NAME=276`).
+See [`examples/console_exclusive_display.cs`](../examples/console_exclusive_display.cs) for a standalone zero-dependency C# reference implementation (`--probe` validates all 5 CCD struct sizes: `PATH=72`, `MODE=64`, `TARGET_NAME=420`, `SOURCE_NAME=84`, `ADAPTER_NAME=276`). Verified live on Windows 11 build 26300: the Sunshine Virtual Display appeared with `TECH=10` (`DISPLAYPORT_EXTERNAL`), `ADAPTER=\\?\ROOT#DISPLAY#0000#...`, and `PATH=\\?\DISPLAY#SDD...`; `--watch` applied exclusive topology (`SetDisplayConfig rc=0`) and `--restore` restored both displays cleanly (`rc=0`). The reference helper waits up to 2 s for the watcher mutex during `--restore` and skips fallback topology changes when the physical display is already active to avoid a double-restore race.
 
 ---
 

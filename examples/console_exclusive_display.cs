@@ -433,6 +433,10 @@ namespace AmaterasuExamples {
                     Ccd.SDC_APPLY | Ccd.SDC_USE_SUPPLIED_DISPLAY_CONFIG | Ccd.SDC_VIRTUAL_MODE_AWARE | Ccd.SDC_ALLOW_CHANGES);
                 BackupStore.Log("SetDisplayConfig(restore backup) rc=" + rc + " paths=" + savedPaths.Length);
             } else {
+                if (HasActivePhysicalDisplay()) {
+                    BackupStore.Log("Physical display already active and backup already consumed; skipping fallback");
+                    return 0;
+                }
                 BackupStore.Log("No valid backup file found; trying topology fallback");
             }
 
@@ -684,7 +688,20 @@ namespace AmaterasuExamples {
                             ev.Set();
                         }
                     } catch { }
-                    Thread.Sleep(250);
+                    // Wait up to 2s for the running watcher to release its mutex and finish a single clean restore.
+                    var waitSw = Stopwatch.StartNew();
+                    while (waitSw.ElapsedMilliseconds < 2000) {
+                        bool watcherAlive = false;
+                        try {
+                            Mutex m;
+                            if (Mutex.TryOpenExisting(WatchMutexName, out m)) {
+                                m.Dispose();
+                                watcherAlive = true;
+                            }
+                        } catch { }
+                        if (!watcherAlive) break;
+                        Thread.Sleep(100);
+                    }
                     if (File.Exists(BackupStore.BackupPath)) {
                         return RestoreDisplays("explicit --restore");
                     }
