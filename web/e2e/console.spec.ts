@@ -56,7 +56,7 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     let url = await start(port);
     const page = await browser.newPage({ ignoreHTTPSErrors: true });
     const errors: string[] = [];
-    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('pageerror', (e) => errors.push(e.stack ?? e.message));
     expect((await request.get(url + '/api/config')).status()).toBe(401);
     await page.goto(url);
     await expect(page).toHaveTitle('Amaterasu · Host console');
@@ -295,11 +295,17 @@ test('set up, edit a live host, restart on saved ports, and sign in on mobile', 
     });
     await expect(page.getByLabel('Pairing request')).toHaveValue(/^[0-9]+$/);
     const ticket = await page.getByLabel('Pairing request').inputValue();
-    await page.goto(url + '/');
+    // Each link must open from a mounted, authenticated console. Navigation
+    // can finish before the locale catalogs and owner session have loaded.
+    async function openOverview() {
+      await page.goto(url + '/');
+      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    }
+    await openOverview();
     await page.goto(`${url}/pair#ticket=${Number(ticket) + 1}&name=Stale`);
     await expect(page.getByLabel('Pairing request')).toHaveValue(ticket);
     await expect(page.locator('#pair-name')).toHaveValue('');
-    await page.goto(url + '/');
+    await openOverview();
     await page.goto(`${url}/pair#ticket=${ticket}&name=Test%20%26%20TV&pin=9999`);
     await expect(page).toHaveURL(url + '/pair');
     await expect(page.locator('#pair-name')).toHaveValue('Test & TV');
